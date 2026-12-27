@@ -22,6 +22,7 @@ import org.apache.shenyu.admin.aspect.annotation.Pageable;
 import org.apache.shenyu.admin.discovery.DiscoveryLevel;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessor;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessorHolder;
+import org.apache.shenyu.admin.exception.DiscoveryCredentialPlaceholderException;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.DiscoveryHandlerMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryMapper;
@@ -188,6 +189,17 @@ public class ProxySelectorServiceImpl implements ProxySelectorService {
             result.addAll(query.apply(batch));
         }
         return result;
+    }
+
+    /**
+     * The page returns masked credentials, so an edit submits the placeholder for a credential that did not change.
+     */
+    private static String restoreCredentials(final String submittedProps, final String storedProps) {
+        String props = Optional.ofNullable(DiscoveryPropsMasker.restore(submittedProps, storedProps)).orElse(submittedProps);
+        if (DiscoveryPropsMasker.containsPlaceholder(props)) {
+            throw new DiscoveryCredentialPlaceholderException();
+        }
+        return props;
     }
 
     /**
@@ -431,6 +443,7 @@ public class ProxySelectorServiceImpl implements ProxySelectorService {
         Assert.notNull(discoveryDO, "Discovery does not exist: " + discoveryHandlerDO.getDiscoveryId());
         Assert.isTrue(Objects.equals(discoveryDO.getNamespaceId(), proxySelectorAddDTO.getNamespaceId()),
                 "Discovery does not belong to namespace: " + proxySelectorAddDTO.getNamespaceId());
+        discoveryDO.setProps(restoreCredentials(discovery.getProps(), discoveryDO.getProps()));
         // Validate all related records before performing any update.
         proxySelectorMapper.update(proxySelectorDO);
         // update discovery handler
@@ -443,7 +456,6 @@ public class ProxySelectorServiceImpl implements ProxySelectorService {
         // update discovery
         discoveryDO.setServerList(discovery.getServerList());
         discoveryDO.setDateUpdated(currentTime);
-        discoveryDO.setProps(discovery.getProps());
         discoveryMapper.updateSelective(discoveryDO);
         // update discovery upstream list
         if (!CollectionUtils.isEmpty(proxySelectorAddDTO.getDiscoveryUpstreams())) {

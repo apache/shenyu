@@ -20,6 +20,7 @@ package org.apache.shenyu.admin.service.impl;
 import org.apache.shenyu.admin.discovery.DiscoveryLevel;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessor;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessorHolder;
+import org.apache.shenyu.admin.exception.DiscoveryCredentialPlaceholderException;
 import org.apache.shenyu.admin.exception.ValidFailException;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.DiscoveryHandlerMapper;
@@ -207,6 +208,48 @@ public final class ProxySelectorServiceImplTest {
         assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, proxySelectorService.update(dto));
         // Without transaction synchronization, a successful update publishes immediately.
         verify(eventPublisher).publishEvent(any(DataChangedEvent.class));
+    }
+
+    @Test
+    public void updateKeepsTheStoredCredentialOfAMaskedDiscovery() {
+        final DiscoveryDO stored = mockStoredDiscovery("{\"username\":\"nacos\",\"password\":\"secret\"}");
+        when(discoveryProcessorHolder.chooseProcessor(anyString())).thenReturn(discoveryProcessor);
+        final ProxySelectorAddDTO dto = buildAddDto("namespace-a", "discovery-1");
+        dto.getDiscovery().setProps("{\"username\":\"renamed\",\"password\":\"******\"}");
+
+        proxySelectorService.update(dto);
+
+        verify(discoveryMapper).updateSelective(stored);
+        assertEquals("{\"username\":\"renamed\",\"password\":\"secret\"}", stored.getProps());
+    }
+
+    @Test
+    public void updateRejectsAPlaceholderWithoutAStoredCredential() {
+        mockStoredDiscovery("{\"username\":\"nacos\"}");
+        final ProxySelectorAddDTO dto = buildAddDto("namespace-a", "discovery-1");
+        dto.getDiscovery().setProps("{\"username\":\"nacos\",\"password\":\"******\"}");
+
+        assertThrows(DiscoveryCredentialPlaceholderException.class, () -> proxySelectorService.update(dto));
+
+        verify(proxySelectorMapper, never()).update(any());
+        verify(discoveryMapper, never()).updateSelective(any());
+    }
+
+    private DiscoveryDO mockStoredDiscovery(final String props) {
+        final DiscoveryRelDO relDO = new DiscoveryRelDO();
+        relDO.setDiscoveryHandlerId("handler-1");
+        final DiscoveryHandlerDO handlerDO = new DiscoveryHandlerDO();
+        handlerDO.setId("handler-1");
+        handlerDO.setDiscoveryId("discovery-1");
+        final DiscoveryDO stored = new DiscoveryDO();
+        stored.setId("discovery-1");
+        stored.setNamespaceId("namespace-a");
+        stored.setDiscoveryType("nacos");
+        stored.setProps(props);
+        when(discoveryRelMapper.selectByProxySelectorId(any())).thenReturn(relDO);
+        when(discoveryHandlerMapper.selectById("handler-1")).thenReturn(handlerDO);
+        when(discoveryMapper.selectById("discovery-1")).thenReturn(stored);
+        return stored;
     }
 
     @Test
