@@ -147,6 +147,21 @@ public class WebClientMessageWriterTest {
     }
 
     @Test
+    public void testRedrawDoesNotCombineUpstreamCredentialsWithTheOriginOfTheGateway() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/cors").build());
+        exchange.getResponse().getHeaders().setAccessControlAllowOrigin("https://frontend.example");
+        exchange.getResponse().getHeaders().set(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, "false");
+        HttpHeaders upstream = new HttpHeaders();
+        upstream.setAccessControlAllowOrigin("*");
+        upstream.setAccessControlAllowCredentials(true);
+        exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, new ResponseEntity<>(Flux.empty(), upstream, HttpStatus.OK));
+        when(chain.execute(exchange)).thenReturn(Mono.empty());
+        StepVerifier.create(webClientMessageWriter.writeWith(exchange, chain)).verifyComplete();
+        assertEquals("https://frontend.example", exchange.getResponse().getHeaders().getAccessControlAllowOrigin());
+        assertEquals(List.of("false"), exchange.getResponse().getHeaders().get(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS));
+    }
+
+    @Test
     public void testRedrawKeepsGatewayCookieWhenUpstreamSetsCookies() {
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/sticky").build());
         exchange.getResponse().getHeaders().add(HttpHeaders.SET_COOKIE, "gateway=1");

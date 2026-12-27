@@ -29,6 +29,7 @@ import org.apache.shenyu.plugin.api.result.ShenyuResultWrap;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
+import org.apache.shenyu.plugin.base.utils.GatewayCorsHeaders;
 import org.apache.shenyu.plugin.base.utils.GatewayResponseCookies;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -131,6 +132,7 @@ public class WebClientMessageWriter implements MessageWriter {
         // https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Access-Control-Allow-Credentials
         HttpHeaders upstreamHeaders = new HttpHeaders();
         upstreamHeaders.putAll(sourceHeaders);
+        GatewayCorsHeaders.replaceAnyOrigin(exchange, response, upstreamHeaders);
         upstreamHeaders.remove(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN);
         deduplicateResponseHeaders(exchange, upstreamHeaders, true);
         GatewayResponseCookies.copyResponseHeaders(exchange, response, upstreamHeaders);

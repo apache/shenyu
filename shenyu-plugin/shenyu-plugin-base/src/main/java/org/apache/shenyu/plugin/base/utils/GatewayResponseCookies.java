@@ -69,6 +69,7 @@ public final class GatewayResponseCookies {
      * Copies upstream response headers onto the gateway response. Non-cookie headers retain
      * replace semantics, while {@code Set-Cookie} is rebuilt idempotently from the cached
      * gateway snapshot followed by the current attempt's upstream {@code Set-Cookie} values.
+     * The origin that the gateway selected replaces a wildcard origin, see {@link GatewayCorsHeaders}.
      *
      * @param exchange the current exchange
      * @param response the gateway response
@@ -80,7 +81,10 @@ public final class GatewayResponseCookies {
         final List<String> gatewayCookies = snapshot(exchange, response);
         final HttpHeaders responseHeaders = response.getHeaders();
         final List<String> upstreamCookies = upstreamHeaders.get(HttpHeaders.SET_COOKIE);
+        final HttpHeaders gatewayCors = GatewayCorsHeaders.replacement(exchange, response,
+                upstreamHeaders.get(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN));
         responseHeaders.putAll(upstreamHeaders);
+        GatewayCorsHeaders.override(responseHeaders, gatewayCors);
         if (gatewayCookies.isEmpty()) {
             if (CollectionUtils.isEmpty(upstreamCookies)) {
                 responseHeaders.remove(HttpHeaders.SET_COOKIE);
