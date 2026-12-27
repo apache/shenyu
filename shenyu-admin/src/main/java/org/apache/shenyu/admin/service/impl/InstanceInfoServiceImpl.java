@@ -23,6 +23,7 @@ import org.apache.shenyu.admin.model.entity.InstanceInfoDO;
 import org.apache.shenyu.admin.model.page.CommonPager;
 import org.apache.shenyu.admin.model.page.PageResultUtils;
 import org.apache.shenyu.admin.model.query.InstanceQuery;
+import org.apache.shenyu.admin.model.query.InstanceQueryCondition;
 import org.apache.shenyu.admin.model.vo.InstanceInfoVO;
 import org.apache.shenyu.admin.service.InstanceInfoService;
 import org.apache.shenyu.admin.utils.InstanceInfoUtils;
@@ -97,6 +98,15 @@ public class InstanceInfoServiceImpl implements InstanceInfoService {
     public CommonPager<InstanceInfoVO> listByPage(final InstanceQuery instanceQuery) {
         List<InstanceInfoDO> instanceInfoDOList = instanceInfoMapper.selectByQuery(instanceQuery);
         return PageResultUtils.result(instanceQuery.getPageParameter(), () -> this.buildInstanceInfoVO(instanceInfoDOList));
+    }
+
+    @Override
+    public List<InstanceInfoVO> searchByCondition(final InstanceQueryCondition condition) {
+        condition.init();
+        // the list of the mapper carries the total of the page, so it is not copied
+        List<InstanceInfoVO> instances = instanceInfoMapper.searchByCondition(condition);
+        instances.forEach(instance -> instance.setInstanceInfo(InstanceInfoUtils.normalize(instance.getInstanceInfo())));
+        return instances;
     }
 
     @Override
