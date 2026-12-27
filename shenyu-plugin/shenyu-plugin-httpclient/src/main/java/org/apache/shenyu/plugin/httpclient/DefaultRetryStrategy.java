@@ -54,6 +54,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -122,11 +123,15 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
         // failure: failover must not consume a retry on it and the exhausted-retries
         // mapping must not replace it with a 503 that would count toward the breaker
         final Predicate<Throwable> retryable = th -> !(th instanceof ShenyuLocalRejectException) && retryFilter.test(th);
-        Mono<R> result = trackInitialAttempt(clientResponse, exchange);
+        final AtomicReference<Throwable> lastError = new AtomicReference<>();
+        Mono<R> result = trackInitialAttempt(clientResponse, exchange, lastError);
         for (int i = 0; i < retryTimes; i++) {
-            result = result.onErrorResume(retryable, th -> backoff.isZero()
-                    ? resend(exchange, duration, exclude)
-                    : Mono.delay(backoff).flatMap(ignored -> resend(exchange, duration, exclude)));
+            result = result.onErrorResume(retryable, th -> {
+                lastError.set(th);
+                return backoff.isZero()
+                        ? resend(exchange, duration, exclude, lastError)
+                        : Mono.delay(backoff).flatMap(ignored -> resend(exchange, duration, exclude, lastError));
+            });
         }
         return mapFailoverErrors(result);
     }
@@ -144,15 +149,20 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
         return mapFailoverErrors(Mono.defer(() -> {
             final Set<URI> exclude = new HashSet<>(Collections.singletonList(Objects.requireNonNull(exchange.getAttribute(Constants.HTTP_URI))));
             final AtomicBoolean firstAttempt = new AtomicBoolean(true);
-            final Mono<R> initial = trackInitialAttempt(clientResponse, exchange);
-            return Mono.defer(() -> firstAttempt.compareAndSet(true, false) ? initial : resend(exchange, duration, exclude))
+            final AtomicReference<Throwable> lastError = new AtomicReference<>();
+            final Mono<R> initial = trackInitialAttempt(clientResponse, exchange, lastError);
+            return Mono.defer(() -> firstAttempt.compareAndSet(true, false) ? initial : resend(exchange, duration, exclude, lastError))
                     .retryWhen(retry);
         }));
     }
 
-    private Mono<R> trackInitialAttempt(final Mono<R> response, final ServerWebExchange exchange) {
-        final Mono<R> primary = response.doOnError(error -> exchange.getAttributes().put(UpstreamCircuitBreaker.INITIAL_FAILOVER_LOCAL_REJECTION,
-                UpstreamCircuitBreaker.isLocalReject(error)));
+    private Mono<R> trackInitialAttempt(final Mono<R> response, final ServerWebExchange exchange,
+                                        final AtomicReference<Throwable> lastError) {
+        final Mono<R> primary = response.doOnError(error -> {
+            lastError.set(error);
+            exchange.getAttributes().put(UpstreamCircuitBreaker.INITIAL_FAILOVER_LOCAL_REJECTION,
+                    UpstreamCircuitBreaker.isLocalReject(error));
+        });
         final UpstreamAttemptOwner owner = exchange.getAttribute(UpstreamAttemptOwner.ATTRIBUTE);
         if (Objects.isNull(owner)) {
             return primary;
@@ -162,7 +172,7 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
         final Upstream initial = owner.current();
         return primary.doFinally(signal -> {
             if (signal != SignalType.ON_COMPLETE) {
-                owner.release(initial);
+                owner.release(initial, signal, lastError.get());
             }
         });
     }
@@ -199,13 +209,14 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
 
     private Mono<R> resend(final ServerWebExchange exchange,
                            final Duration duration,
-                           final Set<URI> exclude) {
+                           final Set<URI> exclude,
+                           final AtomicReference<Throwable> lastError) {
         final UpstreamAttemptOwner owner = exchange.getAttribute(UpstreamAttemptOwner.ATTRIBUTE);
         if (Objects.nonNull(owner)) {
             // reaching a resend means the previous attempt failed; release that attempt before
             // selecting and reserving the next one. The release is idempotent with the failure
             // callback that may run just after this method starts (#8158).
-            owner.releaseCurrent();
+            owner.releaseCurrent(SignalType.ON_ERROR, lastError.get());
         }
         SharedHttpRequestDeadline shared = exchange.getAttribute(SharedHttpRequestDeadline.ATTRIBUTE);
         if (Objects.nonNull(shared) && shared.expired()) {
@@ -226,20 +237,11 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
             return Mono.error(new ShenyuException("CANNOT_FIND_HEALTHY_UPSTREAM_URL_AFTER_FAILOVER"));
         }
         final boolean ownerPresent = Objects.nonNull(owner);
+        final long unownedAttemptStartMillis = ownerPresent ? 0L : System.currentTimeMillis();
+        final AtomicReference<Throwable> retryError = new AtomicReference<>();
         boolean reserved = false;
         try {
-            if (LoadBalanceEnum.LEAST_ACTIVITY.getName().equals(loadBalance)) {
-                // Least active compares outstanding requests but does not reserve on select.
-                upstream.getInflight().incrementAndGet();
-                reserved = true;
-            } else if (LoadBalanceEnum.P2C.getName().equals(loadBalance)
-                    || LoadBalanceEnum.SHORTEST_RESPONSE.getName().equals(loadBalance)
-                    || LoadBalanceEnum.ADAPTIVE.getName().equals(loadBalance)) {
-                // P2C, shortestResponse and adaptive selection already incremented the retry target.
-                // Do not increment again. An owner releases that reservation with the attempt;
-                // without one, the completion callback below releases it once.
-                reserved = true;
-            }
+            reserved = reserveRetryTarget(upstream, loadBalance);
             if (ownerPresent) {
                 // Transfer ownership before constructing the request: a succeeded attempt is
                 // released by the terminal callback when its body finishes, a failed one by the
@@ -253,27 +255,57 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
             Mono<R> retryResponse = AbstractHttpClientPlugin.withAttemptTimeout(exchange, duration,
                     () -> AbstractHttpClientPlugin.checkedAttempt(exchange, newUri,
                             () -> httpClientPlugin.doRequest(exchange, exchange.getRequest().getMethod().name(), newUri, httpClientPlugin.getCachedRequestBody(exchange))))
-                    .doOnError(e -> LocalPoolRejectionReporter.INSTANCE.logAttemptError(LOG, e));
+                    .doOnError(e -> {
+                        retryError.set(e);
+                        lastError.set(e);
+                        LocalPoolRejectionReporter.INSTANCE.logAttemptError(LOG, e);
+                    });
             if (ownerPresent) {
                 retryResponse = retryResponse.doFinally(signal -> {
                     if (signal != SignalType.ON_COMPLETE) {
                         // identity CAS: an immediate resend may already have moved ownership to the
                         // next attempt, and this callback must never release that newer target
-                        owner.release(upstream);
+                        owner.release(upstream, signal, retryError.get());
                     }
                 });
             } else if (reserved) {
                 // no Divide attempt owner (non-Divide caller): keep the previous accounting
-                retryResponse = retryResponse.doFinally(signal -> upstream.getInflight().decrementAndGet());
+                retryResponse = retryResponse.doFinally(signal ->
+                        releaseUnownedRetryAttempt(upstream, exchange, unownedAttemptStartMillis, signal, retryError.get()));
             }
             return circuitBreaker.trackOutcome(retryResponse, breakerKey);
         } catch (RuntimeException ex) {
             if (ownerPresent) {
-                owner.release(upstream);
+                owner.release(upstream, SignalType.ON_ERROR, ex);
             } else if (reserved) {
-                upstream.getInflight().decrementAndGet();
+                releaseUnownedRetryAttempt(upstream, exchange, unownedAttemptStartMillis, SignalType.ON_ERROR, ex);
             }
             throw ex;
+        }
+    }
+
+    private boolean reserveRetryTarget(final Upstream upstream, final String loadBalance) {
+        if (LoadBalanceEnum.LEAST_ACTIVITY.getName().equals(loadBalance)) {
+            // Least active compares outstanding requests but does not reserve on select.
+            upstream.getInflight().incrementAndGet();
+            return true;
+        }
+        // P2C, shortestResponse and adaptive selection already incremented the retry target.
+        // Do not increment again. An owner releases that reservation with the attempt;
+        // without one, the completion callback below releases it once.
+        return LoadBalanceEnum.P2C.getName().equals(loadBalance)
+                || LoadBalanceEnum.SHORTEST_RESPONSE.getName().equals(loadBalance)
+                || LoadBalanceEnum.ADAPTIVE.getName().equals(loadBalance);
+    }
+
+    private void releaseUnownedRetryAttempt(final Upstream upstream, final ServerWebExchange exchange,
+                                            final long unownedAttemptStartMillis, final SignalType signal,
+                                            final Throwable error) {
+        if (LoadBalanceEnum.ADAPTIVE.getName().equals(exchange.getAttribute(Constants.LOAD_BALANCE))) {
+            UpstreamAttemptOwner.releaseAdaptive(upstream, exchange,
+                    System.currentTimeMillis() - unownedAttemptStartMillis, signal, error);
+        } else {
+            upstream.getInflight().decrementAndGet();
         }
     }
 
