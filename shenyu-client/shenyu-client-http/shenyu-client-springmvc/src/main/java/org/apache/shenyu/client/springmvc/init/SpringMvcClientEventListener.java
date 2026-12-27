@@ -44,7 +44,6 @@ import org.springframework.lang.NonNull;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Controller;
 import org.springframework.util.ReflectionUtils;
-import org.springframework.util.SystemPropertyUtils;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -68,6 +67,8 @@ import java.util.stream.Stream;
 public class SpringMvcClientEventListener extends AbstractContextRefreshedEventListener<Object, ShenyuSpringMvcClient> {
 
     private static final Logger LOG = LoggerFactory.getLogger(SpringMvcClientEventListener.class);
+
+    private static final String PLACEHOLDER_PREFIX = "${";
 
     private final List<Class<? extends Annotation>> mappingAnnotation = new ArrayList<>(3);
 
@@ -315,7 +316,15 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
 
     private String resolvePlaceholders(final String path) {
         // Spring MVC maps the resolved path, so the gateway has to register that one too
-        return path.contains(SystemPropertyUtils.PLACEHOLDER_PREFIX) ? env.resolvePlaceholders(path) : path;
+        if (!path.contains(PLACEHOLDER_PREFIX)) {
+            return path;
+        }
+        try {
+            return env.resolveRequiredPlaceholders(path);
+        } catch (IllegalArgumentException e) {
+            LOG.warn("The path '{}' is registered with an unresolved placeholder and will not match any request: {}", path, e.getMessage());
+            return env.resolvePlaceholders(path);
+        }
     }
 
     private String formatPath(final String path) {

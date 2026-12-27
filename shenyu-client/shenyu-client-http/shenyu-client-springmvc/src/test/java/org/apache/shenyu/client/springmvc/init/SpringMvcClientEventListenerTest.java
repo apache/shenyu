@@ -350,8 +350,28 @@ public class SpringMvcClientEventListenerTest {
 
     @Test
     public void testPropertyPlaceholdersAreResolvedLikeSpringMvcDoes() {
+        List<DataTypeParent> events = registerWithPlaceholders(new SpringMvcPlaceholderTestBean());
+
+        Assertions.assertEquals(List.of("/mvc/catalog/items", "/mvc/catalog/items/%7Bid%7D"), metaDataPaths(events));
+        Assertions.assertEquals(List.of("/mvc/catalog/items", "/mvc/catalog/items/{id}"), events.stream()
+                .filter(ApiDocRegisterDTO.class::isInstance).map(event -> ((ApiDocRegisterDTO) event).getApiPath()).sorted().collect(Collectors.toList()));
+    }
+
+    @Test
+    public void testPlaceholdersOfTheShenyuAnnotationOnTheClass() {
+        List<DataTypeParent> events = registerWithPlaceholders(new SpringMvcClassPlaceholderTestBean());
+
+        // the default value is used, and an unknown property does not stop the registration of the other paths
+        Assertions.assertEquals(List.of("/mvc/catalog/$%7Bapi.unknown%7D", "/mvc/catalog/small"), metaDataPaths(events));
+    }
+
+    private List<String> metaDataPaths(final List<DataTypeParent> events) {
+        return events.stream().filter(MetaDataRegisterDTO.class::isInstance).map(event -> ((MetaDataRegisterDTO) event).getPath()).sorted().collect(Collectors.toList());
+    }
+
+    private List<DataTypeParent> registerWithPlaceholders(final Object bean) {
         MockEnvironment environment = new MockEnvironment().withProperty("api.prefix", "catalog").withProperty("api.item", "items");
-        when(applicationContext.getBeansWithAnnotation(any())).thenReturn(Map.of("placeholderBean", new SpringMvcPlaceholderTestBean()));
+        when(applicationContext.getBeansWithAnnotation(any())).thenReturn(Map.of("placeholderBean", bean));
         when(applicationContext.getEnvironment()).thenReturn(environment);
         when(applicationContext.getAutowireCapableBeanFactory()).thenReturn(beanFactory);
         try (MockedStatic<ShenyuClientRegisterEventPublisher> publishers = mockStatic(ShenyuClientRegisterEventPublisher.class);
@@ -364,10 +384,7 @@ public class SpringMvcClientEventListenerTest {
 
             ArgumentCaptor<DataTypeParent> captor = ArgumentCaptor.forClass(DataTypeParent.class);
             verify(publisher, atLeastOnce()).publishEvent(captor.capture());
-            Assertions.assertEquals(List.of("/mvc/catalog/items", "/mvc/catalog/items/%7Bid%7D"), captor.getAllValues().stream()
-                    .filter(MetaDataRegisterDTO.class::isInstance).map(event -> ((MetaDataRegisterDTO) event).getPath()).sorted().collect(Collectors.toList()));
-            Assertions.assertEquals(List.of("/mvc/catalog/items", "/mvc/catalog/items/{id}"), captor.getAllValues().stream()
-                    .filter(ApiDocRegisterDTO.class::isInstance).map(event -> ((ApiDocRegisterDTO) event).getApiPath()).sorted().collect(Collectors.toList()));
+            return captor.getAllValues();
         } finally {
             registerUtilsMockedStatic.close();
         }
@@ -652,6 +669,23 @@ public class SpringMvcClientEventListenerTest {
         @ShenyuSpringMvcClient(path = "/${api.item}/{id}")
         @ApiDoc(desc = "explicit path")
         public String item() {
+            return "ok";
+        }
+    }
+
+    @RestController
+    @RequestMapping("/native")
+    @ShenyuSpringMvcClient(path = "/${api.prefix}")
+    static class SpringMvcClassPlaceholderTestBean {
+
+        @GetMapping("/${api.size:small}")
+        public String defaultValue() {
+            return "ok";
+        }
+
+        @GetMapping("/unknown")
+        @ShenyuSpringMvcClient(path = "/${api.unknown}")
+        public String unknownProperty() {
             return "ok";
         }
     }
