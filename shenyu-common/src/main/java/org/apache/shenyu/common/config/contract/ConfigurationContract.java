@@ -70,7 +70,7 @@ public record ConfigurationContract(String plugin, ConfigurationScope scope, Str
      * @param sensitive whether tooling must omit supplied values
      * @param minimum optional inclusive numeric lower bound
      * @param maximum optional inclusive numeric upper bound
-     * @param values optional closed string enumeration (never inferred for SPI names)
+     * @param values optional closed string enumeration; null means unrestricted (never inferred for SPI names)
      * @param description field meaning and compatibility notes
      */
     public record Field(Type type, boolean required, boolean nullable, String effectiveDefault, String unit,

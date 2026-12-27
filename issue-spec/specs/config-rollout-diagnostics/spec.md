@@ -75,8 +75,8 @@ With `shenyu.diagnostics.enabled=true`, the gateway MUST include a bounded, reda
 
 #### Scenario: Metadata retry
 
-- **WHEN** metadata is no newer than the last applied snapshot or reconciliation of a newer snapshot fails
-- **THEN** report `STALE` for the older or equal timestamp. Failed reconciliation preserves the applied cursor and permits retry of the same newer snapshot. Equal content alone cannot skip an incomplete reconciliation.
+- **WHEN** an HTTP metadata snapshot arrives, even with an equal or older timestamp
+- **THEN** report `UNCHANGED` only if the digest matches the applied snapshot and reconciliation is complete. Reconcile changed content and retry incomplete reconciliation even when the digest matches. Report `UPDATED` and cursor advancement on success. Failure preserves the applied cursor for retry. An equal or older timestamp alone does not imply `STALE`.
 
 #### Scenario: Selector validation
 

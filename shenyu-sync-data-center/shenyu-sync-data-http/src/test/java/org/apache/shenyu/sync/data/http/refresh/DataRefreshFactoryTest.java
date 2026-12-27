@@ -256,18 +256,26 @@ public final class DataRefreshFactoryTest {
     void independentRefreshersPreserveTheirOwnValidationDecisions() {
         Channel channel = mock(Channel.class);
         Delivery accepted = mock(Delivery.class);
-        Delivery stale = mock(Delivery.class);
+        Delivery older = mock(Delivery.class);
+        Delivery unchanged = mock(Delivery.class);
         Delivery rejected = mock(Delivery.class);
-        when(channel.begin(ConfigGroupEnum.META_DATA, null, true)).thenReturn(accepted, stale);
+        when(channel.begin(ConfigGroupEnum.META_DATA, null, true)).thenReturn(accepted, older, unchanged);
         when(channel.begin(ConfigGroupEnum.SELECTOR, null, true)).thenReturn(rejected);
         JsonObject data = new JsonObject();
         data.add("META_DATA", GsonUtils.getGson().toJsonTree(new ConfigData<>("first", 2L, Collections.emptyList())));
         assertTrue(dataRefreshFactory.executor(data, null, channel));
         verify(accepted).signal(Signal.ADVANCED, 0);
         data.add("META_DATA", GsonUtils.getGson().toJsonTree(new ConfigData<>("second", 1L, Collections.emptyList())));
+        assertTrue(dataRefreshFactory.executor(data, null, channel));
+        verify(older).signal(Signal.SOURCE_TIME, 1L);
+        verify(older).signal(Signal.ADVANCED, 0);
+        verify(older).signal(Signal.UPDATED, 0);
+        verify(older, never()).signal(Signal.STALE, 0);
         data.add("SELECTOR", GsonUtils.getGson().toJsonTree(new ConfigData<>("invalid", 1L, Collections.singletonList(null))));
         assertFalse(dataRefreshFactory.executor(data, null, channel));
-        verify(stale).signal(Signal.STALE, 0);
+        verify(unchanged).signal(Signal.UNCHANGED, 0);
+        verify(unchanged, never()).signal(Signal.ADVANCED, 0);
+        verify(unchanged, never()).signal(Signal.STALE, 0);
         verify(rejected).signal(Signal.INVALID_SNAPSHOT, 0);
         verify(rejected, never()).signal(Signal.ADVANCED, 0);
     }

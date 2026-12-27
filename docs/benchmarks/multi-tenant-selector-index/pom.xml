@@ -91,6 +91,7 @@
                 <configuration>
                     <includes>
                         <include>MultiTenantSelectorIndexBenchmark.java</include>
+                        <include>SelectorIndexAllocationBenchmark.java</include>
                     </includes>
                 </configuration>
             </plugin>

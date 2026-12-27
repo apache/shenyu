@@ -20,9 +20,11 @@ package org.apache.shenyu.plugin.sync.data.websocket.client;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParseException;
 import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.constant.InstanceTypeConstants;
 import org.apache.shenyu.common.constant.RunningModeConstants;
+import org.apache.shenyu.common.dto.NamespaceConfigRevision;
 import org.apache.shenyu.common.dto.WebsocketData;
 import org.apache.shenyu.common.dto.WebsocketSyncFrame;
 import org.apache.shenyu.common.dto.WebsocketSyncFrameV2;
@@ -45,6 +47,7 @@ import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Delivery;
 import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamDataSubscriber;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
+import org.apache.shenyu.sync.data.api.NamespaceRevisionSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.apache.shenyu.sync.data.api.ProxySelectorDataSubscriber;
 import org.apache.shenyu.sync.data.api.AiProxyApiKeyDataSubscriber;
@@ -112,6 +115,10 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
 
 
     private final WebsocketDataHandler websocketDataHandler;
+
+    private NamespaceRevisionSubscriber revisionSubscriber;
+
+    private String revisionTarget;
 
     private final Timer timer;
 
@@ -262,6 +269,10 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
                                  final Consumer<ShenyuWebsocketClient> onMasterLostCallback) {
         super(serverUri, headers);
         channel = ConfigLifecycleRecorder.of(pluginDataSubscriber).channel(true);
+        this.revisionTarget = Objects.isNull(headers) ? null : headers.get(NamespaceConfigRevision.TARGET_HEADER);
+        if (Objects.nonNull(revisionTarget)) {
+            this.revisionSubscriber = (NamespaceRevisionSubscriber) pluginDataSubscriber;
+        }
         if (Objects.nonNull(initialSyncReady)) {
             this.initialSyncState = new InitialSyncState(initialSyncReady, this::resetSyncFailures, channel);
         }
@@ -322,6 +333,9 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
         websocketDataHandler.resetApplications();
         LOG.info("websocket connection server[{}] is opened, sending sync msg", this.getURI().toString());
         send(DataEventTypeEnum.RUNNING_MODE.name());
+        if (Objects.nonNull(revisionSubscriber)) {
+            send(NamespaceConfigRevision.EVENT_TYPE);
+        }
         if (!alreadySync) {
             if (Objects.nonNull(initialSyncState)) {
                 send(WebsocketSyncFrame.STRUCTURED_SYNC_CAPABILITY);
@@ -338,13 +352,17 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
     public void onMessage(final String result) {
         final String eventType;
         try {
-            eventType = readEventType(result);
+            eventType = readStringField(result, RunningModeConstants.EVENT_TYPE);
         } catch (RuntimeException ex) {
             diagnostics().signal(Signal.PARSE_ERROR, 0);
             LOG.warn("Ignoring unparseable websocket frame from server[{}]", this.getURI());
             return;
         }
         try {
+            if (NamespaceConfigRevision.EVENT_TYPE.equals(eventType)) {
+                applyAssignedRevision(result);
+                return;
+            }
             if (Objects.equals(WebsocketSyncFrameV2.EVENT_TYPE, eventType) && Objects.nonNull(initialSyncState)) {
                 initialSyncState.accept(GsonUtils.getInstance().fromJson(result, WebsocketSyncFrameV2.class),
                         payload -> handleResult(result, payload));
@@ -378,19 +396,34 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
         }
     }
 
+    private void applyAssignedRevision(final String frame) {
+        if (Objects.isNull(revisionSubscriber)) {
+            return;
+        }
+        try {
+            if (revisionTarget.equals(readStringField(frame, "target"))) {
+                revisionSubscriber.applyNamespaceRevision(GsonUtils.getInstance().fromJson(frame, NamespaceConfigRevision.class));
+            }
+        } catch (RuntimeException ex) {
+            // A rejected assignment leaves the active revision and the independent raw sync attempt intact.
+            LOG.warn("Rejected namespace revision from server[{}]", this.getURI(), ex);
+        }
+    }
+
     /**
-     * Read the envelope event type without materializing the payload as a tree.
+     * Read a string envelope field without materializing the payload as a tree.
      *
      * @param result the complete frame
-     * @return the event type, or null when the frame does not carry one
+     * @param field the field to read
+     * @return the field value, or null when the frame does not carry a string value
      */
-    private static String readEventType(final String result) {
+    private static String readStringField(final String result, final String field) {
         try (JsonReader reader = new JsonReader(new StringReader(result))) {
             reader.beginObject();
             while (reader.hasNext()) {
                 String name = reader.nextName();
-                if (RunningModeConstants.EVENT_TYPE.equals(name)) {
-                    return reader.nextString();
+                if (field.equals(name)) {
+                    return reader.peek() == JsonToken.STRING ? reader.nextString() : null;
                 }
                 reader.skipValue();
             }

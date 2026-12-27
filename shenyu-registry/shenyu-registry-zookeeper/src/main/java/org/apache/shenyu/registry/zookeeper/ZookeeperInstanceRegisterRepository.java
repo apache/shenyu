@@ -71,9 +71,12 @@ public class ZookeeperInstanceRegisterRepository implements ShenyuInstanceRegist
 
     private final Map<String, List<InstanceEntity>> watcherInstanceRegisterMap = new ConcurrentHashMap<>();
 
+    private boolean failOnIncompleteRead;
+
     @Override
     public void init(final RegisterConfig config) {
         Properties props = config.getProps();
+        this.failOnIncompleteRead = Boolean.parseBoolean(props.getProperty(RegisterConfig.FAIL_ON_INCOMPLETE_READ));
         int sessionTimeout = Integer.parseInt(props.getProperty("sessionTimeout", "3000"));
         int connectionTimeout = Integer.parseInt(props.getProperty("connectionTimeout", "3000"));
 
@@ -156,9 +159,15 @@ public class ZookeeperInstanceRegisterRepository implements ShenyuInstanceRegist
             final SnapshotResult snapshot = buildSnapshot(watchKey, childrenPathList);
             if (snapshot.complete) {
                 watcherInstanceRegisterMap.put(selectKey, snapshot.instances);
+            } else if (failOnIncompleteRead) {
+                throw new ShenyuException("not every instance node could be read");
             }
             return snapshot.instances;
         } catch (Exception e) {
+            // a missing path means that no instance is registered
+            if (failOnIncompleteRead && !isNoNodeException(e)) {
+                throw new ShenyuException("zookeeper registry failed to select instances of " + selectKey, e);
+            }
             LOGGER.error("zookeeper registry client selectInstances error:", e);
             return Collections.emptyList();
         }

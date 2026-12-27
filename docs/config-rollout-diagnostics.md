@@ -92,8 +92,9 @@ positive after current observations recover and the section returns to `OK`.
   Check `retriedRows` for the number attempted and `retryRejectedRows` for
   those the subscriber rejected again. A failed retry leaves the cursor in
   place. Changed content may be accepted with an older timestamp.
-  Metadata checks its applied timestamp and can retry
-  incomplete reconciliation. Selector snapshots validate namespace and rows.
+  Metadata accepts a changed digest even with an equal or older timestamp.
+  It retries incomplete reconciliation even when the digest matches.
+  Selector snapshots validate namespace and rows.
   Rule snapshots advance their applied cursor only after all registered
   work succeeds. `PENDING` means this delivery still has outstanding work.
   `IN_FLIGHT` means the poll skipped a snapshot while another was applying.

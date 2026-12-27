@@ -26,6 +26,7 @@ import org.apache.shenyu.plugin.base.cache.CommonMetaDataSubscriber;
 import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
 import org.apache.shenyu.plugin.base.handler.MetaDataHandler;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
+import org.apache.shenyu.plugin.base.revision.NamespaceRevisionRegistry;
 import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
@@ -81,6 +82,8 @@ public class ShenyuConfiguration {
      */
     private static final Logger LOG = LoggerFactory.getLogger(ShenyuConfiguration.class);
 
+    private final NamespaceRevisionRegistry namespaceRevisions = new NamespaceRevisionRegistry();
+
     /**
      * Init ShenyuWebHandler.
      *
@@ -95,7 +98,9 @@ public class ShenyuConfiguration {
         List<ShenyuPlugin> shenyuPlugins = pluginList.stream()
                 .sorted(Comparator.comparingInt(ShenyuPlugin::getOrder)).collect(Collectors.toList());
         shenyuPlugins.forEach(shenyuPlugin -> LOG.info("load plugin:[{}] [{}]", shenyuPlugin.named(), shenyuPlugin.getClass().getName()));
-        return new ShenyuWebHandler(shenyuPlugins, shenyuLoaderService, config);
+        ShenyuWebHandler handler = new ShenyuWebHandler(shenyuPlugins, shenyuLoaderService, config);
+        handler.setNamespaceRevisionRegistry(namespaceRevisions);
+        return handler;
     }
     
     /**
@@ -122,9 +127,11 @@ public class ShenyuConfiguration {
                                                            final ObjectProvider<ApplicationEventPublisher> eventPublisher,
                                                            final ShenyuConfig shenyuConfig,
                                                            final ObjectProvider<ConfigLifecycleRecorder> recorder) {
-        return new CommonPluginDataSubscriber(pluginDataHandlerList.getIfAvailable(Collections::emptyList),
+        CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(pluginDataHandlerList.getIfAvailable(Collections::emptyList),
                 eventPublisher.getIfAvailable(), shenyuConfig.getSelectorMatchCache(), shenyuConfig.getRuleMatchCache(),
                 recorder.getIfAvailable(() -> ConfigLifecycleRecorder.NONE));
+        subscriber.setNamespaceRevisionRegistry(namespaceRevisions);
+        return subscriber;
     }
     
     /**

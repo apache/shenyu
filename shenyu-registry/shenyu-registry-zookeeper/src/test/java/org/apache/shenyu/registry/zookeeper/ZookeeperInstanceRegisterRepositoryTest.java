@@ -51,9 +51,11 @@ import java.util.Properties;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -304,6 +306,66 @@ public final class ZookeeperInstanceRegisterRepositoryTest {
             assertEquals("http://10.0.0.1:8080", instances.get(0).getUri().toString());
             assertEquals("http://10.0.0.2:9091", instances.get(1).getUri().toString());
             repository.close();
+        }
+    }
+
+    @Test
+    public void testSelectInstancesReportsAFailedReadOnlyWhenConfigured() {
+        final KeeperException failure = new KeeperException.ConnectionLossException();
+        assertThrows(ShenyuException.class, () -> selectInstancesFailingWith(failure, failOnIncompleteRead()));
+        assertTrue(selectInstancesFailingWith(failure, new RegisterConfig()).isEmpty());
+    }
+
+    @Test
+    public void testSelectInstancesOfMissingPathIsEmpty() {
+        final KeeperException failure = new KeeperException.NoNodeException();
+        assertTrue(selectInstancesFailingWith(failure, failOnIncompleteRead()).isEmpty());
+        assertTrue(selectInstancesFailingWith(failure, new RegisterConfig()).isEmpty());
+    }
+
+    private List<InstanceEntity> selectInstancesFailingWith(final KeeperException failure, final RegisterConfig config) {
+        return createRepository(config, client -> when(client.subscribeChildrenChanges(anyString(), any(CuratorWatcher.class)))
+                .thenThrow(new ShenyuException(failure))).selectInstances("app");
+    }
+
+    @Test
+    public void testSelectInstancesReportsAnIncompleteReadOnlyWhenConfigured() {
+        final ZookeeperInstanceRegisterRepository lenient = createRepository(new RegisterConfig(), this::failFirstReadOfOneInstance);
+        assertEquals(1, lenient.selectInstances("app").size());
+        assertEquals(2, lenient.selectInstances("app").size());
+
+        final ZookeeperInstanceRegisterRepository strict = createRepository(failOnIncompleteRead(), this::failFirstReadOfOneInstance);
+        assertThrows(ShenyuException.class, () -> strict.selectInstances("app"));
+        assertEquals(2, strict.selectInstances("app").size());
+    }
+
+    private void failFirstReadOfOneInstance(final ZookeeperClient client) {
+        final String healthy = GsonUtils.getInstance().toJson(InstanceEntity.builder().appName("app").host("10.0.0.1").port(8080).build());
+        final String recovered = GsonUtils.getInstance().toJson(InstanceEntity.builder().appName("app").host("10.0.0.2").port(8081).build());
+        final String parent = InstancePathConstants.buildInstanceParentPath("app");
+        when(client.subscribeChildrenChanges(anyString(), any(CuratorWatcher.class))).thenReturn(Arrays.asList("healthy", "transient"));
+        when(client.get(parent + "/healthy")).thenReturn(healthy);
+        when(client.get(parent + "/transient")).thenThrow(new ShenyuException(new KeeperException.OperationTimeoutException())).thenReturn(recovered);
+    }
+
+    private RegisterConfig failOnIncompleteRead() {
+        final RegisterConfig config = new RegisterConfig();
+        config.getProps().setProperty(RegisterConfig.FAIL_ON_INCOMPLETE_READ, "true");
+        return config;
+    }
+
+    private ZookeeperInstanceRegisterRepository createRepository(final RegisterConfig config, final Consumer<ZookeeperClient> behavior) {
+        final Listenable listenable = mock(Listenable.class);
+        try (MockedConstruction<ZookeeperClient> construction = mockConstruction(ZookeeperClient.class, (mock, context) -> {
+            final CuratorFramework curatorFramework = mock(CuratorFramework.class);
+            when(mock.getClient()).thenReturn(curatorFramework);
+            when(curatorFramework.getConnectionStateListenable()).thenReturn(listenable);
+            behavior.accept(mock);
+        })) {
+            final ZookeeperInstanceRegisterRepository repository = new ZookeeperInstanceRegisterRepository();
+            repository.init(config);
+            assertEquals(1, construction.constructed().size());
+            return repository;
         }
     }
 
