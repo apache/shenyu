@@ -35,11 +35,19 @@ public class DiscoveryConfigRegisterExecutorSubscriber implements ExecutorTypeSu
 
     private static final Logger log = LoggerFactory.getLogger(DiscoveryConfigRegisterExecutorSubscriber.class);
 
+    private static final int THREAD_POOL_SIZE = 10;
+
     private static final long REGISTER_DELAY_SECONDS = 2L;
+
+    private static final long SHUTDOWN_TIMEOUT_SECONDS = 5L;
 
     private final DiscoveryService discoveryService;
 
     private final ScheduledExecutorService executorService;
+
+    private final long registerDelayMillis;
+
+    private final long shutdownTimeoutMillis;
 
     /**
      * DiscoveryConfigRegisterExecutorSubscriber.
@@ -47,8 +55,19 @@ public class DiscoveryConfigRegisterExecutorSubscriber implements ExecutorTypeSu
      * @param discoveryService discoveryService
      */
     public DiscoveryConfigRegisterExecutorSubscriber(final DiscoveryService discoveryService) {
+        this(discoveryService, TimeUnit.SECONDS.toMillis(REGISTER_DELAY_SECONDS), TimeUnit.SECONDS.toMillis(SHUTDOWN_TIMEOUT_SECONDS));
+    }
+
+    DiscoveryConfigRegisterExecutorSubscriber(final DiscoveryService discoveryService,
+                                              final long registerDelayMillis,
+                                              final long shutdownTimeoutMillis) {
         this.discoveryService = discoveryService;
-        executorService = new ScheduledThreadPoolExecutor(10, ShenyuThreadFactory.create("scheduled-eureka-watcher", true));
+        this.registerDelayMillis = registerDelayMillis;
+        this.shutdownTimeoutMillis = shutdownTimeoutMillis;
+        ScheduledThreadPoolExecutor scheduledExecutor = new ScheduledThreadPoolExecutor(
+                THREAD_POOL_SIZE, ShenyuThreadFactory.create("scheduled-eureka-watcher", true));
+        scheduledExecutor.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
+        this.executorService = scheduledExecutor;
     }
 
     @Override
@@ -63,7 +82,7 @@ public class DiscoveryConfigRegisterExecutorSubscriber implements ExecutorTypeSu
                 } catch (Exception e) {
                     log.error("discovery config register error ", e);
                 }
-            }, REGISTER_DELAY_SECONDS, TimeUnit.SECONDS);
+            }, registerDelayMillis, TimeUnit.MILLISECONDS);
         } catch (RejectedExecutionException ex) {
             if (!executorService.isShutdown()) {
                 throw ex;
@@ -74,7 +93,15 @@ public class DiscoveryConfigRegisterExecutorSubscriber implements ExecutorTypeSu
 
     @Override
     public void close() {
-        executorService.shutdownNow();
+        executorService.shutdown();
+        try {
+            if (!executorService.awaitTermination(shutdownTimeoutMillis, TimeUnit.MILLISECONDS)) {
+                executorService.shutdownNow();
+            }
+        } catch (InterruptedException ex) {
+            executorService.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
     }
 
     @Override

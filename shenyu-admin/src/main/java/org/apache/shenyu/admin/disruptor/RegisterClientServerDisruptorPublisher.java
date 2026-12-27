@@ -84,28 +84,39 @@ public class RegisterClientServerDisruptorPublisher implements ShenyuClientServe
     
     @Override
     public void publish(final DataTypeParent data) {
-        DisruptorProvider<Collection<DataTypeParent>> provider = providerManage.getProvider();
-        provider.onData(Collections.singleton(data));
+        DisruptorProvider<Collection<DataTypeParent>> provider = activeProvider();
+        if (Objects.nonNull(provider)) {
+            provider.onData(Collections.singleton(data));
+        }
     }
     
     @Override
     public void publish(final Collection<? extends DataTypeParent> dataList) {
-        DisruptorProvider<Collection<DataTypeParent>> provider = providerManage.getProvider();
-        provider.onData(dataList.stream().map(DataTypeParent.class::cast).collect(Collectors.toList()));
-        
+        DisruptorProvider<Collection<DataTypeParent>> provider = activeProvider();
+        if (Objects.nonNull(provider)) {
+            provider.onData(dataList.stream().map(DataTypeParent.class::cast).collect(Collectors.toList()));
+        }
     }
     
     @Override
     public synchronized void close() {
         DisruptorProviderManage<Collection<DataTypeParent>> currentProviderManage = providerManage;
-        providerManage = null;
         DiscoveryConfigRegisterExecutorSubscriber currentSubscriber = discoveryConfigSubscriber;
-        discoveryConfigSubscriber = null;
-        RuntimeException firstFailure = closeProviderManage(currentProviderManage);
-        firstFailure = closeSubscriber(currentSubscriber, firstFailure);
-        if (Objects.nonNull(firstFailure)) {
-            throw firstFailure;
+        try {
+            RuntimeException firstFailure = closeProviderManage(currentProviderManage);
+            firstFailure = closeSubscriber(currentSubscriber, firstFailure);
+            if (Objects.nonNull(firstFailure)) {
+                throw firstFailure;
+            }
+        } finally {
+            providerManage = null;
+            discoveryConfigSubscriber = null;
         }
+    }
+
+    private DisruptorProvider<Collection<DataTypeParent>> activeProvider() {
+        DisruptorProviderManage<Collection<DataTypeParent>> currentProviderManage = providerManage;
+        return Objects.isNull(currentProviderManage) ? null : currentProviderManage.getProvider();
     }
 
     private RuntimeException closeProviderManage(final DisruptorProviderManage<Collection<DataTypeParent>> currentProviderManage) {
