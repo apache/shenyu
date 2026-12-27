@@ -17,12 +17,15 @@
 
 package org.apache.shenyu.plugin.ai.pii;
 
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.convert.rule.PiiDetectionHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.plugin.ai.pii.audit.PiiAuditRecord;
 import org.apache.shenyu.plugin.ai.pii.handler.PiiDetectionPluginDataHandler;
 import org.apache.shenyu.plugin.ai.pii.handler.PiiDetectionRule;
+import org.apache.shenyu.plugin.ai.protocol.AiProtocolDetector;
+import org.apache.shenyu.plugin.ai.protocol.AiProtocols;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
@@ -32,6 +35,8 @@ import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.io.buffer.DataBufferFactory;
 import org.springframework.core.io.buffer.DataBufferUtils;
@@ -147,6 +152,37 @@ public final class PiiDetectionRequestFlowTest {
     }
 
     @Test
+    public void testResponseOnlyRuleDoesNotBindTheRequestProtocol() {
+        PiiDetectionHandle handle = new PiiDetectionHandle();
+        handle.setScope("response");
+        handle.setFailClosed(true);
+        cacheHandle(handle);
+        MockServerWebExchange exchange = jsonRequest(CHAT_BODY);
+        ShenyuPluginChain chain = chain();
+        new PiiDetectionPlugin(ServerCodecConfigurer.create().getReaders(), audits::add)
+                .doExecute(exchange, chain, null, ruleData).block();
+        verify(chain).execute(any(ServerWebExchange.class));
+        assertFalse(exchange.getAttributes().containsKey(Constants.AI_REQUIRED_CLIENT_PROTOCOL));
+    }
+
+    @Test
+    public void testInvalidJsonIsNotNormalizedByRequestRedaction() {
+        String body = CHAT_BODY.replace("\"model\":", "\"model\":\"first\",\"model\":");
+        StepProbe probe = new StepProbe();
+        PiiDetectionPlugin plugin = new PiiDetectionPlugin(ServerCodecConfigurer.create().getReaders(), audits::add);
+        plugin.doExecute(jsonRequest(body), chain(probe), null, ruleData).block();
+        assertEquals(body, probe.body);
+        assertTrue(audits.isEmpty());
+
+        PiiDetectionHandle handle = new PiiDetectionHandle();
+        handle.setFailClosed(true);
+        cacheHandle(handle);
+        ShenyuPluginChain chain = chain();
+        plugin.doExecute(jsonRequest(body), chain, null, ruleData).block();
+        verify(chain, never()).execute(any(ServerWebExchange.class));
+    }
+
+    @Test
     public void testNonJsonBodyPassesThroughUnscanned() {
         ShenyuPluginChain chain = chain();
         PiiDetectionPlugin plugin = new PiiDetectionPlugin(ServerCodecConfigurer.create().getReaders(), audits::add);
@@ -192,6 +228,29 @@ public final class PiiDetectionRequestFlowTest {
         PiiDetectionPlugin plugin = new PiiDetectionPlugin(ServerCodecConfigurer.create().getReaders(), audits::add);
         plugin.doExecute(jsonRequest(CHAT_BODY), chain, null, ruleData).block();
         verify(chain, never()).execute(any(ServerWebExchange.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testResponsesPathWithChatBodyFollowsFailurePolicy(final boolean failClosed) {
+        PiiDetectionHandle handle = new PiiDetectionHandle();
+        handle.setFailClosed(failClosed);
+        cacheHandle(handle);
+        StepProbe probe = new StepProbe();
+        ShenyuPluginChain chain = chain(probe);
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/v1/responses")
+                .contentType(MediaType.APPLICATION_JSON).body(CHAT_BODY));
+        new PiiDetectionPlugin(ServerCodecConfigurer.create().getReaders(), audits::add)
+                .doExecute(exchange, chain, null, ruleData).block();
+
+        assertEquals(AiProtocols.OPENAI_RESPONSES, AiProtocolDetector.resolved(exchange).orElseThrow());
+        assertTrue(audits.isEmpty());
+        if (failClosed) {
+            verify(chain, never()).execute(any(ServerWebExchange.class));
+            assertTrue(exchange.getResponse().getBodyAsString().block().contains("sensitive content detected"));
+        } else {
+            assertEquals(CHAT_BODY, probe.body);
+        }
     }
 
     @Test

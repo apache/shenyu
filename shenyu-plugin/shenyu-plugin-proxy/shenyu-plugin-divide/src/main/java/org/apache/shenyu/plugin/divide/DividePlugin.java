@@ -150,6 +150,10 @@ public class DividePlugin extends AbstractShenyuPlugin {
     protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector, final RuleData rule) {
         return Mono.defer(() -> {
             DivideRuleHandle handle = buildRuleHandle(rule);
+            // The matched rule can be removed before this deferred lookup.
+            if (Objects.isNull(handle)) {
+                return handleRuleIfNull(named(), exchange, chain);
+            }
             if (Objects.isNull(handle.getRequestTimeout())) {
                 exchange.getAttributes().remove(HttpRouteDeadline.REQUEST);
                 if (!exchange.getAttributes().containsKey(SharedHttpRequestDeadline.ATTRIBUTE)) {

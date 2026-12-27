@@ -315,7 +315,7 @@ shenyu:
       queries:
         cpu_usage: "sum(rate(container_cpu_usage_seconds_total{namespace='%1$s', pod=~'%3$s'}[5m]))"
         memory_usage: "sum(container_memory_usage_bytes{namespace='%1$s', pod=~'%3$s'})"
-        request_count: "sum(rate(http_requests_total{namespace='%1$s', pod=~'%3$s'}[1m]))"
+        request_count: "sum(rate(shenyu_request_total{namespace='%1$s', pod=~'%3$s'}[1m]))"
       # Companion source-age probes (seconds) evaluated on dynamic SCALE_DOWN only; reuse %1$s/%2$s/%3$s.
       # Always pass a bare instant vector selector to timestamp(...) (never wrap rate(...)).
       # Keep entries aligned when customizing queries.* above; remove an entry to opt that rule out under best-effort.
@@ -323,7 +323,7 @@ shenyu:
       freshness-queries:
         cpu_usage: "time() - min(max by (pod) (timestamp(container_cpu_usage_seconds_total{namespace='%1$s', pod=~'%3$s'})))"
         memory_usage: "time() - min(max by (pod) (timestamp(container_memory_usage_bytes{namespace='%1$s', pod=~'%3$s'})))"
-        request_count: "max(time() - timestamp(http_requests_total{namespace='%1$s', pod=~'%3$s'}))"
+        request_count: "max(time() - timestamp(shenyu_request_total{namespace='%1$s', pod=~'%3$s'}))"
     deployment:
       name: "shenyu-bootstrap"
       namespace: "shenyu"

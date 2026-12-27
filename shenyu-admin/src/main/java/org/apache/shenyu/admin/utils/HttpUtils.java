@@ -52,11 +52,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -70,7 +70,7 @@ public class HttpUtils {
 
     private static final int READ_BUFFER_SIZE = 8192;
 
-    private Map<String, List<Cookie>> cookieStore = new HashMap<>();
+    private volatile Map<String, List<Cookie>> cookieStore = new ConcurrentHashMap<>();
 
     private OkHttpClient httpClient;
 
@@ -180,6 +180,13 @@ public class HttpUtils {
             .cookieJar(new CookieJar() {
                 @Override
                 public void saveFromResponse(final HttpUrl httpUrl, final List<Cookie> list) {
+                    if (Objects.isNull(httpUrl)) {
+                        return;
+                    }
+                    if (Objects.isNull(list)) {
+                        cookieStore.remove(httpUrl.host());
+                        return;
+                    }
                     cookieStore.put(httpUrl.host(), list);
                 }
 
@@ -427,12 +434,22 @@ public class HttpUtils {
     }
 
     /**
-     * setCookieStore.
+     * Replace the cookie store with a defensive copy backed by a {@link ConcurrentHashMap}.
+     * Subsequent mutations to the caller's map are not reflected, {@code null} maps reset the store
+     * to empty, and entries with {@code null} keys or values are ignored.
      *
      * @param cookieStore cookieStore
      */
     public void setCookieStore(final Map<String, List<Cookie>> cookieStore) {
-        this.cookieStore = cookieStore;
+        Map<String, List<Cookie>> concurrentStore = new ConcurrentHashMap<>();
+        if (Objects.nonNull(cookieStore)) {
+            for (Map.Entry<String, List<Cookie>> entry : cookieStore.entrySet()) {
+                if (Objects.nonNull(entry.getKey()) && Objects.nonNull(entry.getValue())) {
+                    concurrentStore.put(entry.getKey(), entry.getValue());
+                }
+            }
+        }
+        this.cookieStore = concurrentStore;
     }
 
     /**

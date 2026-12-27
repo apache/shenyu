@@ -18,14 +18,22 @@
 package org.apache.shenyu.plugin.mcp.server.transport;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.core.ResolvableType;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.codec.ServerSentEvent;
+import org.springframework.http.codec.ServerSentEventHttpMessageReader;
+import org.springframework.mock.http.client.reactive.MockClientHttpResponse;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
+import reactor.core.publisher.Flux;
+import reactor.test.StepVerifier;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 
@@ -81,6 +89,36 @@ final class SseEventFormatterTest {
 
         assertArrayEquals("event: message\ndata: line1\ndata: line2\ndata: \ndata: line4\n\n".getBytes(StandardCharsets.UTF_8),
                 readAndRelease(buffer));
+    }
+
+    @Test
+    void testFormatEventPreservesTrailingNewlines() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/mcp/sse").build());
+        ServerSentEvent<String> event = ServerSentEvent.builder("第一行\n第二行\n\n").build();
+
+        DataBuffer buffer = SseEventFormatter.formatEvent(event, exchange);
+
+        assertArrayEquals("data: 第一行\ndata: 第二行\ndata: \ndata: \n\n".getBytes(StandardCharsets.UTF_8),
+                readAndRelease(buffer));
+    }
+
+    @Test
+    void testClientDecodesMultilineDataAndSkipsHeartbeat() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/mcp/sse").build());
+        String firstPayload = "第一行\n第二行";
+        String secondPayload = "done";
+        MockClientHttpResponse response = new MockClientHttpResponse(HttpStatus.OK);
+        response.getHeaders().setContentType(MediaType.TEXT_EVENT_STREAM);
+        response.setBody(Flux.just(
+                SseEventFormatter.formatEvent(ServerSentEvent.builder(firstPayload).build(), exchange),
+                SseEventFormatter.formatComment("keep-alive", exchange),
+                SseEventFormatter.formatEvent(ServerSentEvent.builder(secondPayload).build(), exchange)));
+
+        ServerSentEventHttpMessageReader reader = new ServerSentEventHttpMessageReader();
+        StepVerifier.create(reader.read(ResolvableType.forClass(String.class), response, Map.of()))
+                .expectNext(firstPayload, secondPayload)
+                .expectComplete()
+                .verify(Duration.ofSeconds(5));
     }
 
     @Test

@@ -31,6 +31,8 @@ import io.kubernetes.client.informer.SharedIndexInformer;
 import io.kubernetes.client.informer.SharedInformerFactory;
 import io.kubernetes.client.informer.cache.Lister;
 import io.kubernetes.client.openapi.ApiClient;
+import io.kubernetes.client.openapi.models.V1EndpointSlice;
+import io.kubernetes.client.openapi.models.V1EndpointSliceList;
 import io.kubernetes.client.openapi.models.V1Endpoints;
 import io.kubernetes.client.openapi.models.V1EndpointsList;
 import io.kubernetes.client.openapi.models.V1Namespace;
@@ -52,6 +54,7 @@ import org.apache.shenyu.k8s.parser.HttpRouteParser;
 import org.apache.shenyu.k8s.reconciler.GatewayClassReconciler;
 import org.apache.shenyu.k8s.reconciler.GatewayReconciler;
 import org.apache.shenyu.k8s.reconciler.HTTPRouteReconciler;
+import org.apache.shenyu.k8s.reconciler.HttpRouteEndpointSliceHandler;
 import org.apache.shenyu.k8s.reconciler.HttpRouteEndpointsHandler;
 import org.apache.shenyu.k8s.reconciler.HttpRouteNamespaceHandler;
 import org.apache.shenyu.k8s.reconciler.HttpRouteServiceHandler;
@@ -152,6 +155,10 @@ public class GatewayApiControllerConfiguration {
                 V1EndpointsList.class, "", "v1", "endpoints", apiClient);
         factory.sharedIndexInformerFor(endpointsApi, V1Endpoints.class, RESYNC_PERIOD_MILLIS);
 
+        GenericKubernetesApi<V1EndpointSlice, V1EndpointSliceList> endpointSliceApi = new GenericKubernetesApi<>(V1EndpointSlice.class,
+                V1EndpointSliceList.class, "discovery.k8s.io", "v1", "endpointslices", apiClient);
+        factory.sharedIndexInformerFor(endpointSliceApi, V1EndpointSlice.class, RESYNC_PERIOD_MILLIS);
+
         GenericKubernetesApi<V1Namespace, V1NamespaceList> namespaceApi = new GenericKubernetesApi<>(V1Namespace.class,
                 V1NamespaceList.class, "", "v1", "namespaces", apiClient);
         factory.sharedIndexInformerFor(namespaceApi, V1Namespace.class, RESYNC_PERIOD_MILLIS);
@@ -194,7 +201,7 @@ public class GatewayApiControllerConfiguration {
     }
 
     @Bean("httproute-controller-manager")
-    @DependsOn({"httpRouteEndpointsHandler", "httpRouteServiceHandler", "httpRouteNamespaceHandler"})
+    @DependsOn({"httpRouteEndpointsHandler", "httpRouteEndpointSliceHandler", "httpRouteServiceHandler", "httpRouteNamespaceHandler"})
     public ControllerManager httpRouteControllerManager(
             @Qualifier("httproute-shared-informer-factory") final SharedInformerFactory httpRouteFactory,
             @Qualifier("httproute-controller") final Controller httpRouteController) {
@@ -335,6 +342,27 @@ public class GatewayApiControllerConfiguration {
     }
 
     /**
+     * Enqueues routes whose backend Service EndpointSlices changed; slices are authoritative
+     * over Endpoints when present, so slice events must re-drive reconciliation too.
+     *
+     * @param httpRouteFactory the HTTPRoute, Service, Endpoints, EndpointSlice and Namespace SharedInformerFactory
+     * @param httpRouteWorkQueue the HTTPRoute controller work queue
+     * @return the registered EndpointSlice event handler
+     */
+    @Bean
+    public HttpRouteEndpointSliceHandler httpRouteEndpointSliceHandler(
+            @Qualifier("httproute-shared-informer-factory") final SharedInformerFactory httpRouteFactory,
+            @Qualifier("httproute-work-queue") final RateLimitingQueue<Request> httpRouteWorkQueue) {
+        SharedIndexInformer<V1EndpointSlice> endpointSliceInformer =
+                httpRouteFactory.getExistingSharedIndexInformer(V1EndpointSlice.class);
+        SharedIndexInformer<DynamicKubernetesObject> httpRouteInformer =
+                httpRouteFactory.getExistingSharedIndexInformer(DynamicKubernetesObject.class);
+        HttpRouteEndpointSliceHandler handler = new HttpRouteEndpointSliceHandler(httpRouteInformer, httpRouteWorkQueue);
+        endpointSliceInformer.addEventHandler(handler);
+        return handler;
+    }
+
+    /**
      * Service port/targetPort edits do not touch Endpoints, so they need their own trigger.
      *
      * @param httpRouteFactory the HTTPRoute, Service, Endpoints and Namespace SharedInformerFactory
@@ -454,12 +482,15 @@ public class GatewayApiControllerConfiguration {
                 httpRouteFactory.getExistingSharedIndexInformer(V1Service.class);
         SharedIndexInformer<V1Endpoints> endpointsInformer =
                 httpRouteFactory.getExistingSharedIndexInformer(V1Endpoints.class);
+        SharedIndexInformer<V1EndpointSlice> endpointSliceInformer =
+                httpRouteFactory.getExistingSharedIndexInformer(V1EndpointSlice.class);
         SharedIndexInformer<DynamicKubernetesObject> referenceGrantInformer =
                 referenceGrantFactory.getExistingSharedIndexInformer(DynamicKubernetesObject.class);
         Lister<V1Service> serviceLister = new Lister<>(serviceInformer.getIndexer());
         Lister<V1Endpoints> endpointsLister = new Lister<>(endpointsInformer.getIndexer());
+        Lister<V1EndpointSlice> endpointSliceLister = new Lister<>(endpointSliceInformer.getIndexer());
         Lister<DynamicKubernetesObject> referenceGrantLister = new Lister<>(referenceGrantInformer.getIndexer());
-        return new HttpRouteParser(endpointsLister, serviceLister, referenceGrantLister);
+        return new HttpRouteParser(endpointsLister, endpointSliceLister, serviceLister, referenceGrantLister);
     }
 
     @Bean
@@ -506,6 +537,7 @@ public class GatewayApiControllerConfiguration {
         informers.add(httpRouteFactory.getExistingSharedIndexInformer(DynamicKubernetesObject.class));
         informers.add(httpRouteFactory.getExistingSharedIndexInformer(V1Service.class));
         informers.add(httpRouteFactory.getExistingSharedIndexInformer(V1Endpoints.class));
+        informers.add(httpRouteFactory.getExistingSharedIndexInformer(V1EndpointSlice.class));
         informers.add(httpRouteFactory.getExistingSharedIndexInformer(V1Namespace.class));
         informers.add(referenceGrantFactory.getExistingSharedIndexInformer(DynamicKubernetesObject.class));
         if (informers.stream().anyMatch(Objects::isNull)) {
