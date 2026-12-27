@@ -44,6 +44,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -295,6 +296,45 @@ public final class EurekaInstanceRegisterRepositoryTest {
         assertEquals("10.0.0.1:8080", updated.get("url"));
         assertEquals("https://", updated.get("protocol"));
         verifyNoMoreInteractions(listener);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "true, false, , https://, 8080",
+        "false, true, , http://, 7001",
+        "true, true, , https://, 8080",
+        "true, true, http://, http://, 7001",
+        "false, true, https://, https://, 7001"
+    })
+    public void testPortBelongsToTheProtocol(final boolean secure, final boolean unsecure, final String metadataProtocol,
+                                             final String protocol, final int port) throws ReflectiveOperationException {
+        InstanceInfo current = new InstanceInfo.Builder(newInstance("instance-1", "10.0.0.1", 7001))
+                .setSecurePort(8080)
+                .enablePort(InstanceInfo.PortType.SECURE, secure)
+                .enablePort(InstanceInfo.PortType.UNSECURE, unsecure)
+                .build();
+        current.getMetadata().remove("protocol");
+        if (Objects.nonNull(metadataProtocol)) {
+            current.getMetadata().put("protocol", metadataProtocol);
+        }
+
+        ChangedEventListener listener = notifyChange(Collections.emptyList(), Collections.singletonList(current));
+
+        ArgumentCaptor<String> payload = ArgumentCaptor.forClass(String.class);
+        verify(listener).onEvent(eq("SHENYU-INSTANCES"), payload.capture(), eq(ChangedEventListener.Event.ADDED));
+        Map<?, ?> upstream = GsonUtils.getInstance().fromJson(payload.getValue(), Map.class);
+        assertEquals(protocol, upstream.get("protocol"));
+        assertEquals("10.0.0.1:" + port, upstream.get("url"));
+
+        EurekaClient client = mock(EurekaClient.class);
+        when(client.getInstancesByVipAddressAndAppName(nullable(String.class), eq(instance.getAppName()), anyBoolean()))
+                .thenReturn(Collections.singletonList(current));
+        Field clientField = EurekaInstanceRegisterRepository.class.getDeclaredField("eurekaClient");
+        clientField.setAccessible(true);
+        clientField.set(repository, client);
+        InstanceEntity selected = repository.selectInstances(instance.getAppName()).get(0);
+        assertEquals(port, selected.getPort());
+        assertEquals(port, selected.getUri().getPort());
     }
 
     private ChangedEventListener notifyChange(final List<InstanceInfo> previous, final List<InstanceInfo> current) throws ReflectiveOperationException {

@@ -67,6 +67,8 @@ public class EurekaInstanceRegisterRepository implements ShenyuInstanceRegisterR
 
     private static final Logger LOGGER = LoggerFactory.getLogger(EurekaInstanceRegisterRepository.class);
 
+    private static final String HTTP = "http://";
+
     private EurekaClient eurekaClient;
 
     private EurekaClient registerDiscoveryClient;
@@ -227,15 +229,27 @@ public class EurekaInstanceRegisterRepository implements ShenyuInstanceRegisterR
     }
 
     private String addressOf(final InstanceInfo instance) {
-        return instance.getIPAddr() + ":" + instance.getPort();
+        return instance.getIPAddr() + ":" + portOf(instance);
+    }
+
+    /**
+     * An instance is reached through its secure port if that port is enabled. Its metadata may ask for plain
+     * HTTP instead, which needs the other port to be enabled as well.
+     */
+    private boolean isSecure(final InstanceInfo instance) {
+        return instance.isPortEnabled(InstanceInfo.PortType.SECURE)
+                && !(instance.isPortEnabled(InstanceInfo.PortType.UNSECURE) && HTTP.equalsIgnoreCase(instance.getMetadata().get("protocol")));
+    }
+
+    private int portOf(final InstanceInfo instance) {
+        return isSecure(instance) ? instance.getSecurePort() : instance.getPort();
     }
 
     private String buildUpstreamJsonFromInstance(final InstanceInfo instanceInfo) {
         JsonObject upstreamJson = new JsonObject();
-        upstreamJson.addProperty("url", instanceInfo.getIPAddr() + ":" + instanceInfo.getPort());
+        upstreamJson.addProperty("url", addressOf(instanceInfo));
         upstreamJson.addProperty("weight", instanceInfo.getMetadata().get("weight"));
-        boolean secure = instanceInfo.isPortEnabled(InstanceInfo.PortType.SECURE);
-        String scheme = secure ? "https://" : "http://";
+        String scheme = isSecure(instanceInfo) ? "https://" : HTTP;
         upstreamJson.addProperty("protocol", Optional.ofNullable(instanceInfo.getMetadata().get("protocol")).orElse(scheme));
         upstreamJson.addProperty("props", instanceInfo.getMetadata().get("props"));
         if (instanceInfo.getStatus() == InstanceInfo.InstanceStatus.UP) {
@@ -250,15 +264,15 @@ public class EurekaInstanceRegisterRepository implements ShenyuInstanceRegisterR
         List<InstanceInfo> instances = eurekaClient.getInstancesByVipAddressAndAppName(null, selectKey, true);
         return instances.stream()
                 .map(i -> InstanceEntity.builder()
-                        .appName(i.getAppName()).host(i.getIPAddr()).port(i.getPort()).uri(getURI(i))
+                        .appName(i.getAppName()).host(i.getIPAddr()).port(portOf(i)).uri(getURI(i))
                         .build()
                 ).collect(Collectors.toList());
     }
 
     private URI getURI(final InstanceInfo instance) {
-        boolean secure = instance.isPortEnabled(InstanceInfo.PortType.SECURE);
+        boolean secure = isSecure(instance);
         String scheme = secure ? "https" : "http";
-        int port = instance.getPort();
+        int port = portOf(instance);
         if (port <= 0) {
             port = secure ? 443 : 80;
         }
