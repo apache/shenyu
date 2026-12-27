@@ -112,9 +112,58 @@ public final class GlobalErrorHandlerTest {
     @Test
     public void testDoesNotLogLocalPoolRejectionAgain() {
         LocalPoolRejectionException rejection = new LocalPoolRejectionException(new IllegalStateException("pool full"));
-        assertPoolRejectionIsNotLogged(rejection, HttpStatus.INTERNAL_SERVER_ERROR);
+        assertPoolRejectionIsNotLogged(rejection, HttpStatus.SERVICE_UNAVAILABLE);
         assertPoolRejectionIsNotLogged(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "overloaded", rejection),
                 HttpStatus.SERVICE_UNAVAILABLE);
+    }
+
+    @Test
+    public void testLocalPoolRejectionReturns503WithStandardBody() {
+        LocalPoolRejectionException rejection = new LocalPoolRejectionException(new IllegalStateException("pool full"));
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/"));
+        globalErrorHandler.handle(exchange, rejection).block();
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, exchange.getResponse().getStatusCode());
+        String body = exchange.getResponse().getBodyAsString().block();
+        assertNotNull(body);
+        assertTrue(body.contains("\"code\":503"));
+        assertTrue(body.contains("Service Unavailable"));
+        assertTrue(!body.contains("pool full"));
+    }
+
+    @Test
+    public void testWrappedLocalPoolRejectionReturns503() {
+        LocalPoolRejectionException rejection = new LocalPoolRejectionException(new IllegalStateException("pool full"));
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/"));
+        globalErrorHandler.handle(exchange, new IllegalStateException("gateway failure", rejection)).block();
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, exchange.getResponse().getStatusCode());
+        assertTrue(exchange.getResponse().getBodyAsString().block().contains("\"code\":503"));
+    }
+
+    @Test
+    public void testExplicitStatusMappingBeatsLocalPoolRejection() {
+        LocalPoolRejectionException rejection = new LocalPoolRejectionException(new IllegalStateException("pool full"));
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/"));
+        globalErrorHandler.handle(exchange, new ResponseStatusException(HttpStatus.BAD_GATEWAY, "bad gateway", rejection)).block();
+        assertEquals(HttpStatus.BAD_GATEWAY, exchange.getResponse().getStatusCode());
+        assertTrue(exchange.getResponse().getBodyAsString().block().contains("bad gateway"));
+    }
+
+    @Test
+    public void testUnrelatedFailureStillReturns500() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/"));
+        globalErrorHandler.handle(exchange, new IllegalStateException("boom")).block();
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, exchange.getResponse().getStatusCode());
+        assertTrue(exchange.getResponse().getBodyAsString().block().contains("\"code\":500"));
+    }
+
+    @Test
+    public void testCommittedLocalPoolRejectionPropagatesToTransport() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/"));
+        exchange.getResponse().setStatusCode(HttpStatus.OK);
+        exchange.getResponse().setComplete().block();
+        LocalPoolRejectionException rejection = new LocalPoolRejectionException(new IllegalStateException("pool full"));
+        StepVerifier.create(globalErrorHandler.handle(exchange, rejection)).expectErrorMatches(error -> error == rejection).verify();
+        assertEquals(HttpStatus.OK, exchange.getResponse().getStatusCode());
     }
 
     private void assertPoolRejectionIsNotLogged(final Throwable error, final HttpStatus expectedStatus) {

@@ -58,6 +58,21 @@ The gateway MUST apply a validated replacement from a managed certificate source
 - **WHEN** one Ingress stops referencing a Secret that another Ingress still references
 - **THEN** the mapping for the shared host remains until the last reference is removed
 
+#### Scenario: Ownership handover after Ingress removal
+
+- **WHEN** the Ingress that owns a host's provider is deleted or stops declaring the host while another Ingress still declares it
+- **THEN** the surviving Ingress claims the host and its certificate serves new handshakes
+
+#### Scenario: Default certificate covers a released host
+
+- **WHEN** the last Ingress declaring a host stops declaring it and the default Secret covers that host
+- **THEN** the host keeps being served by the default certificate instead of falling back to the startup context
+
+#### Scenario: Manual certificate mode ignores the default Secret
+
+- **WHEN** `shenyu.netty.http.sni.mod` is `manual` and the default Secret changes
+- **THEN** providers loaded from `shenyu.netty.http.sni.certificates` are unchanged
+
 #### Scenario: Source unavailable
 
 - **WHEN** a file or Secret cannot be read during a rotation attempt

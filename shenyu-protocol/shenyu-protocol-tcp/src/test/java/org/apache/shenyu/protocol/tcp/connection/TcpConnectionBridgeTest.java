@@ -20,20 +20,20 @@ package org.apache.shenyu.protocol.tcp.connection;
 import io.netty.channel.Channel;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 import org.reactivestreams.Publisher;
-import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 import reactor.netty.ByteBufFlux;
 import reactor.netty.Connection;
 import reactor.netty.NettyInbound;
 import reactor.netty.NettyOutbound;
 
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import java.io.IOException;
+
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentCaptor.forClass;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -89,8 +89,6 @@ public final class TcpConnectionBridgeTest {
         doReturn(Mono.empty()).when(clientOutbound).then();
         when(server.channel()).thenReturn(serverChannel);
         when(client.channel()).thenReturn(clientChannel);
-        when(server.onDispose(any(Disposable.class))).thenReturn(server);
-        when(client.onDispose(any(Disposable.class))).thenReturn(client);
     }
 
     @Test
@@ -108,25 +106,41 @@ public final class TcpConnectionBridgeTest {
     }
 
     @Test
-    public void disposingServerShouldCloseClientChannel() {
-        ArgumentCaptor<Disposable> captor = forClass(Disposable.class);
-        when(server.onDispose(captor.capture())).thenReturn(server);
+    public void clientChannelClosesAfterTheRequestRelayEnds() {
+        Sinks.Empty<Void> requestRelay = Sinks.empty();
+        doReturn(requestRelay.asMono()).when(clientOutbound).then();
+        doReturn(Mono.never()).when(serverOutbound).then();
 
         new TcpConnectionBridge().bridge(server, client);
 
-        assertNotNull(captor.getValue());
-        captor.getValue().dispose();
+        verify(clientChannel, never()).close();
+        requestRelay.tryEmitEmpty();
         verify(clientChannel).close();
+        verify(serverChannel, never()).close();
     }
 
     @Test
-    public void disposingClientShouldCloseServerChannel() {
-        ArgumentCaptor<Disposable> captor = forClass(Disposable.class);
-        when(client.onDispose(captor.capture())).thenReturn(client);
+    public void serverChannelClosesAfterTheResponseRelayEnds() {
+        Sinks.Empty<Void> responseRelay = Sinks.empty();
+        doReturn(responseRelay.asMono()).when(serverOutbound).then();
+        doReturn(Mono.never()).when(clientOutbound).then();
 
         new TcpConnectionBridge().bridge(server, client);
 
-        captor.getValue().dispose();
+        verify(serverChannel, never()).close();
+        responseRelay.tryEmitEmpty();
         verify(serverChannel).close();
+        verify(clientChannel, never()).close();
+    }
+
+    @Test
+    public void failedRelayClosesItsTarget() {
+        doReturn(Mono.error(new IOException("connection reset"))).when(serverOutbound).then();
+        doReturn(Mono.never()).when(clientOutbound).then();
+
+        new TcpConnectionBridge().bridge(server, client);
+
+        verify(serverChannel).close();
+        verify(clientChannel, never()).close();
     }
 }

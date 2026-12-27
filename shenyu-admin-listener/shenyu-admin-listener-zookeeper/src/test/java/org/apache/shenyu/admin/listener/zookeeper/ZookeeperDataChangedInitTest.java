@@ -17,12 +17,19 @@
 
 package org.apache.shenyu.admin.listener.zookeeper;
 
+import org.apache.curator.test.TestingServer;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.constant.DefaultPathConstants;
+import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.infra.zookeeper.client.ZookeeperClient;
+import org.apache.shenyu.infra.zookeeper.config.ZookeeperConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+
+import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -41,21 +48,45 @@ public class ZookeeperDataChangedInitTest {
     public void testNotExist() {
         ZookeeperDataChangedInit zookeeperDataChangedInit = new ZookeeperDataChangedInit(zkClient);
 
-        when(zkClient.isExist(DefaultPathConstants.PLUGIN_PARENT)).thenReturn(true);
+        when(zkClient.isExist(inDefaultNamespace(DefaultPathConstants.PLUGIN_PARENT))).thenReturn(true);
         boolean pluginExist = zookeeperDataChangedInit.notExist();
         assertFalse(pluginExist, "plugin exist.");
-        when(zkClient.isExist(DefaultPathConstants.PLUGIN_PARENT)).thenReturn(false);
+        when(zkClient.isExist(inDefaultNamespace(DefaultPathConstants.PLUGIN_PARENT))).thenReturn(false);
 
-        when(zkClient.isExist(DefaultPathConstants.APP_AUTH_PARENT)).thenReturn(true);
+        when(zkClient.isExist(inDefaultNamespace(DefaultPathConstants.APP_AUTH_PARENT))).thenReturn(true);
         boolean appAuthExist = zookeeperDataChangedInit.notExist();
         assertFalse(appAuthExist, "app auth exist.");
-        when(zkClient.isExist(DefaultPathConstants.APP_AUTH_PARENT)).thenReturn(false);
+        when(zkClient.isExist(inDefaultNamespace(DefaultPathConstants.APP_AUTH_PARENT))).thenReturn(false);
 
-        when(zkClient.isExist(DefaultPathConstants.META_DATA)).thenReturn(true);
+        when(zkClient.isExist(inDefaultNamespace(DefaultPathConstants.META_DATA))).thenReturn(true);
         boolean metaDataExist = zookeeperDataChangedInit.notExist();
         assertFalse(metaDataExist, "metadata exist.");
-        when(zkClient.isExist(DefaultPathConstants.META_DATA)).thenReturn(false);
+        when(zkClient.isExist(inDefaultNamespace(DefaultPathConstants.META_DATA))).thenReturn(false);
         boolean metaDataNotExist = zookeeperDataChangedInit.notExist();
         assertTrue(metaDataNotExist, "metadata not exist.");
+    }
+
+    @Test
+    public void testNotExistSeesNodesWrittenByTheListener() throws Exception {
+        try (TestingServer server = new TestingServer()) {
+            ZookeeperClient client = new ZookeeperClient(ZookeeperConfig.builder().url(server.getConnectString())
+                    .maxSleepTimeMilliseconds(3000).baseSleepTimeMilliseconds(1000)
+                    .connectionTimeoutMilliseconds(3000).sessionTimeoutMilliseconds(3000).maxRetries(3).build());
+            client.start();
+            try {
+                ZookeeperDataChangedInit init = new ZookeeperDataChangedInit(client);
+                assertTrue(init.notExist(), "nothing was written yet.");
+                PluginData plugin = PluginData.builder().id("5").name("divide").enabled(true)
+                        .namespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID).build();
+                new ZookeeperDataChangedListener(client).onPluginChanged(Collections.singletonList(plugin), DataEventTypeEnum.UPDATE);
+                assertFalse(init.notExist(), "the listener wrote the divide plugin.");
+            } finally {
+                client.close();
+            }
+        }
+    }
+
+    private static String inDefaultNamespace(final String path) {
+        return Constants.PATH_SEPARATOR + Constants.SYS_DEFAULT_NAMESPACE_ID + path;
     }
 }

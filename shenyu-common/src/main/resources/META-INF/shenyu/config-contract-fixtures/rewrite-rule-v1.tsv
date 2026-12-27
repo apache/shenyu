@@ -36,3 +36,5 @@ metadata-enabled	true	REPLACE	{"regex":"/old","replace":"/new","rewriteMetaData"
 metadata-disabled	true	REPLACE	{"regex":"/old","replace":"/new","rewriteMetaData":true}	/old	/new	disabled	@missing
 metadata-missing	true	REPLACE	{"regex":"/old","replace":"/new","rewriteMetaData":true}	/old	/new	missing	@missing
 metadata-context	true	REPLACE	{"regex":"/ctx/old","replace":"/new","rewriteMetaData":true}	/ctx/old	/new	enabled	/ctx
+bounded-named-capture	true	REPLACE	{"regex":"^/orders/(?<id>[0-9]{4})$","replace":"/items/${id}"}	/orders/1234	/items/1234	none	@missing
+unsupported-lookahead	false	EVICT	{"regex":"foo(?=bar)","replace":"new"}	/foobar	@none	none	@missing
