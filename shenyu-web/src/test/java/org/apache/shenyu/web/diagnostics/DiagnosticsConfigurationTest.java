@@ -17,12 +17,14 @@
 
 package org.apache.shenyu.web.diagnostics;
 
+import com.google.gson.JsonParser;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.web.handler.ShenyuWebHandler;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
 
@@ -42,6 +44,7 @@ public final class DiagnosticsConfigurationTest {
                 .withBean(ShenyuWebHandler.class, () -> new ShenyuWebHandler(Collections.emptyList(), null, new ShenyuConfig()))
                 .run(context -> {
                     assertFalse(context.containsBean("diagnosticRedactor"));
+                    assertFalse(context.containsBean("configLifecycleEvidence"));
                     assertFalse(context.containsBean("diagnosticBundleWriter"));
                     assertFalse(context.containsBean("diagnosticBundleService"));
                 });
@@ -57,10 +60,14 @@ public final class DiagnosticsConfigurationTest {
                     assertNotNull(context.getBean(DiagnosticRedactor.class));
                     assertNotNull(context.getBean(DiagnosticBundleWriter.class));
                     DiagnosticBundleService service = context.getBean(DiagnosticBundleService.class);
-                    List<String> names = service.collect().getSections().stream()
+                    List<DiagnosticSection> sections = service.collect().getSections();
+                    List<String> names = sections.stream()
                             .map(DiagnosticSection::getName)
                             .toList();
-                    assertEquals(List.of("runtime", "plugins", "config-digest", "divide-upstream-eligibility", "tls-certificates"), names);
+                    assertEquals(List.of("runtime", "plugins", "config-digest", "divide-upstream-eligibility", "tls-certificates", "config-lifecycle"), names);
+                    String bootId = context.getBean(ConfigLifecycleEvidence.class).snapshot().get("diagnosticsBootId").toString();
+                    String lifecycle = new String(sections.get(names.indexOf("config-lifecycle")).getContent(), StandardCharsets.UTF_8);
+                    assertEquals(bootId, JsonParser.parseString(lifecycle).getAsJsonObject().get("diagnosticsBootId").getAsString());
                 });
     }
 }
