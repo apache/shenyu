@@ -1143,20 +1143,19 @@ public class HttpRouteParser {
         }
     }
 
+    /** Records a port under the name of its Service port, which is what Kubernetes puts there; a port without a name has the key "". */
     private void recordEndpointPort(final ResolvedEndpoints result, final Integer port, final String name, final String protocol) {
         if (Objects.isNull(port) || (Objects.nonNull(protocol) && !"TCP".equalsIgnoreCase(protocol))) {
             return;
         }
         long portNumber = port.longValue();
         result.endpointPorts.add(portNumber);
-        if (Objects.nonNull(name)) {
-            result.endpointPortsByName.putIfAbsent(name, portNumber);
-        }
+        result.endpointPortsByName.putIfAbsent(Objects.toString(name, ""), portNumber);
     }
 
     /**
-     * Map the backendRef port to the pod port via the Service spec (targetPort numeric or
-     * named, resolved against Endpoints); without a cached Service, fall back to a
+     * Map the backendRef port to the pod port via the Service spec (targetPort numeric, or
+     * named and resolved against Endpoints); without a cached Service, fall back to a
      * single-endpoint-port heuristic and report ambiguity as BackendNotFound.
      */
     private Long resolveTargetPort(final V1Service service, final Set<Long> endpointPorts,
@@ -1178,12 +1177,13 @@ public class HttpRouteParser {
                 return targetPort.getIntValue().longValue();
             }
             if (Objects.nonNull(targetPort)) {
-                Long resolved = endpointPortsByName.get(targetPort.getStrValue());
+                // Kubernetes looks up the named pod port itself and names the endpoint port after the Service port
+                Long resolved = endpointPortsByName.get(Objects.toString(selected.getName(), ""));
                 if (Objects.nonNull(resolved)) {
                     return resolved;
                 }
-                LOG.warn("HTTPRoute {}/{} backendRef to Service {}/{}: named targetPort '{}' not found in endpoints",
-                        namespace, routeName, backendNamespace, serviceName, targetPort.getStrValue());
+                LOG.warn("HTTPRoute {}/{} backendRef to Service {}/{}: no endpoint port for service port {} with named targetPort '{}'",
+                        namespace, routeName, backendNamespace, serviceName, selected.getPort(), targetPort.getStrValue());
                 return null;
             }
             return Objects.isNull(selected.getPort()) ? null : selected.getPort().longValue();
