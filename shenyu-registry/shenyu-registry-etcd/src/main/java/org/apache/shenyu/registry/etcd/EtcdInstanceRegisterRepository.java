@@ -52,6 +52,8 @@ public class EtcdInstanceRegisterRepository implements ShenyuInstanceRegisterRep
 
     private static final Logger LOGGER = LoggerFactory.getLogger(EtcdInstanceRegisterRepository.class);
 
+    private static final String SEPARATOR = "/";
+
     private EtcdClient client;
 
     private final Multimap<String, Watch.Watcher> watchCache = ArrayListMultimap.create();
@@ -83,8 +85,8 @@ public class EtcdInstanceRegisterRepository implements ShenyuInstanceRegisterRep
 
     @Override
     public List<InstanceEntity> selectInstances(final String selectKey) {
-        final String watchKey = InstancePathConstants.buildInstanceParentPath(selectKey);
-        return client.getKeysMapByPrefix(watchKey).values().stream().map(x -> {
+        final String prefix = toPrefix(InstancePathConstants.buildInstanceParentPath(selectKey));
+        return client.getKeysMapByPrefix(prefix).values().stream().map(x -> {
             InstanceEntity instanceEntity = GsonUtils.getInstance().fromJson(x, InstanceEntity.class);
             instanceEntity.setUri(getURI(x, instanceEntity.getPort(), instanceEntity.getHost()));
             return instanceEntity;
@@ -103,9 +105,10 @@ public class EtcdInstanceRegisterRepository implements ShenyuInstanceRegisterRep
     @Override
     public void watchInstances(final String watchKey, final ChangedEventListener listener) {
         try {
-            Map<String, String> serverNodes = client.getKeysMapByPrefix(watchKey);
+            final String prefix = toPrefix(watchKey);
+            Map<String, String> serverNodes = client.getKeysMapByPrefix(prefix);
             serverNodes.forEach((k, v) -> listener.onEvent(k, v, ChangedEventListener.Event.ADDED));
-            final Watch.Watcher watcher = this.client.watchKeyChanges(watchKey, Watch.listener(response -> {
+            final Watch.Watcher watcher = this.client.watchKeyChanges(prefix, Watch.listener(response -> {
                 for (WatchEvent event : response.getEvents()) {
                     String value = event.getKeyValue().getValue().toString(UTF_8);
                     String path = event.getKeyValue().getKey().toString(UTF_8);
@@ -153,6 +156,10 @@ public class EtcdInstanceRegisterRepository implements ShenyuInstanceRegisterRep
         String host = instance.getHost();
         int port = instance.getPort();
         return String.join(Constants.COLONS, host, Integer.toString(port));
+    }
+
+    private static String toPrefix(final String path) {
+        return path.endsWith(SEPARATOR) ? path : path + SEPARATOR;
     }
 
     @Override
