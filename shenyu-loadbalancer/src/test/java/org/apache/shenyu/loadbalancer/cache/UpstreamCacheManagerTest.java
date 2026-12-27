@@ -31,6 +31,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -40,6 +43,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
 
 /**
@@ -834,26 +839,100 @@ public class UpstreamCacheManagerTest {
     @ParameterizedTest
     @ValueSource(strings = {"roundRobin", "random"})
     @Order(20)
-    public void testInstanceFirstSeenOfflineIsSelectedAfterItRecovers(final String loadBalance) {
+    public void testAPassedProbeAndTheStatusOfAdminAreBothNeeded(final String loadBalance) throws Exception {
         final UpstreamCacheManager manager = newManagerWithLocalChecksEnabled();
-        final String selectorId = "FIRST_SEEN_OFFLINE_TEST_" + loadBalance;
-        manager.submit(selectorId, List.of(upstream("steady:8080", true), upstream("recovering:8080", false)));
-        manager.submit(selectorId, List.of(upstream("steady:8080", true), upstream("recovering:8080", true)));
+        final String selectorId = "OFFLINE_STATUS_TEST_" + loadBalance;
+        try (ServerSocket steadyServer = loopbackServer(); ServerSocket changingServer = loopbackServer()) {
+            final String steady = urlOf(steadyServer);
+            final String changing = urlOf(changingServer);
 
-        // a passed probe moves the cached instance to the healthy pool
+            // first seen offline: the passed probe alone does not make it selectable
+            manager.submit(selectorId, List.of(upstream(steady, true), upstream(changing, false)));
+            runHealthCheck(manager);
+            Assertions.assertEquals(2, manager.findUpstreamListBySelectorId(selectorId).size());
+            Assertions.assertEquals(Set.of(steady), selectedUrls(manager, selectorId, loadBalance));
+
+            manager.submit(selectorId, List.of(upstream(steady, true), upstream(changing, true)));
+            Assertions.assertEquals(Set.of(steady, changing), selectedUrls(manager, selectorId, loadBalance));
+
+            // offline again after the recovery, reported more than once
+            for (int i = 0; i < 3; i++) {
+                manager.submit(selectorId, List.of(upstream(steady, true), upstream(changing, false)));
+                runHealthCheck(manager);
+                Assertions.assertEquals(Set.of(steady), selectedUrls(manager, selectorId, loadBalance));
+            }
+
+            manager.submit(selectorId, List.of(upstream(steady, true), upstream(changing, true)));
+            runHealthCheck(manager);
+            Assertions.assertEquals(Set.of(steady, changing), selectedUrls(manager, selectorId, loadBalance));
+        } finally {
+            manager.removeByKey(selectorId);
+        }
+    }
+
+    @Test
+    @Order(21)
+    public void testStatusOfAnUnhealthyInstanceFollowsAdminInBothDirections() {
+        final UpstreamCacheManager manager = newManagerWithLocalChecksEnabled();
+        final String selectorId = "UNHEALTHY_STATUS_TEST";
+        manager.submit(selectorId, List.of(upstream("changing:8080", false)));
+        final Upstream cached = getUpstreamCheckTask(manager).getUnhealthyUpstream().get(selectorId).get(0);
+
+        manager.submit(selectorId, List.of(upstream("changing:8080", true)));
+        Assertions.assertTrue(cached.isStatus());
+        manager.submit(selectorId, List.of(upstream("changing:8080", false)));
+        Assertions.assertFalse(cached.isStatus());
+
+        Assertions.assertEquals(List.of(cached), getUpstreamCheckTask(manager).getUnhealthyUpstream().get(selectorId));
+        manager.removeByKey(selectorId);
+    }
+
+    @Test
+    @Order(22)
+    public void testStatusOfTheOnlyInstanceIsUpdatedAfterAPassedProbe() throws Exception {
+        final UpstreamCacheManager manager = newManagerWithLocalChecksEnabled();
+        final String selectorId = "ONLY_INSTANCE_STATUS_TEST";
+        try (ServerSocket server = loopbackServer()) {
+            manager.submit(selectorId, List.of(upstream(urlOf(server), false)));
+            runHealthCheck(manager);
+            manager.submit(selectorId, List.of(upstream(urlOf(server), true)));
+
+            final List<Upstream> candidates = manager.findUpstreamListBySelectorId(selectorId);
+            Assertions.assertEquals(1, candidates.size());
+            Assertions.assertTrue(candidates.get(0).isStatus());
+        } finally {
+            manager.removeByKey(selectorId);
+        }
+    }
+
+    private static ServerSocket loopbackServer() throws IOException {
+        return new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+    }
+
+    private static String urlOf(final ServerSocket server) {
+        return server.getInetAddress().getHostAddress() + ":" + server.getLocalPort();
+    }
+
+    private void runHealthCheck(final UpstreamCacheManager manager) throws ReflectiveOperationException {
         final UpstreamCheckTask task = getUpstreamCheckTask(manager);
-        final Upstream recovered = task.getUnhealthyUpstream().get(selectorId).get(0);
-        recovered.setHealthy(true);
-        task.putToMap(task.getHealthyUpstream(), selectorId, recovered);
-        task.removeFromMap(task.getUnhealthyUpstream(), selectorId, recovered);
+        final ExecutorService probes = Executors.newSingleThreadExecutor();
+        final java.lang.reflect.Field executor = UpstreamCheckTask.class.getDeclaredField("executor");
+        executor.setAccessible(true);
+        executor.set(task, probes);
+        try {
+            task.run();
+        } finally {
+            probes.shutdownNow();
+        }
+    }
 
+    private static Set<String> selectedUrls(final UpstreamCacheManager manager, final String selectorId, final String loadBalance) {
         final List<Upstream> candidates = manager.findUpstreamListBySelectorId(selectorId);
         final Set<String> selected = new HashSet<>();
         for (int i = 0; i < 100; i++) {
             selected.add(LoadBalancerFactory.selector(candidates, loadBalance, new LoadBalanceData()).getUrl());
         }
-        manager.removeByKey(selectorId);
-        Assertions.assertEquals(Set.of("steady:8080", "recovering:8080"), selected);
+        return selected;
     }
 
     private static Upstream upstream(final String url, final boolean status) {
