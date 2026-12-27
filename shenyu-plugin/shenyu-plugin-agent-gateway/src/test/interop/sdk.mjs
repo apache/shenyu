@@ -21,6 +21,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { createInterface } from 'node:readline';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
@@ -38,10 +41,38 @@ function toolResult(binding) {
     return { content: [{ type: 'text', text: String(effects[binding]) }] };
 }
 
+const socketSignal = new AsyncLocalStorage();
+const remoteStopped = Promise.withResolvers();
+const readBothUpdates = Promise.withResolvers();
+const progressEvents = [];
+
+// Both ends run in this process, so the SDK callbacks and the remote tool share one monotonic clock.
+function recordProgress(event, fields = {}) {
+    progressEvents.push({ event, atMs: performance.now(), ...fields });
+}
+
 function nativeHandler(mode) {
     return createMcpHandler(() => {
         const server = new McpServer({ name: 'interop', version: '1' });
-        server.registerTool('count', { description: 'Increment the fixture counter' }, () => toolResult(mode));
+        server.registerTool('count', { description: 'Increment the fixture counter' }, async ({ mcpReq }) => {
+            const token = mcpReq._meta?.progressToken;
+            if (mode === 'sse' && effects.sse === 2) {
+                effects.sse++;
+                const signal = socketSignal.getStore();
+                await mcpReq.notify({ method: 'notifications/progress', params: { progressToken: token, progress: 1 } });
+                if (!signal.aborted) await once(signal, 'abort');
+                recordProgress('upstream-stopped');
+                remoteStopped.resolve();
+                throw new Error('Controlled work stopped after disconnect');
+            }
+            if (mode === 'sse' && token !== undefined) {
+                for (const progress of [1, 2]) await mcpReq.notify({ method: 'notifications/progress',
+                    params: { progressToken: token, progress, total: 3, message: 'private report details' } });
+                await readBothUpdates.promise;
+                recordProgress('upstream-return');
+            }
+            return toolResult(mode);
+        });
         return server;
     }, { legacy: 'reject', responseMode: mode, keepAliveMs: 0 });
 }
@@ -94,15 +125,22 @@ async function serve(req, res) {
         assert.equal(req.headers['mcp-protocol-version'], version);
         assert.equal(req.headers['mcp-method'], method);
         assert.equal(req.headers['mcp-name'], method === 'tools/call' ? 'count' : undefined);
+        if (binding === 'sse' && method === 'tools/call') {
+            if (effects.sse === 0) assert.equal(message.params._meta.progressToken, undefined);
+            else assert.equal(message.params._meta.progressToken, message.id);
+        }
         assert.equal(message.params._meta['io.modelcontextprotocol/protocolVersion'], version);
         assert.deepEqual(message.params._meta['io.modelcontextprotocol/clientCapabilities'], {});
         const request = new Request('http://127.0.0.1' + req.url, { method: req.method, headers: req.headers, body: raw });
-        response = await handlers[binding].fetch(request);
+        const disconnected = new AbortController();
+        res.once('close', () => { if (!res.writableFinished) disconnected.abort(); });
+        response = await socketSignal.run(disconnected.signal, () => handlers[binding].fetch(request));
         assert.ok(response.ok);
         assert.equal(response.headers.get('content-type').split(';')[0], modes[binding]);
     }
     res.writeHead(response.status, Object.fromEntries(response.headers));
-    res.end(Buffer.from(await response.arrayBuffer()));
+    if (response.body) await pipeline(Readable.fromWeb(response.body), res);
+    else res.end();
 }
 
 function retarget(url, request, body) {
@@ -118,6 +156,7 @@ async function exercise(ports) {
             const request = new Request(input, init);
             const body = await request.arrayBuffer();
             const message = JSON.parse(new TextDecoder().decode(body));
+            if (message.params?.name === 'sse.count') assert.ok(message.params._meta.progressToken != null);
             const response = await fetch(retarget(url(gateway), request, body));
             assert.ok(response.ok);
             assert.equal(response.headers.get('content-type').split(';')[0], gateway === 1 ? modes.sse : modes.json);
@@ -131,15 +170,79 @@ async function exercise(ports) {
         const names = (await client.listTools()).tools.map(tool => tool.name).sort();
         assert.deepEqual(names, ['json.count', 'legacy.count', 'sse.count']);
         // Two intentional calls of json.count reach the same upstream through different gateways.
-        const calls = [['json.count', 0, '1'], ['json.count', 1, '2'], ['sse.count', 1, '1'], ['legacy.count', 0, '1']];
+        const calls = [['json.count', 0, '1'], ['json.count', 1, '2'], ['sse.count', 0, '1'], ['legacy.count', 0, '1']];
         for (const [name, target, expected] of calls) {
             gateway = target;
-            const result = await client.callTool({ name, arguments: {} });
+            // An interested client still receives a single result on the existing profile.
+            const progress = [];
+            const options = name === 'sse.count' ? { onprogress: event => progress.push(event) } : {};
+            const result = await client.callTool({ name, arguments: {} }, options);
+            assert.deepEqual(progress, []);
             assert.deepEqual(result.content, [{ type: 'text', text: expected }]);
         }
+        gateway = 1;
+        const amounts = [];
+        const streamed = await client.callTool({ name: 'sse.count', arguments: {} }, { timeout: 4000, onprogress: update => {
+            assert.equal(update.message, undefined);
+            amounts.push([update.progress, update.total]);
+            recordProgress('client-progress', { progress: update.progress, total: update.total });
+            if (amounts.length === 2) readBothUpdates.resolve();
+        } });
+        recordProgress('client-result');
+        assert.deepEqual(amounts, [[1, 3], [2, 3]]);
+        assert.deepEqual(streamed.content, [{ type: 'text', text: '2' }]);
     } finally {
+        readBothUpdates.resolve();
         await client.close();
     }
+    // Only the JSON-only upstream is dispatched. Its incompatible response must not trigger a retry.
+    for (const [name, token, denied, status] of [
+        ['legacy.count', 1, false, 400], ['sse.count', true, true, 403], ['json.count', 1, false, 502]
+    ]) {
+        const rejected = await fetch(url(1), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+                'MCP-Protocol-Version': version, 'Mcp-Method': 'tools/call', 'Mcp-Name': name,
+                ...(denied ? { 'X-Fixture-No-Grants': 'true' } : {}) },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 'rejected', method: 'tools/call', params: { name, arguments: {},
+                _meta: { progressToken: token, 'io.modelcontextprotocol/protocolVersion': version,
+                    'io.modelcontextprotocol/clientCapabilities': {} } } })
+        });
+        assert.equal(rejected.status, status);
+        const failure = await rejected.json();
+        assert.equal(failure.id, 'rejected');
+        if (status === 502) {
+            assert.deepEqual(failure.error, { code: -32028, message: 'Upstream did not return a progress stream' });
+        } else {
+            assert.equal(failure.error.code, -32602);
+        }
+    }
+    const abort = new AbortController();
+    const ongoing = await fetch(url(1), {
+        method: 'POST', signal: abort.signal,
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
+            'MCP-Protocol-Version': version, 'Mcp-Method': 'tools/call', 'Mcp-Name': 'sse.count' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 'cancel', method: 'tools/call', params: { name: 'sse.count',
+            arguments: {}, _meta: { progressToken: 'client', 'io.modelcontextprotocol/protocolVersion': version,
+                'io.modelcontextprotocol/clientCapabilities': {} } } })
+    });
+    assert.equal(ongoing.status, 200);
+    const reader = ongoing.body.pipeThrough(new TextDecoderStream()).getReader();
+    let first = '';
+    while (!first.includes('\n\n')) {
+        const { value, done } = await reader.read();
+        assert.equal(done, false, 'upstream ended before the first complete frame');
+        first += value;
+        assert.ok(first.length <= 8192);
+    }
+    const notification = /^event: message\ndata: ([^\n]+)\n\n$/.exec(first);
+    assert.ok(notification);
+    assert.deepEqual(JSON.parse(notification[1]), {
+        jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: 'client', progress: 1 }
+    });
+    recordProgress('client-disconnect', { progress: 1 });
+    abort.abort();
+    await Promise.race([remoteStopped.promise, once(AbortSignal.timeout(4000), 'abort').then(() => assert.fail('upstream work still running'))]);
     // A second implementation issues a self-describing first request to the second gateway.
     const response = await fetch(url(1), {
         method: 'POST',
@@ -159,11 +262,14 @@ async function exercise(ports) {
 }
 
 async function report() {
-    assert.deepEqual(effects, { json: 2, sse: 1, legacy: 1 });
+    assert.deepEqual(progressEvents.map(entry => entry.event), [
+        'client-progress', 'client-progress', 'upstream-return', 'client-result', 'client-disconnect', 'upstream-stopped'
+    ]);
+    assert.deepEqual(effects, { json: 3, sse: 3, legacy: 1 });
     assert.equal(sessions.size, 0);
     for (const mode of Object.keys(modes)) {
         const expected = ['server/discover', 'tools/list', 'server/discover', 'tools/list', 'tools/call'];
-        if (mode === 'json') expected.push('tools/call');
+        expected.push('tools/call', 'tools/call');
         assert.deepEqual(wire[mode], expected);
     }
     assert.deepEqual(wire.legacy, ['initialize', 'notifications/initialized', 'tools/list',
@@ -183,13 +289,15 @@ async function report() {
     const evidence = { schemaVersion: 1, issue: 8196, status: 'passed', recordedAt: new Date().toISOString(),
         protocol: version, shenyuRevision: revision, workingTreeDirty: dirty, sdkSource: '951fe5603a7ec0b2dcb6a0b95d92cd86f93ad9e5', sdk: versions, node: process.version,
         lockfileSha256: createHash('sha256').update(lock).digest('hex'), ingress, upstreamMethods: wire,
-        contentTypes: modes, sideEffects: effects, independentClient: 'raw tools/list over SSE', gatewayInstances: 2 };
+        contentTypes: modes, sideEffects: effects, independentClient: 'raw tools/list over SSE', gatewayInstances: 2,
+        progress: { issue: 8393, tool: 'sse.count', clock: 'monotonic milliseconds since Node startup', events: progressEvents } };
     await writeFile(process.argv[2], JSON.stringify(evidence, null, 2) + '\n');
 }
 
 const lines = createInterface({ input: process.stdin });
 const commands = lines[Symbol.asyncIterator]();
 const server = createServer((req, res) => serve(req, res).catch(error => {
+    if (res.destroyed) return;
     console.error(error.message);
     res.writeHead(500).end();
 }));

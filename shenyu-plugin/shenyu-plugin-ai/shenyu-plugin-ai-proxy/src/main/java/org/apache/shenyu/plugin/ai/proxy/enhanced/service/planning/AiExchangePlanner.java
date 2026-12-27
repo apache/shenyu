@@ -97,11 +97,11 @@ public final class AiExchangePlanner {
         if (Objects.nonNull(config.getRequestBodyOverrides()) && !config.getRequestBodyOverrides().isEmpty()) {
             throw new AiProxyException(AiProxyException.Kind.ROUTE_UNAVAILABLE, "Routed models cannot apply arbitrary request-body overrides", null);
         }
-        ObjectNode payload = parseRequestPayload(body, ROUTING_MAPPER);
+        ObjectNode payload = parseRequestPayload(body, null, ROUTING_MAPPER);
         if (payload.has(FALLBACK_CONFIG) || !payload.path(MODEL).isTextual()) {
             throw new AiProxyException(AiProxyException.Kind.REQUEST, "Invalid virtual-model request", null);
         }
-        AiProxyProtocol clientProtocol = resolveClientProtocol(payload, config);
+        AiProxyProtocol clientProtocol = resolveClientProtocol(config);
         validateClientProtocol(clientProtocol, payload);
         String alias = payload.get(MODEL).textValue();
         boolean stream = payload.path("stream").asBoolean(Boolean.TRUE.equals(config.getStream()));
@@ -113,9 +113,13 @@ public final class AiExchangePlanner {
     }
 
     public AiPreparedExchange prepare(final String requestBody, final AiCommonConfig config) {
-        ObjectNode payload = parseRequestPayload(requestBody, OBJECT_MAPPER);
+        return prepare(requestBody, requestPayload(requestBody, null), config);
+    }
+
+    public AiPreparedExchange prepare(final String requestBody, final ObjectNode parsedPayload, final AiCommonConfig config) {
+        ObjectNode payload = parsedPayload.deepCopy();
         String upstreamBody = removeFallbackConfig(payload, requestBody);
-        AiProxyProtocol clientProtocol = resolveClientProtocol(payload, config);
+        AiProxyProtocol clientProtocol = resolveClientProtocol(config);
         validateClientProtocol(clientProtocol, payload);
         ShenyuAiRequest original = clientProtocol.decodeRequest(upstreamBody, payload);
         final String requestedModel = original.getModel();
@@ -132,13 +136,17 @@ public final class AiExchangePlanner {
                 providerRequest, provider, clientProtocol, targetProtocol, route, config, stream, requestedModel);
     }
 
-    private ObjectNode parseRequestPayload(final String requestBody, final ObjectMapper mapper) {
+    public ObjectNode requestPayload(final String requestBody, final JsonNode parsedPayload) {
+        return parseRequestPayload(requestBody, parsedPayload, OBJECT_MAPPER);
+    }
+
+    private ObjectNode parseRequestPayload(final String requestBody, final JsonNode parsedPayload, final ObjectMapper mapper) {
         if (Objects.isNull(requestBody) || requestBody.isBlank()) {
             throw new AiProxyException(AiProxyException.Kind.REQUEST, "AI request body must not be empty", null);
         }
         final JsonNode root;
         try {
-            root = mapper.readTree(requestBody);
+            root = Objects.nonNull(parsedPayload) ? parsedPayload.deepCopy() : mapper.readTree(requestBody);
         } catch (JsonProcessingException error) {
             throw new AiProxyException(AiProxyException.Kind.REQUEST, "AI request body must be valid JSON", error);
         }
@@ -156,9 +164,12 @@ public final class AiExchangePlanner {
         return requestBody;
     }
 
-    private AiProxyProtocol resolveClientProtocol(final ObjectNode payload, final AiCommonConfig config) {
-        return Objects.isNull(config.getProtocol()) || config.getProtocol().isBlank()
-                ? protocolFactory.detect(payload) : protocolFactory.getProtocol(config.getProtocol());
+    private AiProxyProtocol resolveClientProtocol(final AiCommonConfig config) {
+        if (Objects.isNull(config.getProtocol()) || config.getProtocol().isBlank()) {
+            throw new AiProxyException(AiProxyException.Kind.REQUEST,
+                    "AI protocol must be resolved before the request reaches the engine", null);
+        }
+        return protocolFactory.getProtocol(config.getProtocol());
     }
 
     private void validateClientProtocol(final AiProxyProtocol protocol, final ObjectNode payload) {

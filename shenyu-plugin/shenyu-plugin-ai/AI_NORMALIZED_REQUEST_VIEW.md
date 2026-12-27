@@ -34,8 +34,8 @@ Bounds and guarantees:
 
 ## Generations and inspection currency
 
-The first publication of an exchange is the `WIRE` view. A publication with a
-different body content creates the next generation as an `EFFECTIVE` view naming
+The first publication of an exchange is the `WIRE` view. A change in the body
+fingerprint or protocol ID creates the next generation as an `EFFECTIVE` view naming
 the mutator (for example `aiPrompt`). Consumers read the view through
 `snapshotAndRecordInspection`, which records the generation they saw. A consumer
 whose recorded generation is no longer current is reported as superseded in
@@ -53,14 +53,14 @@ visible, never simulated.
 | aiTokenLimiter | 171 | Redis counters, response-side usage | inspection-only consumer: records the generation it acted on; budget estimation plugs into the same seam later |
 | piiDetection | 196 | full body via `rewriteRequestBody` | not wired: scanning requires the full body, a bounded view would weaken detection (documented full-content consumer) |
 | sensitiveWord | 197 | full body via `rewriteRequestBody` | not wired: same full-content reasoning as pii |
-| aiProxy | 199 | authoritative decode in `AiProxyEngine.prepare` | publishes the body it is about to decode; republishing an already published version is a no-op, so the generation only moves when the body really changed |
+| aiProxy | 199 | authoritative decode in `AiProxyEngine.prepare` | publishes before decoding, including an unsupported view for empty, invalid or non-object JSON. Reuses the generation when both body fingerprint and protocol ID match |
 
 ## Coverage matrix (supported protocols)
 
 | Protocol | View coverage | Unsupported/Opaque handling |
 |---|---|---|
 | openai-chat (`messages`) | first-class: roles, content kinds, tools, tool calls, model, stream | unknown message fields stay opaque; non-textual content is `STRUCTURED`, never flattened |
-| openai-responses (`input`) | structural only: operation, model, tools presence | deep field coverage is a follow-up; content stays opaque |
+| openai-responses (string or array `input`, no `messages`) | structural only: operation, model, stream, tools presence | input items stay opaque |
 | anything else | explicitly unsupported view with a reason (empty, not JSON, not an object, no known protocol fields) | unsupported inspection remains visible; the proxy still enforces its own protocol match |
 
 ## What this does not do (follow-ups)
@@ -71,6 +71,6 @@ visible, never simulated.
 - No streaming view, no request/response transformer wiring, no versioned
   prompt-template integration (#8051), no evaluation sampling (#8256) and no
   schema validation/repair (#8257) — those plug into the same generation seam.
-- No throughput or overhead claim beyond design: publication is one Jackson
-  parse per changed body version and a fingerprint compare per unchanged call;
-  proxy-only and disabled/unmatched governance behavior is unchanged.
+- Publishers can supply an already parsed tree. The three-argument publication
+  method reads the body before checking the generation, since it also needs
+  the protocol ID. It reuses that tree when building the view.
