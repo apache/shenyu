@@ -18,7 +18,6 @@
 
 <configuration>
 
-    <shutdownHook class="ch.qos.logback.core.hook.DelayingShutdownHook"/>
     <statusListener class="ch.qos.logback.core.status.OnConsoleStatusListener"/>
     <property name="LOG_PATTERN" value="%d{yyyy-MM-dd HH:mm:ss} [%thread] %-5level %logger - %msg%n"/>
     <property name="ASYNC_DISCARDING_THRESHOLD" value="${log.async.discarding-threshold:-0}"/>
