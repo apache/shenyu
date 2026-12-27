@@ -18,12 +18,14 @@
 package org.apache.shenyu.sdk.spring.annotation;
 
 import com.google.common.collect.Maps;
+import java.io.File;
 import java.lang.reflect.Method;
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.apache.shenyu.sdk.core.ShenyuRequest;
 import org.apache.shenyu.sdk.core.common.RequestTemplate;
@@ -37,6 +39,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.NullSource;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
@@ -160,18 +163,38 @@ public class PathVariableParameterProcessorTest {
 
     private static Stream<Arguments> scalars() {
         return Stream.of(Arguments.of(42L, "42"), Arguments.of(7, "7"), Arguments.of(new BigDecimal("1.50"), "1.50"),
-                Arguments.of(true, "true"), Arguments.of('/', "/"), Arguments.of(TimeUnit.DAYS, "DAYS"),
-                Arguments.of(new UUID(1, 2), "00000000-0000-0001-0000-000000000002"));
+                Arguments.of(true, "true"), Arguments.of('/', "/"), Arguments.of(Status.ACTIVE, "ACTIVE"),
+                Arguments.of(new StringBuilder("a b"), "a%20b"), Arguments.of(new UUID(1, 2), "00000000-0000-0001-0000-000000000002"));
     }
 
-    @Test
-    public void processArgumentRejectsOtherTypesTest() {
+    @ParameterizedTest
+    @NullSource
+    @MethodSource("unsupportedValues")
+    public void processArgumentRejectsOtherTypesTest(final Object value) {
         final PathVariable path = spy(PathVariable.class);
         when(path.value()).thenReturn("id");
         this.request = newIdRequest();
 
-        assertThrows(IllegalStateException.class, () -> processor.processArgument(request, path, null));
-        assertThrows(IllegalStateException.class, () -> processor.processArgument(request, path, List.of(1, 2)));
+        assertThrows(IllegalStateException.class, () -> processor.processArgument(request, path, value));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @MethodSource("unsupportedValues")
+    public void processArgumentSkipsOtherTypesInMapTest(final Object value) {
+        final PathVariable path = spy(PathVariable.class);
+        when(path.value()).thenReturn("");
+        this.request = newIdRequest();
+        final Map<String, Object> pathParam = Maps.newHashMap();
+        pathParam.put("id", value);
+
+        processor.processArgument(request, path, pathParam);
+
+        assertEquals("/url/a/b/id/{id}", request.getUrl());
+    }
+
+    private static Stream<Object> unsupportedValues() {
+        return Stream.of(List.of(1, 2), new File("app.conf"), LocalDate.of(2026, 1, 2), new Date(0));
     }
 
     /**
@@ -240,4 +263,13 @@ public class PathVariableParameterProcessorTest {
         return Stream.of(template, template1, template2);
     }
 
+    private enum Status {
+
+        ACTIVE;
+
+        @Override
+        public String toString() {
+            return "active-label";
+        }
+    }
 }
