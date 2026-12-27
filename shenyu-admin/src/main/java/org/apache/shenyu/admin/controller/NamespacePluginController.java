@@ -96,7 +96,7 @@ public class NamespacePluginController implements PagedController<NamespacePlugi
     @GetMapping("/all/{namespaceId}")
     public ShenyuAdminResult queryAllNamespacePlugins(@Existed(message = "namespace is not existed", provider = NamespaceMapper.class)
                                              @PathVariable("namespaceId") final String namespaceId) {
-        List<PluginData> pluginDataList = namespacePluginService.listAll(namespaceId);
+        List<PluginData> pluginDataList = namespacePluginService.listAllForUser(namespaceId);
         return ShenyuAdminResult.success(ShenyuResultMessage.QUERY_SUCCESS, pluginDataList);
     }
 

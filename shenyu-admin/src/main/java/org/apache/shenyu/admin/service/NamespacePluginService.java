@@ -87,7 +87,7 @@ public interface NamespacePluginService extends PageService<NamespacePluginQuery
     String delete(List<String> ids, String namespaceId);
 
     /**
-     * find page of plugin namespace by query.
+     * Page plugins after checking the user's list permission in the requested namespace.
      *
      * @param namespacePluginQuery {@linkplain NamespacePluginQuery}
      * @return {@linkplain CommonPager}
@@ -95,10 +95,19 @@ public interface NamespacePluginService extends PageService<NamespacePluginQuery
     CommonPager<NamespacePluginVO> listByPage(NamespacePluginQuery namespacePluginQuery);
 
     /**
-     * List all list.
+     * List all plugins for a dashboard user with {@code system:plugin:list} in the namespace.
      *
-     * @param namespaceId the namespaceId
-     * @return the list
+     * @param namespaceId the requested namespace
+     * @return the plugin data for the namespace
+     */
+    List<PluginData> listAllForUser(String namespaceId);
+
+    /**
+     * Load plugins for internal synchronization and cache refresh without a dashboard permission check.
+     * Dashboard requests must use {@link #listAllForUser(String)}.
+     *
+     * @param namespaceId the namespace to synchronize
+     * @return the plugin data for the namespace
      */
     List<PluginData> listAll(String namespaceId);
     
@@ -147,7 +156,7 @@ public interface NamespacePluginService extends PageService<NamespacePluginQuery
 
 
     /**
-     * active plugin snapshot.
+     * Get active plugin snapshots after checking the user's list permission in the namespace.
      *
      * @param namespaceId the namespaceId
      * @return plugin list
@@ -165,7 +174,7 @@ public interface NamespacePluginService extends PageService<NamespacePluginQuery
     ConfigImportResult importData(String namespace, List<NamespacePluginDTO> pluginList, ConfigsImportContext context);
     
     /**
-     * List by namespace.
+     * List plugin templates associated with the namespace after checking the user's list permission there.
      *
      * @param namespace the namespace
      * @return the list

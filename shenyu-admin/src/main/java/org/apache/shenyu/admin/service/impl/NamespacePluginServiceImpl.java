@@ -70,6 +70,8 @@ import static org.apache.shenyu.admin.service.permission.NamespacePermissionReso
 @Service
 public class NamespacePluginServiceImpl implements NamespacePluginService {
     
+    private static final String LIST_PERMISSION = "system:plugin:list";
+
     private static final String EDIT_PERMISSION = "system:plugin:edit";
     
     private static final String DELETE_PERMISSION = "system:plugin:delete";
@@ -187,6 +189,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     
     @Override
     public CommonPager<NamespacePluginVO> listByPage(final NamespacePluginQuery namespacePluginQuery) {
+        namespacePermissionResolver.requirePermission(namespacePluginQuery.getNamespaceId(), LIST_PERMISSION);
         PageParameter parameter = namespacePluginQuery.getPageParameter();
         PageHelper.startPage(parameter.getCurrentPage(), parameter.getPageSize());
         try {
@@ -197,6 +200,12 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
         }
     }
     
+    @Override
+    public List<PluginData> listAllForUser(final String namespaceId) {
+        namespacePermissionResolver.requirePermission(namespaceId, LIST_PERMISSION);
+        return listAll(namespaceId);
+    }
+
     @Override
     public List<PluginData> listAll(final String namespaceId) {
         return ListUtil.map(namespacePluginRelMapper.selectAllByNamespaceId(namespaceId), PluginTransfer.INSTANCE::mapToData);
@@ -280,6 +289,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     
     @Override
     public List<PluginSnapshotVO> activePluginSnapshot(final String namespaceId) {
+        namespacePermissionResolver.requirePermission(namespaceId, LIST_PERMISSION);
         List<NamespacePluginVO> namespacePluginVOList = namespacePluginRelMapper.selectByNamespaceId(namespaceId);
         
         if (CollectionUtils.isEmpty(namespacePluginVOList)) {
@@ -358,6 +368,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     
     @Override
     public List<PluginData> listByNamespace(final String namespace) {
+        namespacePermissionResolver.requirePermission(namespace, LIST_PERMISSION);
         List<NamespacePluginVO> namespacePluginList = namespacePluginRelMapper.selectAllByNamespaceId(namespace);
         if (CollectionUtils.isEmpty(namespacePluginList)) {
             return Lists.newArrayList();
