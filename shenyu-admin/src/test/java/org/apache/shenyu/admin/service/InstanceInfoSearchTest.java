@@ -102,6 +102,17 @@ public final class InstanceInfoSearchTest extends AbstractSpringIntegrationTest 
     }
 
     @Test
+    void testSearchByConditionDoesNotChangeThePreparedCondition() {
+        InstanceQueryCondition condition = page(1, 20, new InstanceQueryCondition()).getCondition();
+        condition.setKeyword("10.0.1.!10.0.1.14");
+        instanceInfoService.doConditionPreProcessing(condition);
+
+        // a second parse of the keyword would drop the excluded part
+        assertEquals(2, instanceInfoService.searchByCondition(condition).size());
+        assertEquals(2, instanceInfoService.searchByCondition(condition).size());
+    }
+
+    @Test
     void testSearchWithoutANamespaceReturnsNoInstance() {
         PageCondition<InstanceQueryCondition> pageCondition = page(1, 10, new InstanceQueryCondition());
         pageCondition.getCondition().setNamespaceId(null);

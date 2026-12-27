@@ -101,8 +101,12 @@ public class InstanceInfoServiceImpl implements InstanceInfoService {
     }
 
     @Override
-    public List<InstanceInfoVO> searchByCondition(final InstanceQueryCondition condition) {
+    public void doConditionPreProcessing(final InstanceQueryCondition condition) {
         condition.init();
+    }
+
+    @Override
+    public List<InstanceInfoVO> searchByCondition(final InstanceQueryCondition condition) {
         // the list of the mapper carries the total of the page, so it is not copied
         List<InstanceInfoVO> instances = instanceInfoMapper.searchByCondition(condition);
         instances.forEach(instance -> instance.setInstanceInfo(InstanceInfoUtils.normalize(instance.getInstanceInfo())));
