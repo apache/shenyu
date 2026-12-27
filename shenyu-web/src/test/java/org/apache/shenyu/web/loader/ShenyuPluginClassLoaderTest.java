@@ -27,6 +27,8 @@ import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ShenyuPluginClassLoaderTest {
 
@@ -44,6 +46,24 @@ class ShenyuPluginClassLoaderTest {
         classLoader.close();
         ExtensionLoader<TestSPI> secondLoader = ExtensionLoader.getExtensionLoader(TestSPI.class, classLoader);
         assertNotSame(firstLoader, secondLoader);
+    }
+
+    @Test
+    void shouldRejectLeaseAfterRetire() throws Exception {
+        PluginJarParser.PluginJar pluginJar = new PluginJarParser.PluginJar();
+        pluginJar.setResourceMap(Collections.emptyMap());
+        ShenyuPluginClassLoader classLoader = new ShenyuPluginClassLoader(pluginJar);
+
+        final AutoCloseable lease = classLoader.acquireLease();
+        assertEquals(1, classLoader.getActiveLeaseCount());
+
+        classLoader.retire();
+        assertThrows(IllegalStateException.class, classLoader::acquireLease);
+        assertEquals(1, classLoader.getActiveLeaseCount());
+
+        lease.close();
+        assertTrue(classLoader.isClosed());
+        assertThrows(IllegalStateException.class, classLoader::acquireLease);
     }
 
     @SPI
