@@ -284,6 +284,29 @@ class InitialAttemptBreakerAttributionTest {
     }
 
     @Test
+    void failoverTargetReadingOversizeBodyKeepsTheLocalRejectAndChargesOnlyTheInitialUpstream() {
+        // the initial connection refuses before reading the five-byte body, so the
+        // failover target reads it first and hits the aggregation limit: its raw
+        // DataBufferLimitException must be mapped to the local-reject marker BEFORE
+        // per-attempt tracking, so the standby's breaker stays untouched and the
+        // terminal error keeps the mapped 413 (review finding on #8253)
+        stubsByHost.put("a", Mono.error(new java.net.ConnectException("refused before reading")));
+        stubsByHost.put("b", Mono.error(new org.springframework.core.io.buffer.DataBufferLimitException("exceeds the limit")));
+        whenChainCompletes();
+
+        final UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        for (int i = 0; i < UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD; i++) {
+            StepVerifier.create(plugin.execute(exchange, chain))
+                    .verifyErrorSatisfies(e -> assertTrue(e instanceof ShenyuLocalRejectException,
+                            "unexpected terminal error " + e));
+        }
+        assertTrue(breaker.isBlocking(initialKey),
+                "the real connection failures must open the initial upstream's breaker");
+        assertFalse(breaker.isBlocking(standbyKey),
+                "a gateway-side oversize rejection on the failover target must never be charged to its breaker");
+    }
+
+    @Test
     void fixedBackoffFailoverBodyDisconnectChargesTheServingUpstream() {
         // failover under the fixed backoff spec must keep the serving-attempt sink: the
         // failover target's success is credited only when its body drains, so a body-phase

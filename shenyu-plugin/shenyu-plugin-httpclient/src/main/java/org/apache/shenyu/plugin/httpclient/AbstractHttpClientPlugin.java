@@ -82,6 +82,7 @@ import reactor.util.context.ContextView;
  */
 public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
 
+
     protected static final Logger LOG = LoggerFactory.getLogger(AbstractHttpClientPlugin.class);
 
     /**
@@ -95,6 +96,8 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
     private static final TraceContextPropagator TRACE_CONTEXT_PROPAGATOR = loadTraceContextPropagator();
 
     private static final long DEFAULT_TIMEOUT_MILLIS = 3000L;
+
+    private static final String OVERSIZE_BODY_REJECT_MESSAGE = "Request body exceeds the maxInMemorySize limit and cannot be cached for retry";
 
     private final long maxInMemorySize;
 
@@ -147,8 +150,7 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
         // charged to the initial upstream's breaker (#8156)
         final Mono<R> response = withAttemptTimeout(exchange, duration,
                 () -> checkedAttempt(exchange, uri, () -> doRequest(exchange, httpMethod, uri, requestBody)))
-                .onErrorMap(DataBufferLimitException.class, th -> new ShenyuLocalRejectException(HttpStatus.PAYLOAD_TOO_LARGE,
-                        "Request body exceeds the maxInMemorySize limit and cannot be cached for retry", th))
+                .transform(AbstractHttpClientPlugin::mapOversizeBodyReject)
                 .doOnError(error -> logRequestFailure(guard, error));
         // the initial attempt records its own outcome against the initial upstream's breaker:
         // a failure is recorded immediately (even when a failover follows), and a success is
@@ -311,6 +313,18 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
             Mono<T> response = Objects.isNull(request) ? limitHeaders(sendAttempt, duration) : attempt.limit(sendAttempt);
             return response.doOnError(error -> attempt.abandon()).doOnCancel(attempt::abandon);
         });
+    }
+
+    /**
+     * Maps an oversize request body to the local-reject marker BEFORE per-attempt
+     * tracking, so a gateway-side rejection is classified by isLocalReject and never
+     * charged to any upstream's breaker (#8156). Applied to the initial attempt and
+     * to every failover resend, because any attempt that reads the body first can hit
+     * the aggregation limit.
+     */
+    static <T> Mono<T> mapOversizeBodyReject(final Mono<T> attempt) {
+        return attempt.onErrorMap(DataBufferLimitException.class,
+                th -> new ShenyuLocalRejectException(HttpStatus.PAYLOAD_TOO_LARGE, OVERSIZE_BODY_REJECT_MESSAGE, th));
     }
 
     private static <T> Mono<T> markLocalPoolRejection(final Mono<T> attempt) {

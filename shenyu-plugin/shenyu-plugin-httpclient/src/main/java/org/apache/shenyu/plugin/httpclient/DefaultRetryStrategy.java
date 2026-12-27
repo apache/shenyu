@@ -268,12 +268,13 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
             Mono<R> retryResponse = AbstractHttpClientPlugin.withAttemptTimeout(exchange, duration,
                     () -> AbstractHttpClientPlugin.checkedAttempt(exchange, newUri,
                             () -> httpClientPlugin.doRequest(exchange, exchange.getRequest().getMethod().name(), newUri, httpClientPlugin.getCachedRequestBody(exchange))))
+                    // a failover target can also read the oversize body first; map before trackOutcome
+                    .transform(AbstractHttpClientPlugin::mapOversizeBodyReject)
                     .doOnError(e -> LocalPoolRejectionReporter.INSTANCE.logAttemptError(LOG, e));
             if (ownerPresent) {
                 retryResponse = retryResponse.doFinally(signal -> {
                     if (signal != SignalType.ON_COMPLETE) {
-                        // identity CAS: an immediate resend may already have moved ownership to the
-                        // next attempt, and this callback must never release that newer target
+                        // identity CAS: an immediate resend may already have moved ownership on
                         owner.release(upstream);
                     }
                 });
@@ -281,9 +282,7 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
                 // no Divide attempt owner (non-Divide caller): keep the previous accounting
                 retryResponse = retryResponse.doFinally(signal -> upstream.getInflight().decrementAndGet());
             }
-            // the failover attempt's success is deferred to the body phase as well: publish
-            // this attempt's ownership snapshot through the serving sink so the body-terminal
-            // recording in AbstractHttpClientPlugin credits the right upstream (#8156)
+            // publish the ownership snapshot so the body-terminal recording credits the right upstream
             return circuitBreaker.trackOutcome(retryResponse, breakerKey,
                     Objects.nonNull(servingAttempt) ? servingAttempt::set : null);
         } catch (RuntimeException ex) {
