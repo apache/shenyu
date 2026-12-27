@@ -34,6 +34,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -49,9 +50,11 @@ public final class TcpBootstrapFactory {
 
     private final ConcurrentMap<String, CompletableFuture<BootstrapServer>> creations = new ConcurrentHashMap<>();
 
-    // Initial creation uses single-flight; only replacement and removal share these locks.
+    // Initial creation, replacement, and removal serialize per selector via these locks.
     // Retain locks so waiting callers always synchronize on the same instance.
     private final ConcurrentMap<String, ReentrantLock> selectorLocks = new ConcurrentHashMap<>();
+
+    private final ConcurrentMap<String, AtomicLong> removalEpochs = new ConcurrentHashMap<>();
 
     private TcpBootstrapFactory() {
     }
@@ -103,6 +106,9 @@ public final class TcpBootstrapFactory {
                 if (createBootstrapServerIfAbsent(snapshot)) {
                     return true;
                 }
+                if (Objects.isNull(cache.get(selectorName))) {
+                    return false;
+                }
                 // Another creation may have applied a different configuration.
                 continue;
             }
@@ -143,48 +149,76 @@ public final class TcpBootstrapFactory {
      * @return true if a bootstrap server was created
      */
     public boolean createBootstrapServerIfAbsent(final TcpServerConfiguration configuration) {
-        String selectorName = configuration.getPluginSelectorName();
+        final String selectorName = configuration.getPluginSelectorName();
         if (cache.containsKey(selectorName)) {
             return false;
         }
-        CompletableFuture<BootstrapServer> creation = new CompletableFuture<>();
+        final long startRemovalEpoch = removalEpoch(selectorName).get();
+        final CompletableFuture<BootstrapServer> creation = new CompletableFuture<>();
         CompletableFuture<BootstrapServer> existingCreation = creations.putIfAbsent(selectorName, creation);
         if (Objects.nonNull(existingCreation)) {
             awaitCreation(existingCreation);
             return false;
         }
-        UpstreamProvider upstreamProvider = UpstreamProvider.getSingleton();
-        boolean initializeUpstreams = false;
         try {
-            CachedServer cachedServer = cache.get(selectorName);
-            if (Objects.nonNull(cachedServer)) {
-                creation.complete(cachedServer.server);
-                return false;
-            }
-            // Discovery upstreams can arrive before the listener; preserve that existing entry.
-            initializeUpstreams = !upstreamProvider.inCache(selectorName);
-            if (initializeUpstreams) {
-                upstreamProvider.createUpstreams(selectorName, Collections.emptyList());
-            }
-            TcpServerConfiguration snapshot = snapshot(configuration);
-            BootstrapServer bootstrapServer = createBootstrapServer(snapshot);
-            CachedServer existingServer = cache.putIfAbsent(selectorName, new CachedServer(bootstrapServer, snapshot));
-            if (Objects.nonNull(existingServer)) {
-                bootstrapServer.shutdown();
-                creation.complete(existingServer.server);
-                return false;
-            }
-            creation.complete(bootstrapServer);
-            return true;
+            return createBootstrapServerLocked(selectorName, configuration, startRemovalEpoch, creation);
         } catch (RuntimeException ex) {
-            if (initializeUpstreams) {
-                upstreamProvider.removeUpstreams(selectorName);
-            }
             creation.completeExceptionally(ex);
             throw ex;
         } finally {
+            if (!creation.isDone()) {
+                creation.complete(null);
+            }
             creations.remove(selectorName, creation);
         }
+    }
+
+    private boolean createBootstrapServerLocked(final String selectorName,
+                                                final TcpServerConfiguration configuration,
+                                                final long startRemovalEpoch,
+                                                final CompletableFuture<BootstrapServer> creation) {
+        final ReentrantLock lock = selectorLocks.computeIfAbsent(selectorName, key -> new ReentrantLock());
+        lock.lock();
+        BootstrapServer result = null;
+        boolean created = false;
+        try {
+            CachedServer cachedServer = cache.get(selectorName);
+            if (Objects.nonNull(cachedServer)) {
+                result = cachedServer.server;
+            } else if (removalEpoch(selectorName).get() == startRemovalEpoch) {
+                final UpstreamProvider upstreamProvider = UpstreamProvider.getSingleton();
+                // Discovery upstreams can arrive before the listener; preserve that existing entry.
+                final boolean initializeUpstreams = !upstreamProvider.inCache(selectorName);
+                if (initializeUpstreams) {
+                    upstreamProvider.createUpstreams(selectorName, Collections.emptyList());
+                }
+                try {
+                    TcpServerConfiguration snapshot = snapshot(configuration);
+                    BootstrapServer bootstrapServer = createBootstrapServer(snapshot);
+                    CachedServer existingServer = cache.putIfAbsent(selectorName, new CachedServer(bootstrapServer, snapshot));
+                    if (Objects.nonNull(existingServer)) {
+                        bootstrapServer.shutdown();
+                        result = existingServer.server;
+                    } else {
+                        result = bootstrapServer;
+                        created = true;
+                    }
+                } catch (RuntimeException ex) {
+                    if (initializeUpstreams) {
+                        upstreamProvider.removeUpstreams(selectorName);
+                    }
+                    throw ex;
+                }
+            }
+        } finally {
+            lock.unlock();
+        }
+        creation.complete(result);
+        return created;
+    }
+
+    private AtomicLong removalEpoch(final String selectorName) {
+        return removalEpochs.computeIfAbsent(selectorName, key -> new AtomicLong());
     }
 
     private void replaceOnSamePort(final String selectorName, final CachedServer previous, final TcpServerConfiguration configuration) {
@@ -271,6 +305,7 @@ public final class TcpBootstrapFactory {
         ReentrantLock lock = selectorLocks.computeIfAbsent(selectorName, key -> new ReentrantLock());
         lock.lock();
         try {
+            removalEpoch(selectorName).incrementAndGet();
             BootstrapServer bootstrapServer = removeCache(selectorName);
             UpstreamProvider.getSingleton().removeUpstreams(selectorName);
             if (Objects.isNull(bootstrapServer)) {
@@ -287,7 +322,8 @@ public final class TcpBootstrapFactory {
      * Clear cache.
      */
     public void clearCache() {
-        Set<String> selectorNames = new HashSet<>(cache.keySet());
+        Set<String> selectorNames = new HashSet<>(creations.keySet());
+        selectorNames.addAll(cache.keySet());
         selectorNames.forEach(selectorName -> {
             try {
                 removeAndShutdown(selectorName);

@@ -219,6 +219,111 @@ public final class TcpBootstrapFactoryTest {
     }
 
     @Test
+    public void shouldSerializeInitialCreationAndRemovalForSameSelector() throws Exception {
+        TcpBootstrapFactory factorySpy = spy(factory);
+        BootstrapServer created = mock(BootstrapServer.class);
+        CountDownLatch creationStarted = new CountDownLatch(1);
+        CountDownLatch releaseCreation = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            creationStarted.countDown();
+            assertTrue(releaseCreation.await(5, TimeUnit.SECONDS));
+            return created;
+        }).when(factorySpy).createBootstrapServer(any(TcpServerConfiguration.class));
+        CountDownLatch removalStarted = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            final Future<Boolean> creation = executor.submit(() -> factorySpy.createBootstrapServerIfAbsent(configuration(FIRST_SELECTOR, 0)));
+            assertTrue(creationStarted.await(5, TimeUnit.SECONDS));
+            final Future<Boolean> removal = executor.submit(() -> {
+                removalStarted.countDown();
+                return factorySpy.removeAndShutdown(FIRST_SELECTOR);
+            });
+            assertTrue(removalStarted.await(5, TimeUnit.SECONDS));
+            assertThrows(TimeoutException.class, () -> removal.get(100, TimeUnit.MILLISECONDS));
+            releaseCreation.countDown();
+            assertTrue(creation.get(5, TimeUnit.SECONDS));
+            assertTrue(removal.get(5, TimeUnit.SECONDS));
+            assertNull(factory.getCache(FIRST_SELECTOR));
+            assertFalse(UpstreamProvider.getSingleton().inCache(FIRST_SELECTOR));
+            verify(created).shutdown();
+        } finally {
+            releaseCreation.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    public void shouldClearInFlightCreationDuringClearCache() throws Exception {
+        TcpBootstrapFactory factorySpy = spy(factory);
+        BootstrapServer created = mock(BootstrapServer.class);
+        CountDownLatch creationStarted = new CountDownLatch(1);
+        CountDownLatch releaseCreation = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            creationStarted.countDown();
+            assertTrue(releaseCreation.await(5, TimeUnit.SECONDS));
+            return created;
+        }).when(factorySpy).createBootstrapServer(any(TcpServerConfiguration.class));
+        CountDownLatch clearStarted = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            final Future<Boolean> creation = executor.submit(() -> factorySpy.createBootstrapServerIfAbsent(configuration(FIRST_SELECTOR, 0)));
+            assertTrue(creationStarted.await(5, TimeUnit.SECONDS));
+            final Future<?> clear = executor.submit(() -> {
+                clearStarted.countDown();
+                factorySpy.clearCache();
+            });
+            assertTrue(clearStarted.await(5, TimeUnit.SECONDS));
+            assertThrows(TimeoutException.class, () -> clear.get(100, TimeUnit.MILLISECONDS));
+            releaseCreation.countDown();
+            assertTrue(creation.get(5, TimeUnit.SECONDS));
+            clear.get(5, TimeUnit.SECONDS);
+            assertNull(factory.getCache(FIRST_SELECTOR));
+            assertFalse(UpstreamProvider.getSingleton().inCache(FIRST_SELECTOR));
+            verify(created).shutdown();
+        } finally {
+            releaseCreation.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    public void shouldSerializeCreateOrUpdateInitialCreationAndRemovalForSameSelector() throws Exception {
+        TcpBootstrapFactory factorySpy = spy(factory);
+        BootstrapServer created = mock(BootstrapServer.class);
+        CountDownLatch creationStarted = new CountDownLatch(1);
+        CountDownLatch releaseCreation = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            creationStarted.countDown();
+            assertTrue(releaseCreation.await(5, TimeUnit.SECONDS));
+            return created;
+        }).when(factorySpy).createBootstrapServer(any(TcpServerConfiguration.class));
+        CountDownLatch removalStarted = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            final Future<Boolean> creation = executor.submit(() -> factorySpy.createOrUpdateBootstrapServer(configuration(FIRST_SELECTOR, 0)));
+            assertTrue(creationStarted.await(5, TimeUnit.SECONDS));
+            final Future<Boolean> removal = executor.submit(() -> {
+                removalStarted.countDown();
+                return factorySpy.removeAndShutdown(FIRST_SELECTOR);
+            });
+            assertTrue(removalStarted.await(5, TimeUnit.SECONDS));
+            assertThrows(TimeoutException.class, () -> removal.get(100, TimeUnit.MILLISECONDS));
+            releaseCreation.countDown();
+            assertTrue(creation.get(5, TimeUnit.SECONDS));
+            assertTrue(removal.get(5, TimeUnit.SECONDS));
+            assertNull(factory.getCache(FIRST_SELECTOR));
+            assertFalse(UpstreamProvider.getSingleton().inCache(FIRST_SELECTOR));
+            verify(created).shutdown();
+        } finally {
+            releaseCreation.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     public void shouldReplacePropertiesOnSamePort() throws IOException {
         TcpServerConfiguration configuration = configuration(FIRST_SELECTOR, getFreePort());
         configuration.setProps(null);
