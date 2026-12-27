@@ -37,6 +37,7 @@
         <module>shenyu-plugin-ai-sensitive-word</module>
         <module>shenyu-plugin-ai-pii</module>
         <module>shenyu-plugin-ai-request-id</module>
+        <module>shenyu-plugin-ai-protocol</module>
     </modules>
 
 </project>
