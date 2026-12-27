@@ -18,8 +18,10 @@
 package org.apache.shenyu.client.grpc;
 
 import com.google.common.collect.Lists;
+import com.google.common.collect.Maps;
 import io.grpc.BindableService;
 import io.grpc.MethodDescriptor;
+import io.grpc.ServerMethodDefinition;
 import io.grpc.ServerServiceDefinition;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.client.core.client.AbstractContextRefreshedEventListener;
@@ -51,7 +53,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 /**
@@ -60,6 +62,11 @@ import java.util.stream.Collectors;
 public class GrpcClientEventListener extends AbstractContextRefreshedEventListener<BindableService, ShenyuGrpcClient> {
     
     private final List<ServerServiceDefinition> serviceDefinitions = Lists.newArrayList();
+
+    /**
+     * The RPCs of each bound service by the name of their generated Java method. The key is the full name of the service.
+     */
+    private final Map<String, Map<String, MethodDescriptor<?, ?>>> rpcMethods = Maps.newHashMap();
     
     /**
      * Instantiates a new Shenyu client bean post processor.
@@ -163,11 +170,12 @@ public class GrpcClientEventListener extends AbstractContextRefreshedEventListen
         String configRuleName = shenyuClient.ruleName();
         String ruleName = StringUtils.defaultIfBlank(configRuleName, path);
         String packageName = buildPackageName(clazz);
-        String methodName = resolveRpcName(packageName, method.getName());
+        Optional<MethodDescriptor<?, ?>> rpcMethod = findRpcMethod(packageName, method.getName());
+        String methodName = rpcMethod.map(GrpcClientEventListener::rpcName).orElse(method.getName());
         Class<?>[] parameterTypesClazz = method.getParameterTypes();
         String parameterTypes = Arrays.stream(parameterTypesClazz).map(Class::getName)
                 .collect(Collectors.joining(","));
-        MethodDescriptor.MethodType methodType = JsonServerServiceInterceptor.getMethodTypeMap().get(packageName + "/" + methodName);
+        MethodDescriptor.MethodType methodType = rpcMethod.map(MethodDescriptor::getType).orElse(null);
         return MetaDataRegisterDTO.builder()
                 .appName(getIpAndPort())
                 .serviceName(packageName)
@@ -191,20 +199,31 @@ public class GrpcClientEventListener extends AbstractContextRefreshedEventListen
      *
      * @param serviceName the full name of the gRPC service
      * @param javaMethodName the name of the generated Java method
-     * @return the name of the RPC, or the name of the Java method if it does not implement an RPC of the service
+     * @return the RPC, or empty if the Java method does not implement an RPC of the service
      */
-    private static String resolveRpcName(final String serviceName, final String javaMethodName) {
-        final String servicePrefix = serviceName + "/";
-        final Set<String> rpcNames = JsonServerServiceInterceptor.getMethodTypeMap().keySet().stream()
-                .filter(fullMethodName -> fullMethodName.startsWith(servicePrefix))
-                .map(fullMethodName -> fullMethodName.substring(servicePrefix.length()))
-                .collect(Collectors.toSet());
-        if (rpcNames.contains(javaMethodName)) {
-            return javaMethodName;
-        }
+    private Optional<MethodDescriptor<?, ?>> findRpcMethod(final String serviceName, final String javaMethodName) {
+        final Map<String, MethodDescriptor<?, ?>> methods = rpcMethods.getOrDefault(serviceName, Map.of());
         // the generator appends an underscore to a Java keyword, for example "import_"
-        final String generatedName = StringUtils.removeEnd(javaMethodName, "_");
-        return rpcNames.stream().filter(rpcName -> toJavaMethodName(rpcName).equals(generatedName)).findFirst().orElse(javaMethodName);
+        final MethodDescriptor<?, ?> rpcMethod = methods.getOrDefault(javaMethodName, methods.get(StringUtils.removeEnd(javaMethodName, "_")));
+        if (Objects.isNull(rpcMethod)) {
+            LOG.debug("The gRPC service {} has no RPC for the Java method {}, it is registered with the name of the Java method", serviceName, javaMethodName);
+        }
+        return Optional.ofNullable(rpcMethod);
+    }
+
+    private static Map<String, MethodDescriptor<?, ?>> rpcMethodsByJavaName(final ServerServiceDefinition serviceDefinition) {
+        final Map<String, MethodDescriptor<?, ?>> methods = Maps.newHashMap();
+        for (ServerMethodDefinition<?, ?> definition : serviceDefinition.getMethods()) {
+            final MethodDescriptor<?, ?> rpcMethod = definition.getMethodDescriptor();
+            final String rpcName = rpcName(rpcMethod);
+            methods.put(rpcName, rpcMethod);
+            methods.put(toJavaMethodName(rpcName), rpcMethod);
+        }
+        return methods;
+    }
+
+    private static String rpcName(final MethodDescriptor<?, ?> rpcMethod) {
+        return StringUtils.substringAfterLast(rpcMethod.getFullMethodName(), "/");
     }
 
     private static String toJavaMethodName(final String rpcName) {
@@ -246,6 +265,7 @@ public class GrpcClientEventListener extends AbstractContextRefreshedEventListen
 
     private void exportJsonGenericService(final BindableService bindableService) {
         ServerServiceDefinition serviceDefinition = bindableService.bindService();
+        rpcMethods.put(serviceDefinition.getServiceDescriptor().getName(), rpcMethodsByJavaName(serviceDefinition));
         
         try {
             ServerServiceDefinition jsonDefinition = JsonServerServiceInterceptor.useJsonMessages(serviceDefinition);

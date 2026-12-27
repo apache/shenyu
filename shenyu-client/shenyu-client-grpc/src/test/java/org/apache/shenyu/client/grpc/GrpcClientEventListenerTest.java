@@ -35,6 +35,7 @@ import org.apache.shenyu.client.core.constant.ShenyuClientConstants;
 import org.apache.shenyu.client.core.disruptor.ShenyuClientRegisterEventPublisher;
 import org.apache.shenyu.client.grpc.common.annotation.ShenyuGrpcClient;
 import org.apache.shenyu.client.grpc.common.dto.GrpcExt;
+import org.apache.shenyu.client.grpc.json.JsonServerServiceInterceptor;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.protocol.grpc.message.JsonMessage;
 import org.apache.shenyu.register.client.api.ShenyuClientRegisterRepository;
@@ -70,6 +71,15 @@ public final class GrpcClientEventListenerTest {
     }
 
     @Test
+    void testRpcNamesComeFromTheServiceOfTheBean() throws Exception {
+        // the JSON methods of all services of the JVM are kept in a static map, also those of an earlier version of the service
+        JsonServerServiceInterceptor.useJsonMessages(ServerServiceDefinition.builder(GreeterGrpc.SERVICE_NAME)
+                .addMethod(GreeterGrpc.method("sayHello"), ServerCalls.asyncUnaryCall((request, observer) -> observer.onCompleted())).build());
+
+        assertEquals("SayHello", register().metaData().get("/demo/hello").getMethodName());
+    }
+
+    @Test
     void testRegisteredMethodsCanBeCalledThroughTheJsonService() throws Exception {
         Registration registration = register();
         ServerBuilder<?> builder = ServerBuilder.forPort(0);
@@ -79,6 +89,8 @@ public final class GrpcClientEventListenerTest {
         try {
             assertEquals("hello", call(channel, registration.metaData().get("/demo/hello")));
             assertEquals("greet", call(channel, registration.metaData().get("/demo/greet")));
+            assertEquals("list", call(channel, registration.metaData().get("/demo/list")));
+            assertEquals("import", call(channel, registration.metaData().get("/demo/import")));
         } finally {
             channel.shutdownNow();
             server.shutdownNow();
