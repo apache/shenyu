@@ -53,6 +53,7 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.context.event.ContextRefreshedEvent;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.core.env.Environment;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -182,6 +183,10 @@ public class SpringMvcClientEventListenerTest {
     }
 
     private SpringMvcClientEventListener buildSpringMvcClientEventListener(final boolean full, final boolean port) {
+        return buildSpringMvcClientEventListener(full, port, env);
+    }
+
+    private SpringMvcClientEventListener buildSpringMvcClientEventListener(final boolean full, final boolean port, final Environment environment) {
         Properties properties = new Properties();
         properties.setProperty("contextPath", "/mvc");
         properties.setProperty("isFull", String.valueOf(full));
@@ -202,7 +207,7 @@ public class SpringMvcClientEventListenerTest {
         Map<String, ClientPropertiesConfig> client = new HashMap<>();
         client.put("http", config);
         shenyuClientConfig.setClient(client);
-        return new SpringMvcClientEventListener(shenyuClientConfig, ShenyuClientRegisterRepositoryFactory.newInstance(mockRegisterCenter), env);
+        return new SpringMvcClientEventListener(shenyuClientConfig, ShenyuClientRegisterRepositoryFactory.newInstance(mockRegisterCenter), environment);
     }
 
     @Test
@@ -338,6 +343,31 @@ public class SpringMvcClientEventListenerTest {
             // superPath="/multi-a" should NOT suppress "/greet" (different path)
             String apiPath = listener.buildApiPath(method, "/multi-a", methodAnnotation);
             Assertions.assertEquals("/mvc/multi-a/greet", apiPath);
+        } finally {
+            registerUtilsMockedStatic.close();
+        }
+    }
+
+    @Test
+    public void testPropertyPlaceholdersAreResolvedLikeSpringMvcDoes() {
+        MockEnvironment environment = new MockEnvironment().withProperty("api.prefix", "catalog").withProperty("api.item", "items");
+        when(applicationContext.getBeansWithAnnotation(any())).thenReturn(Map.of("placeholderBean", new SpringMvcPlaceholderTestBean()));
+        when(applicationContext.getEnvironment()).thenReturn(environment);
+        when(applicationContext.getAutowireCapableBeanFactory()).thenReturn(beanFactory);
+        try (MockedStatic<ShenyuClientRegisterEventPublisher> publishers = mockStatic(ShenyuClientRegisterEventPublisher.class);
+             MockedStatic<PortUtils> ports = mockStatic(PortUtils.class)) {
+            ShenyuClientRegisterEventPublisher publisher = mock(ShenyuClientRegisterEventPublisher.class);
+            publishers.when(ShenyuClientRegisterEventPublisher::getInstance).thenReturn(publisher);
+            ports.when(() -> PortUtils.findPort(beanFactory)).thenReturn(8080);
+
+            buildSpringMvcClientEventListener(false, false, environment).onApplicationEvent(new ContextRefreshedEvent(applicationContext));
+
+            ArgumentCaptor<DataTypeParent> captor = ArgumentCaptor.forClass(DataTypeParent.class);
+            verify(publisher, atLeastOnce()).publishEvent(captor.capture());
+            Assertions.assertEquals(List.of("/mvc/catalog/items", "/mvc/catalog/items/%7Bid%7D"), captor.getAllValues().stream()
+                    .filter(MetaDataRegisterDTO.class::isInstance).map(event -> ((MetaDataRegisterDTO) event).getPath()).sorted().collect(Collectors.toList()));
+            Assertions.assertEquals(List.of("/mvc/catalog/items", "/mvc/catalog/items/{id}"), captor.getAllValues().stream()
+                    .filter(ApiDocRegisterDTO.class::isInstance).map(event -> ((ApiDocRegisterDTO) event).getApiPath()).sorted().collect(Collectors.toList()));
         } finally {
             registerUtilsMockedStatic.close();
         }
@@ -602,6 +632,26 @@ public class SpringMvcClientEventListenerTest {
 
         @GetMapping({"/m-a", "/m-b"})
         public String greet() {
+            return "ok";
+        }
+    }
+
+    @RestController
+    @RequestMapping("/${api.prefix}")
+    @ShenyuSpringMvcClient(path = "")
+    @ApiModule(value = "placeholders")
+    static class SpringMvcPlaceholderTestBean {
+
+        @GetMapping("/${api.item}")
+        @ApiDoc(desc = "native mapping")
+        public String list() {
+            return "ok";
+        }
+
+        @GetMapping("/${api.item}/{id}")
+        @ShenyuSpringMvcClient(path = "/${api.item}/{id}")
+        @ApiDoc(desc = "explicit path")
+        public String item() {
             return "ok";
         }
     }

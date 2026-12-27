@@ -44,6 +44,7 @@ import org.springframework.lang.NonNull;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Controller;
 import org.springframework.util.ReflectionUtils;
+import org.springframework.util.SystemPropertyUtils;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -104,7 +105,7 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
         RequestMapping requestMapping = AnnotatedElementUtils.findMergedAnnotation(method, RequestMapping.class);
         String produce = requestMapping.produces().length == 0 ? ShenyuClientConstants.MEDIA_TYPE_ALL_VALUE : String.join(",", requestMapping.produces());
         String consume = requestMapping.consumes().length == 0 ? ShenyuClientConstants.MEDIA_TYPE_ALL_VALUE : String.join(",", requestMapping.consumes());
-        String[] values = requestMapping.value();
+        String[] values = Arrays.stream(requestMapping.value()).map(this::resolvePlaceholders).toArray(String[]::new);
         RequestMethod[] requestMethods = requestMapping.method();
         if (requestMethods.length == 0) {
             requestMethods = RequestMethod.values();
@@ -197,6 +198,7 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
         final String rootPath = buildRootPath();
         if (Objects.nonNull(beanShenyuClient) && ArrayUtils.isNotEmpty(beanShenyuClient.path())) {
             List<String> paths = Arrays.stream(beanShenyuClient.path())
+                    .map(this::resolvePlaceholders)
                     .filter(StringUtils::isNotBlank)
                     .map(p -> formatPath(String.format("%s/%s", rootPath, p)))
                     .collect(Collectors.toList());
@@ -207,6 +209,7 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
         RequestMapping requestMapping = AnnotationUtils.findAnnotation(clazz, RequestMapping.class);
         if (Objects.nonNull(requestMapping) && ArrayUtils.isNotEmpty(requestMapping.path())) {
             List<String> paths = Arrays.stream(requestMapping.path())
+                    .map(this::resolvePlaceholders)
                     .filter(StringUtils::isNotBlank)
                     .map(p -> formatPath(String.format("%s/%s", rootPath, p)))
                     .collect(Collectors.toList());
@@ -310,6 +313,11 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
                 .collect(Collectors.toList());
     }
 
+    private String resolvePlaceholders(final String path) {
+        // Spring MVC maps the resolved path, so the gateway has to register that one too
+        return path.contains(SystemPropertyUtils.PLACEHOLDER_PREFIX) ? env.resolvePlaceholders(path) : path;
+    }
+
     private String formatPath(final String path) {
         return path.replaceAll("/+", "/").replaceFirst("/$", "");
     }
@@ -330,7 +338,7 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
         }
         final Object value = AnnotationUtils.getValue(annotation, "value");
         if (value instanceof String && StringUtils.isNotBlank((String) value)) {
-            return Collections.singletonList((String) value);
+            return Collections.singletonList(resolvePlaceholders((String) value));
         }
         if (value instanceof String[]) {
             return distinctNonBlank((String[]) value);
@@ -343,6 +351,7 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
             return Collections.emptyList();
         }
         return Arrays.stream(paths)
+                .map(this::resolvePlaceholders)
                 .filter(StringUtils::isNotBlank)
                 .distinct()
                 .collect(Collectors.toList());
