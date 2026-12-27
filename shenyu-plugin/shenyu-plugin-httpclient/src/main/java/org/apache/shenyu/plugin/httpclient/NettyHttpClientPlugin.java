@@ -28,6 +28,7 @@ import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
 import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
 import org.apache.shenyu.plugin.base.utils.DeferredRequestHeader;
+import org.apache.shenyu.plugin.base.utils.GatewayCorsHeaders;
 import org.apache.shenyu.plugin.base.utils.GatewayResponseCookies;
 import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 import org.apache.shenyu.plugin.httpclient.config.UpstreamPoolGroupRegistry;
@@ -239,6 +240,8 @@ public class NettyHttpClientPlugin extends AbstractHttpClientPlugin<HttpClientRe
         response.setStatusCode(HttpStatusCode.valueOf(res.status().code()));
         HttpServerResponse nativeResponse = ((AbstractServerHttpResponse) response).getNativeResponse();
         io.netty.handler.codec.http.HttpHeaders targetHeaders = nativeResponse.responseHeaders();
+        HttpHeaders gatewayCors = GatewayCorsHeaders.replacement(exchange, response,
+                res.responseHeaders().getAll(HttpHeaderNames.ACCESS_CONTROL_ALLOW_ORIGIN));
         if (!targetHeaders.isEmpty()) {
             Iterator<Map.Entry<CharSequence, CharSequence>> entries = res.responseHeaders().iteratorCharSequence();
             while (entries.hasNext()) {
@@ -247,6 +250,10 @@ public class NettyHttpClientPlugin extends AbstractHttpClientPlugin<HttpClientRe
             targetHeaders.remove(HttpHeaderNames.SET_COOKIE);
         }
         copyNativeHeaders(targetHeaders, gatewayCookies, res.responseHeaders());
+        if (Objects.nonNull(gatewayCors)) {
+            targetHeaders.remove(HttpHeaderNames.ACCESS_CONTROL_ALLOW_CREDENTIALS);
+            gatewayCors.forEach(targetHeaders::set);
+        }
         return true;
     }
 

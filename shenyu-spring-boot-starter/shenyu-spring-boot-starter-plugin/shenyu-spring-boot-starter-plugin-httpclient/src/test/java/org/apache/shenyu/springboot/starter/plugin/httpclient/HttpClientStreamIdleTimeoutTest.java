@@ -22,6 +22,8 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.handler.codec.http.HttpHeaderNames;
 import io.netty.handler.codec.http.HttpObjectAggregator;
+import io.netty.handler.codec.http2.Http2StreamChannel;
+import io.netty.handler.ssl.SslHandler;
 import io.netty.handler.timeout.ReadTimeoutException;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.exception.StreamIdleTimeoutException;
@@ -54,6 +56,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
+import org.springframework.util.ResourceUtils;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.ResponseStatusException;
@@ -62,6 +65,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 import reactor.netty.Connection;
 import reactor.netty.DisposableServer;
+import reactor.netty.http.Http2SslContextSpec;
 import reactor.netty.http.HttpProtocol;
 import reactor.netty.http.client.HttpClient;
 import reactor.netty.http.server.HttpServer;
@@ -73,6 +77,7 @@ import java.net.SocketException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -410,9 +415,38 @@ class HttpClientStreamIdleTimeoutTest {
     void ordinaryHttp2StreamsKeepTheParentAlive(final boolean withSibling) throws Exception {
         start(HttpProtocol.H2C, (request, response) -> sendPeriodicChunks(response));
         defaultClient = http2Client(900, 3000);
+        assertPeriodicStreams(withSibling);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void tlsHttp2StreamsKeepTheParentAlive(final boolean withSibling) throws Exception {
+        String certificate = "classpath:ssl/localhost-cert.pem";
+        Http2SslContextSpec tls = Http2SslContextSpec.forServer(ResourceUtils.getFile(certificate), ResourceUtils.getFile("classpath:ssl/localhost-key.pem"));
+        server = HttpServer.create().host("127.0.0.1").port(0).runOn(loops)
+                .protocol(HttpProtocol.HTTP11, HttpProtocol.H2).secure(spec -> spec.sslContext(tls))
+                .handle((request, response) -> sendPeriodicChunks(response)).bindNow();
+        baseUrl = "https://127.0.0.1:" + server.port();
+
+        HttpClientProperties properties = new HttpClientProperties();
+        properties.setReadTimeout(900);
+        properties.setResponseTimeout(3000L);
+        properties.getPool().setMaxConnections(1);
+        properties.getSsl().setTrustedX509Certificates(List.of(certificate));
+        ServerProperties serverProperties = new ServerProperties();
+        serverProperties.getHttp2().setEnabled(true);
+        defaultClient = new HttpClientFactory(properties, loops, serverProperties).createInstance();
+
+        Channel parent = assertPeriodicStreams(withSibling);
+        assertEquals("h2", parent.pipeline().get(SslHandler.class).applicationProtocol());
+    }
+
+    private Channel assertPeriodicStreams(final boolean withSibling) throws Exception {
         CompletableFuture<Channel> headers = new CompletableFuture<>();
         CompletableFuture<String> first = streamRequest("/first", null, headers);
-        Channel parent = headers.get(5, TimeUnit.SECONDS).parent();
+        Channel stream = headers.get(5, TimeUnit.SECONDS);
+        assertTrue(stream instanceof Http2StreamChannel);
+        Channel parent = stream.parent();
         if (withSibling) {
             CompletableFuture<Channel> siblingHeaders = new CompletableFuture<>();
             CompletableFuture<String> sibling = streamRequest("/second", null, siblingHeaders);
@@ -420,6 +454,7 @@ class HttpClientStreamIdleTimeoutTest {
             assertEquals("xxxxxxxxxxxx", sibling.get(5, TimeUnit.SECONDS));
         }
         assertEquals("xxxxxxxxxxxx", first.get(5, TimeUnit.SECONDS));
+        return parent;
     }
 
     @Test

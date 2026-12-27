@@ -29,6 +29,7 @@ import org.apache.shenyu.plugin.api.result.ShenyuResultWrap;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
+import org.apache.shenyu.plugin.base.utils.GatewayCorsHeaders;
 import org.apache.shenyu.plugin.base.utils.GatewayResponseCookies;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -121,6 +122,10 @@ public class WebClientMessageWriter implements MessageWriter {
                                        final ResponseEntity<Flux<DataBuffer>> fluxResponseEntity) {
         // cookies are also headers, and adding them will result in duplicate headers
         HttpHeaders sourceHeaders = fluxResponseEntity.getHeaders();
+        HttpHeaders upstreamHeaders = new HttpHeaders();
+        upstreamHeaders.putAll(sourceHeaders);
+        // has to see the cors headers that crossfilter put before they are removed
+        GatewayCorsHeaders.replaceAnyOrigin(exchange, response, upstreamHeaders);
         // if the client response has cors header remove cors header from response that crossfilter put
         if (CORS_HEADERS.stream().anyMatch(sourceHeaders::containsKey)) {
             CORS_HEADERS.forEach(header -> response.getHeaders().remove(header));
@@ -129,8 +134,6 @@ public class WebClientMessageWriter implements MessageWriter {
         // the Access-Control-Allow-Origin cannot use "*", so use the shenyu crossFilter pushed data
         // and the ACCESS_CONTROL_ALLOW_CREDENTIALS must set true
         // https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Access-Control-Allow-Credentials
-        HttpHeaders upstreamHeaders = new HttpHeaders();
-        upstreamHeaders.putAll(sourceHeaders);
         upstreamHeaders.remove(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN);
         deduplicateResponseHeaders(exchange, upstreamHeaders, true);
         GatewayResponseCookies.copyResponseHeaders(exchange, response, upstreamHeaders);

@@ -19,9 +19,11 @@ package org.apache.shenyu.disruptor;
 
 import org.apache.shenyu.disruptor.consumer.QueueConsumerFactory;
 import org.apache.shenyu.disruptor.provider.DisruptorProvider;
+import org.apache.shenyu.disruptor.thread.OrderlyExecutor;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedConstruction;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -34,12 +36,14 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -127,6 +131,19 @@ class DisruptorProviderManagerTest {
             if (Objects.nonNull(manager.getProvider())) {
                 manager.getProvider().shutdown();
             }
+        }
+    }
+
+    @Test
+    void testStartupFailureShutsDownCreatedExecutor() {
+        QueueConsumerFactory<String> factory = mock(QueueConsumerFactory.class);
+        when(factory.fixName()).thenThrow(new IllegalStateException("startup failed"));
+        DisruptorProviderManage<String> manager = new DisruptorProviderManage<>(factory, 1, 16);
+        try (MockedConstruction<OrderlyExecutor> executors = mockConstruction(OrderlyExecutor.class)) {
+            assertThrows(IllegalStateException.class, manager::startup);
+            assertNull(manager.getProvider());
+            assertEquals(1, executors.constructed().size());
+            verify(executors.constructed().get(0), times(1)).shutdownNow();
         }
     }
 }

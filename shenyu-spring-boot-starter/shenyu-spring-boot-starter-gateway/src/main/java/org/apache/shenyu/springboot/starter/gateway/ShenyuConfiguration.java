@@ -27,6 +27,7 @@ import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
 import org.apache.shenyu.plugin.base.handler.MetaDataHandler;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.base.revision.NamespaceRevisionRegistry;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.apache.shenyu.web.configuration.ErrorHandlerConfiguration;
@@ -86,7 +87,7 @@ public class ShenyuConfiguration {
 
     @Autowired
     private ObjectProvider<PluginObservationManager> observationManagers;
-    
+
     private final NamespaceRevisionRegistry namespaceRevisions = new NamespaceRevisionRegistry();
 
     /**
@@ -126,14 +127,17 @@ public class ShenyuConfiguration {
      * @param pluginDataHandlerList the plugin data handler list
      * @param eventPublisher event publisher
      * @param shenyuConfig shenyu config
+     * @param recorder optional lifecycle recorder
      * @return the plugin data subscriber
      */
     @Bean
     public CommonPluginDataSubscriber pluginDataSubscriber(final ObjectProvider<List<PluginDataHandler>> pluginDataHandlerList,
                                                            final ObjectProvider<ApplicationEventPublisher> eventPublisher,
-                                                           final ShenyuConfig shenyuConfig) {
+                                                           final ShenyuConfig shenyuConfig,
+                                                           final ObjectProvider<ConfigLifecycleRecorder> recorder) {
         CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(pluginDataHandlerList.getIfAvailable(Collections::emptyList),
-                eventPublisher.getIfAvailable(), shenyuConfig.getSelectorMatchCache(), shenyuConfig.getRuleMatchCache());
+                eventPublisher.getIfAvailable(), shenyuConfig.getSelectorMatchCache(), shenyuConfig.getRuleMatchCache(),
+                recorder.getIfAvailable(() -> ConfigLifecycleRecorder.NONE));
         subscriber.setNamespaceRevisionRegistry(namespaceRevisions);
         return subscriber;
     }
