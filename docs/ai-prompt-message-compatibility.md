@@ -17,16 +17,15 @@ limitations under the License.
 
 # AI Prompt message compatibility
 
-With an unbound rule, the `aiPrompt` plugin inserts a message before or after an existing Chat
-conversation when the corresponding role and text are both configured.
-It forwards the request to the next plugin with the following behavior.
+With an unbound rule, `aiPrompt` adds a prefix or suffix only when the corresponding role and text are both nonblank. The [detected protocol](../shenyu-plugin/shenyu-plugin-ai/shenyu-plugin-ai-prompt/README.md) determines which field receives them.
 
 | Request shape | Forwarded body |
 | --- | --- |
 | Chat with a nonempty `messages` array | A configured prefix precedes the original messages and a configured suffix follows them. Both can be used together. Without either pair the original body is forwarded verbatim. |
 | Chat with tool calls and results | The existing messages retain their order and JSON types. Function arguments and JSON-shaped tool result text remain strings. Explicit nulls, structured content parts, tool definitions and call IDs are preserved. |
 | Chat with empty or null `messages` | The original body is forwarded verbatim. |
-| Responses with `instructions` and `input`, without `messages` | The original body is forwarded verbatim, including function call output items. |
+| Responses with string `input` | When adding a prefix or suffix, the plugin wraps the original text in a user item. With neither configured, it preserves the original body. |
+| Responses with array `input` | A configured prefix and suffix surround the existing items. Function call outputs retain their types and order. Existing `instructions` are preserved. |
 
 When decoration adds a message, compare parsed JSON for the existing fields.
 Whitespace and escape spelling can change when the body is serialized.
@@ -42,5 +41,7 @@ A rule with a `registryAlias` selects the stable or canary manifest for the auth
 | Responses `POST /v1/responses` | The rendered text precedes existing top-level `instructions`, separated by a newline. String and array `input` and function-call output items retain their structure. |
 | Missing, extra, incorrectly typed or oversized template variables | The request fails before forwarding. A variable is inserted literally into the fixed system message and cannot add a JSON role or message. |
 | Missing principal or tenant mapping, or an unavailable alias | No upstream request is sent. A later complete namespace snapshot supplies the current release after reconnect. |
+
+A bound route requires a valid JSON object and a supported endpoint. The proxy rejects a conflicting client protocol with HTTP 403 before sending a request upstream. Use conversion mode for these routes because rendering changes the request body.
 
 The binding consumes the top-level `shenyu_prompt_variables` field. It does not execute another model. JSON whitespace and escape spelling may change during serialization.

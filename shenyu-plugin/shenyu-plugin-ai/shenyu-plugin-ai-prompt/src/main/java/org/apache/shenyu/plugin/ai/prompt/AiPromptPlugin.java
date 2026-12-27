@@ -17,11 +17,13 @@
 
 package org.apache.shenyu.plugin.ai.prompt;
 
-import java.util.Map;
-import org.apache.commons.lang3.StringUtils;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.google.gson.JsonPrimitive;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -32,6 +34,9 @@ import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.Singleton;
 import org.apache.shenyu.plugin.ai.common.view.AiRequestViewOperations;
 import org.apache.shenyu.plugin.ai.prompt.handler.AiPromptPluginDataHandler;
+import org.apache.shenyu.plugin.ai.protocol.AiProtocolDetector;
+import org.apache.shenyu.plugin.ai.protocol.AiProtocols;
+import org.apache.shenyu.plugin.ai.protocol.AiRequestBody;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.exception.ResponsiveException;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
@@ -46,6 +51,7 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -54,11 +60,16 @@ import java.util.Objects;
 public class AiPromptPlugin extends AbstractShenyuPlugin {
 
     private static final Logger LOG = LoggerFactory.getLogger(AiPromptPlugin.class);
-    
-    private final List<HttpMessageReader<?>> messageReaders;
 
-    private final PromptGatewayRegistry registry;
+    /**
+     * The input field of the OpenAI Responses protocol payloads.
+     */
+    private static final String INPUT = "input";
+
+    private final List<HttpMessageReader<?>> messageReaders;
     
+    private final PromptGatewayRegistry registry;
+
     public AiPromptPlugin(final List<HttpMessageReader<?>> messageReaders) {
         this(messageReaders, new PromptGatewayRegistry(Map.of()));
     }
@@ -70,6 +81,7 @@ public class AiPromptPlugin extends AbstractShenyuPlugin {
     
     @Override
     protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector, final RuleData rule) {
+        AiPassthroughPolicy.markIncompatible(exchange);
         AiPromptHandle binding = GsonUtils.getGson().fromJson(rule.getHandle(), AiPromptHandle.class);
         if (Objects.nonNull(binding) && StringUtils.isNotBlank(binding.getRegistryAlias())) {
             return registry.execute(exchange, chain, new PromptGatewayRegistry.Binding(rule.getNamespaceId(), binding.getRegistryAlias()), messageReaders);
@@ -90,21 +102,10 @@ public class AiPromptPlugin extends AbstractShenyuPlugin {
             aiPromptConfig.setAppend(aiPromptHandle.getAppend());
         }
         
-        AiPassthroughPolicy.markIncompatible(exchange);
         final AiPromptConfig finalAiPromptConfig = aiPromptConfig;
-        return ServerWebExchangeUtils.rewriteRequestBody(exchange,
-                        messageReaders,
-                        originalBody -> {
-                            // the first holder of the wire body publishes its bounded view once
-                            AiRequestViewOperations.ensurePublished(exchange, originalBody, null);
-                            final String decoratedBody = decorateBody(originalBody, finalAiPromptConfig);
-                            if (!Objects.equals(decoratedBody, originalBody)) {
-                                // only a real mutation creates a new generation
-                                AiRequestViewOperations.ensurePublished(exchange, decoratedBody, PluginEnum.AI_PROMPT.getName());
-                            }
-                            return Mono.just(decoratedBody);
-                        }
-                ).flatMap(chain::execute)
+        return ServerWebExchangeUtils.rewriteRequestBody(exchange, messageReaders,
+                        originalBody -> Mono.just(decorateRequest(exchange, originalBody, finalAiPromptConfig)))
+                .flatMap(chain::execute)
                 .onErrorResume(error -> {
                     if (error instanceof ResponsiveException) {
                         return WebFluxResultUtils.failedResult((ResponsiveException) error);
@@ -114,34 +115,85 @@ public class AiPromptPlugin extends AbstractShenyuPlugin {
         
     }
     
-    private String decorateBody(final String originalBody, final AiPromptConfig aiPromptConfig) {
-        JsonObject requestBody = GsonUtils.getInstance().fromJson(originalBody, JsonObject.class);
-        JsonElement messages = requestBody.get(Constants.MESSAGES);
-        if (Objects.isNull(messages) || messages.isJsonNull() || messages.getAsJsonArray().size() == 0) {
+    private String decorateRequest(final ServerWebExchange exchange, final String originalBody, final AiPromptConfig config) {
+        final JsonNode root = AiRequestBody.read(originalBody);
+        final String protocol = AiProtocolDetector.resolve(exchange, root).orElse(AiProtocols.UNKNOWN);
+        AiRequestViewOperations.ensurePublished(exchange, originalBody, root, null, protocol);
+        if (Objects.isNull(root) || !root.isObject() || AiProtocols.UNKNOWN.equals(protocol)) {
             return originalBody;
         }
-        boolean prepend = Objects.nonNull(aiPromptConfig.getPreRole()) && Objects.nonNull(aiPromptConfig.getPrepend());
-        boolean append = Objects.nonNull(aiPromptConfig.getPostRole()) && Objects.nonNull(aiPromptConfig.getAppend());
-        if (!prepend && !append) {
+        if (!hasPrepend(config) && !hasAppend(config)) {
+            return originalBody;
+        }
+        // Bind before decoration, even if the expected input field is missing.
+        exchange.getAttributes().putIfAbsent(Constants.AI_REQUIRED_CLIENT_PROTOCOL, protocol);
+        final String decoratedBody;
+        if (AiProtocols.OPENAI_CHAT.equals(protocol) && root.path(Constants.MESSAGES).isArray()) {
+            decoratedBody = decorateBody(originalBody, config);
+        } else if (AiProtocols.OPENAI_RESPONSES.equals(protocol)) {
+            decoratedBody = decorateResponsesBody(originalBody, config);
+        } else {
+            decoratedBody = originalBody;
+        }
+        if (!Objects.equals(decoratedBody, originalBody)) {
+            AiRequestViewOperations.ensurePublished(exchange, decoratedBody, PluginEnum.AI_PROMPT.getName(), protocol);
+        }
+        return decoratedBody;
+    }
+
+    private static boolean hasPrepend(final AiPromptConfig config) {
+        return StringUtils.isNoneBlank(config.getPrepend(), config.getPreRole());
+    }
+
+    private static boolean hasAppend(final AiPromptConfig config) {
+        return StringUtils.isNoneBlank(config.getAppend(), config.getPostRole());
+    }
+
+    private String decorateBody(final String originalBody, final AiPromptConfig aiPromptConfig) {
+        JsonObject body = JsonParser.parseString(originalBody).getAsJsonObject();
+        JsonElement messages = body.get(Constants.MESSAGES);
+        if (!(messages instanceof JsonArray items) || items.isEmpty()) {
             return originalBody;
         }
         JsonArray decorated = new JsonArray();
-        if (prepend) {
-            decorated.add(promptMessage(aiPromptConfig.getPreRole(), aiPromptConfig.getPrepend()));
+        if (hasPrepend(aiPromptConfig)) {
+            decorated.add(message(aiPromptConfig.getPreRole(), aiPromptConfig.getPrepend()));
         }
-        decorated.addAll(messages.getAsJsonArray());
-        if (append) {
-            decorated.add(promptMessage(aiPromptConfig.getPostRole(), aiPromptConfig.getAppend()));
+        decorated.addAll(items);
+        if (hasAppend(aiPromptConfig)) {
+            decorated.add(message(aiPromptConfig.getPostRole(), aiPromptConfig.getAppend()));
         }
-        requestBody.add(Constants.MESSAGES, decorated);
-        return requestBody.toString();
+        body.add(Constants.MESSAGES, decorated);
+        return body.toString();
     }
 
-    private JsonObject promptMessage(final String role, final String content) {
-        JsonObject message = new JsonObject();
-        message.addProperty(Constants.ROLE, role);
-        message.addProperty(Constants.CONTENT, content);
-        return message;
+    private String decorateResponsesBody(final String originalBody, final AiPromptConfig aiPromptConfig) {
+        // Preserve the original decimal precision when serializing the validated request.
+        JsonObject body = JsonParser.parseString(originalBody).getAsJsonObject();
+        JsonArray inputItems = new JsonArray();
+        if (hasPrepend(aiPromptConfig)) {
+            inputItems.add(message(aiPromptConfig.getPreRole(), aiPromptConfig.getPrepend()));
+        }
+        JsonElement input = body.get(INPUT);
+        if (input instanceof JsonPrimitive text && text.isString()) {
+            inputItems.add(message("user", text.getAsString()));
+        } else if (input instanceof JsonArray items) {
+            inputItems.addAll(items);
+        } else {
+            return originalBody;
+        }
+        if (hasAppend(aiPromptConfig)) {
+            inputItems.add(message(aiPromptConfig.getPostRole(), aiPromptConfig.getAppend()));
+        }
+        body.add(INPUT, inputItems);
+        return body.toString();
+    }
+
+    private static JsonObject message(final String role, final String content) {
+        JsonObject item = new JsonObject();
+        item.addProperty(Constants.ROLE, role);
+        item.addProperty(Constants.CONTENT, content);
+        return item;
     }
 
     @Override

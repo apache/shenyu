@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.ai.prompt;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -31,6 +32,9 @@ import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.plugin.ai.common.view.AiRequestViewOperations;
+import org.apache.shenyu.plugin.ai.protocol.AiProtocolDetector;
+import org.apache.shenyu.plugin.ai.protocol.AiProtocols;
+import org.apache.shenyu.plugin.ai.protocol.AiRequestBody;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.base.utils.ServerWebExchangeUtils;
 import org.springframework.http.HttpMethod;
@@ -154,9 +158,18 @@ public class PromptGatewayRegistry implements PromptRegistryCapability {
         String path = exchange.getRequest().getPath().value();
         return ServerWebExchangeUtils.rewriteRequestBody(exchange, readers, original -> {
             try {
-                String result = renderBody(original, path, selected.manifest().definition());
-                AiRequestViewOperations.ensurePublished(exchange, original, null);
-                AiRequestViewOperations.ensurePublished(exchange, result, PluginEnum.AI_PROMPT.getName());
+                PromptManifest.require(original.length() <= MAX_BODY_LENGTH);
+                JsonNode root = AiRequestBody.read(original);
+                PromptManifest.require(Objects.nonNull(root) && root.isObject());
+                String protocol = AiProtocolDetector.resolve(exchange, root).orElse(AiProtocols.UNKNOWN);
+                String required = exchange.getAttribute(Constants.AI_REQUIRED_CLIENT_PROTOCOL);
+                if (!protocol.equals(boundProtocol(path)) || Objects.nonNull(required) && !protocol.equals(required)) {
+                    return Mono.error(new Denied());
+                }
+                exchange.getAttributes().putIfAbsent(Constants.AI_REQUIRED_CLIENT_PROTOCOL, protocol);
+                String result = renderBody(original, protocol, selected.manifest().definition());
+                AiRequestViewOperations.ensurePublished(exchange, original, root, null, protocol);
+                AiRequestViewOperations.ensurePublished(exchange, result, PluginEnum.AI_PROMPT.getName(), protocol);
                 exchange.getAttributes().put(AiPromptRequestFacts.EXCHANGE_ATTRIBUTE, selected.facts());
                 return Mono.just(result);
             } catch (RuntimeException ex) {
@@ -165,13 +178,20 @@ public class PromptGatewayRegistry implements PromptRegistryCapability {
         }).flatMap(chain::execute).onErrorResume(InvalidRequest.class, ignored -> fail(exchange, HttpStatus.BAD_REQUEST));
     }
 
-    static String renderBody(final String original, final String path, final PromptManifest.Definition definition) {
-        PromptManifest.require(original.length() <= MAX_BODY_LENGTH);
+    private static String boundProtocol(final String path) {
+        if (path.endsWith("/chat/completions")) {
+            return AiProtocols.OPENAI_CHAT;
+        }
+        PromptManifest.require(path.endsWith("/responses"));
+        return AiProtocols.OPENAI_RESPONSES;
+    }
+
+    static String renderBody(final String original, final String protocol, final PromptManifest.Definition definition) {
         JsonObject json = JsonParser.parseString(original).getAsJsonObject();
         JsonElement variables = json.remove(VARIABLES);
         JsonObject values = Objects.isNull(variables) ? new JsonObject() : variables.getAsJsonObject();
         String text = PromptTemplate.render(definition, values);
-        if (path.endsWith("/chat/completions")) {
+        if (AiProtocols.OPENAI_CHAT.equals(protocol)) {
             JsonArray messages = json.getAsJsonArray(Constants.MESSAGES);
             PromptManifest.require(Objects.nonNull(messages) && !messages.isEmpty());
             JsonObject preface = new JsonObject();
@@ -182,7 +202,7 @@ public class PromptGatewayRegistry implements PromptRegistryCapability {
             decorated.addAll(messages);
             json.add(Constants.MESSAGES, decorated);
         } else {
-            PromptManifest.require(path.endsWith("/responses"));
+            PromptManifest.require(AiProtocols.OPENAI_RESPONSES.equals(protocol));
             JsonElement input = json.get("input");
             PromptManifest.require(Objects.nonNull(input) && (input.isJsonArray() || input.isJsonPrimitive() && input.getAsJsonPrimitive().isString()));
             JsonElement instructions = json.get("instructions");

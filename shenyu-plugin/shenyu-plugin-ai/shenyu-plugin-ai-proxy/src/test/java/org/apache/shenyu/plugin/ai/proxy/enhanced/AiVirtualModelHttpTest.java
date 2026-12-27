@@ -22,6 +22,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.shenyu.common.ai.AiPromptRequestFacts;
 import org.apache.shenyu.common.config.ShenyuConfig.RuleMatchCache;
 import org.apache.shenyu.common.config.ShenyuConfig.SelectorMatchCache;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
@@ -332,6 +333,35 @@ class AiVirtualModelHttpTest {
         publish(1, true, Map.of("a", 1, "b", 1));
         assertEquals(503, status(CHAT, "alpha"));
         assertTrue(calls.isEmpty());
+    }
+
+    @Test
+    void conflictingClientProtocolStopsBeforeVirtualModelRouting() throws IOException {
+        publish(1, true, Map.of("a", 1));
+        MockServerWebExchange exchange = request(CHAT);
+        exchange.getAttributes().put(Constants.AI_REQUIRED_CLIENT_PROTOCOL, OpenAiResponses.NAME);
+        execute(exchange, "alpha").block(TIMEOUT);
+
+        assertEquals(403, exchange.getResponse().getStatusCode().value());
+        assertTrue(calls.isEmpty());
+        assertTrue(attempts.isEmpty());
+        assertEquals(200, status(CHAT, "alpha"));
+    }
+
+    @Test
+    void routedBlankProtocolUsesTheRequestPathBeforeTheBodyShape() throws IOException {
+        publish(1, true, Map.of("a", 1));
+        AiModelRoutingPolicy policy = handler.scopedHandle(selector).getModelRouting();
+        selector.setHandle(JSON.writeValueAsString(Map.of("modelRouting", policy, "protocol", "")));
+        sync.onSelectorSubscribe(selector);
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/v1/responses").body(CHAT));
+
+        execute(exchange, "alpha").block(TIMEOUT);
+
+        assertEquals(400, exchange.getResponse().getStatusCode().value());
+        assertTrue(calls.isEmpty());
+        assertTrue(attempts.isEmpty());
+        assertEquals(200, status(CHAT, "alpha"));
     }
 
     @Test

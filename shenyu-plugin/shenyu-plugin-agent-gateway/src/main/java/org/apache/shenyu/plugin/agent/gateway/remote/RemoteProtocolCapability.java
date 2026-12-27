@@ -60,7 +60,7 @@ public record RemoteProtocolCapability(String server, String entry, String ingre
         return new RemoteProtocolCapability(server, "agentGateway.mcp", AgentMcpRequestParser.VERSION, profile.id(), profile.version(),
                 methods, toolsSupported ? List.of("complete") : List.of(), List.of("json", "sse"), resources,
                 legacy ? List.of("Legacy session handshake", "Tool results translated to complete", "Single final response")
-                        : List.of("Single final response", "No input_required continuation", "No remote resources",
+                        : List.of("Single final response unless the entry selects native tool progress", "No input_required continuation", "No remote resources",
                                 "No x-mcp-header argument mirroring (Mcp-Param-*)", "Tool listings omit unsupported display fields and schema annotations"));
     }
 

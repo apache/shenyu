@@ -21,17 +21,21 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.apache.shenyu.common.ai.AiNormalizedRequestView;
+import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.convert.plugin.AiPromptConfig;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.utils.Singleton;
 import org.apache.shenyu.plugin.ai.common.view.AiRequestViewOperations;
+import org.apache.shenyu.plugin.ai.prompt.handler.AiPromptPluginDataHandler;
+import org.apache.shenyu.plugin.ai.protocol.AiProtocols;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.ServerCodecConfigurer;
@@ -59,6 +63,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AiPromptPluginViewTest {
 
     private static final String BODY = "{\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}";
+
+    private static final String RESPONSES_BODY = "{\"input\": \"{}\"}";
 
     private AiPromptPlugin plugin;
 
@@ -97,6 +103,53 @@ class AiPromptPluginViewTest {
         assertEquals("system", view.messages().get(0).role());
         assertEquals("be brief", view.messages().get(0).textPrefix());
         assertEquals("user", view.messages().get(1).role());
+    }
+
+    @Test
+    void invalidResponsesBodyKeepsOnlyTheUnsupportedWireView() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/v1/responses")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body("{\"input\":\"first\",\"input\":\"second\"}"));
+        Singleton.INST.single(AiPromptConfig.class, config("system", "be brief", null, null));
+
+        StepVerifier.create(plugin.doExecute(exchange, passthroughChain(), null, rule())).verifyComplete();
+
+        AiNormalizedRequestView view = AiRequestViewOperations.snapshot(exchange).orElseThrow();
+        assertEquals(1L, view.generation());
+        assertEquals(AiNormalizedRequestView.ViewKind.WIRE, view.viewKind());
+        assertEquals(AiProtocols.OPENAI_RESPONSES, view.protocol());
+        assertTrue(view.unsupported());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "false|{\"prepend\":\"prefix\"}",
+        "true|{\"postRole\":\"assistant\"}",
+        "false|{\"prepend\":\"prefix\",\"preRole\":null}",
+        "true|{\"append\":null,\"postRole\":\"assistant\"}",
+        "false|{\"prepend\":\"  \",\"preRole\":\"system\"}",
+        "true|{\"append\":\"suffix\",\"postRole\":\"  \"}",
+        "false|{\"append\":\"suffix\",\"postRole\":\"\"}",
+        "true|{\"prepend\":\"\",\"preRole\":\"system\"}"
+    })
+    void incompletePromptKeepsOriginalResponsesBody(final boolean ruleLevel, final String json) {
+        assertEquals(RESPONSES_BODY, forwardResponses(ruleLevel, json));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void responsesInjectsOnlyTheCompletePrefix(final boolean ruleLevel) {
+        String json = "{\"prepend\":\"prefix\",\"preRole\":\"system\",\"append\":null,\"postRole\":null}";
+        String expected = "{\"input\":[{\"role\":\"system\",\"content\":\"prefix\"},{\"role\":\"user\",\"content\":\"{}\"}]}";
+        assertEquals(JsonParser.parseString(expected), JsonParser.parseString(forwardResponses(ruleLevel, json)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void responsesInjectsOnlyTheCompleteSuffix(final boolean ruleLevel) {
+        String json = "{\"prepend\":\"prefix\",\"preRole\":null,\"append\":\"suffix\",\"postRole\":\"assistant\"}";
+        String expected = "{\"input\":[{\"role\":\"user\",\"content\":\"{}\"},{\"role\":\"assistant\",\"content\":\"suffix\"}]}";
+        assertEquals(JsonParser.parseString(expected), JsonParser.parseString(forwardResponses(ruleLevel, json)));
     }
 
     @Test
@@ -164,14 +217,26 @@ class AiPromptPluginViewTest {
         }
     }
 
-    @Test
-    void responsesInputWithoutMessagesReachesTheNextPluginUnchanged() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void responsesDecorationPreservesInstructionsAndToolOutput(final boolean decorate) {
         String body = """
                 {"instructions":"summarize","input":[
                   {"type":"function_call_output","call_id":"call1","output":"{\\"temperature\\":16}"}
                 ]}""";
-        Singleton.INST.single(AiPromptConfig.class, config("system", "prefix", "user", "suffix"));
-        assertEquals(body, forwardedBody(body));
+        Singleton.INST.single(AiPromptConfig.class, decorate ? config("system", "prefix", "user", "suffix") : new AiPromptConfig());
+        String forwarded = forwardedBody(body);
+        if (!decorate) {
+            assertEquals(body, forwarded);
+            return;
+        }
+        JsonObject expected = JsonParser.parseString(body).getAsJsonObject();
+        JsonArray input = new JsonArray();
+        input.add(JsonParser.parseString("{\"role\":\"system\",\"content\":\"prefix\"}"));
+        input.addAll(expected.getAsJsonArray("input"));
+        input.add(JsonParser.parseString("{\"role\":\"user\",\"content\":\"suffix\"}"));
+        expected.add("input", input);
+        assertEquals(expected, JsonParser.parseString(forwarded));
     }
 
     @Test
@@ -201,6 +266,29 @@ class AiPromptPluginViewTest {
                 .bodyToMono(String.class).doOnNext(received::set).then();
         StepVerifier.create(plugin.doExecute(exchange, chain, null, rule())).verifyComplete();
         return received.get();
+    }
+
+    private String forwardResponses(final boolean ruleLevel, final String json) {
+        final AiPromptPluginDataHandler handler = new AiPromptPluginDataHandler();
+        final RuleData rule = rule();
+        final MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/v1/responses")
+                .contentType(MediaType.APPLICATION_JSON).body(RESPONSES_BODY));
+        AtomicReference<String> forwarded = new AtomicReference<>();
+        final ShenyuPluginChain chain = current -> ServerRequest.create(current, ServerCodecConfigurer.create().getReaders())
+                .bodyToMono(String.class).doOnNext(forwarded::set).then();
+        try {
+            if (ruleLevel) {
+                rule.setHandle(json);
+                handler.handlerRule(rule);
+            } else {
+                handler.handlerPlugin(PluginData.builder().enabled(true).config(json).build());
+            }
+            StepVerifier.create(plugin.doExecute(exchange, chain, null, rule)).verifyComplete();
+            assertEquals(RESPONSES_BODY.equals(forwarded.get()) ? 1L : 2L, AiRequestViewOperations.currentGeneration(exchange));
+            return forwarded.get();
+        } finally {
+            handler.removeRule(rule);
+        }
     }
 
     private MockServerWebExchange promptExchange() {

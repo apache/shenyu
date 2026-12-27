@@ -23,9 +23,11 @@ import org.apache.shenyu.common.ai.AiPromptRequestFacts;
 import org.apache.shenyu.common.ai.prompt.PromptManifest;
 import org.apache.shenyu.common.ai.prompt.PromptReleaseSnapshot;
 import org.apache.shenyu.common.config.ShenyuConfig;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.plugin.ai.prompt.handler.AiPromptPluginDataHandler;
+import org.apache.shenyu.plugin.ai.protocol.AiProtocols;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
 import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
 import org.junit.jupiter.api.Test;
@@ -183,6 +185,22 @@ class PromptGatewayRegistryTest {
     }
 
     @Test
+    void boundResponsesRequireValidJsonAndTheOriginalClientProtocol() {
+        gateway.install(release(1, "v1"), true);
+        assertRejected("alice", "{\"input\":\"one\",\"input\":\"two\"}", HttpStatus.BAD_REQUEST);
+        assertRejected("alice", BODY + " {}", HttpStatus.BAD_REQUEST);
+        ServerWebExchange unsupported = request("alice", BODY).mutate().request(req -> req.path("/generateContent")).build();
+        assertRejected(unsupported, HttpStatus.BAD_REQUEST);
+        ServerWebExchange request = request("alice", BODY);
+        request.getAttributes().put(Constants.AI_PROTOCOL, AiProtocols.OPENAI_CHAT);
+        assertRejected(request, HttpStatus.FORBIDDEN);
+        ServerWebExchange restricted = request("alice", BODY);
+        restricted.getAttributes().put(Constants.AI_REQUIRED_CLIENT_PROTOCOL, AiProtocols.OPENAI_CHAT);
+        assertRejected(restricted, HttpStatus.FORBIDDEN);
+        assertEquals(AiProtocols.OPENAI_CHAT, restricted.getAttribute(Constants.AI_REQUIRED_CLIENT_PROTOCOL));
+    }
+
+    @Test
     void conflictingReplayOrWrongNamespaceCannotReplaceTheCurrentRelease() {
         gateway.install(release(2, "v2"), true);
         assertThrows(IllegalArgumentException.class, () -> gateway.install(release(2, "different"), true));
@@ -193,7 +211,10 @@ class PromptGatewayRegistryTest {
     }
 
     private void assertRejected(final String subject, final String body, final HttpStatus status) {
-        ServerWebExchange request = request(subject, body);
+        assertRejected(request(subject, body), status);
+    }
+
+    private void assertRejected(final ServerWebExchange request, final HttpStatus status) {
         gateway.execute(request, ignored -> Mono.error(new AssertionError("Rejected request was dispatched")),
                 BINDING, ServerCodecConfigurer.create().getReaders()).block();
         assertEquals(status, request.getResponse().getStatusCode());
@@ -203,6 +224,7 @@ class PromptGatewayRegistryTest {
     private AiPromptRequestFacts admit() {
         ServerWebExchange request = request("alice", BODY);
         gateway.execute(request, exchange -> exchange.getResponse().setComplete(), BINDING, ServerCodecConfigurer.create().getReaders()).block();
+        assertEquals(AiProtocols.OPENAI_RESPONSES, request.getAttribute(Constants.AI_REQUIRED_CLIENT_PROTOCOL));
         return request.getRequiredAttribute(AiPromptRequestFacts.EXCHANGE_ATTRIBUTE);
     }
 

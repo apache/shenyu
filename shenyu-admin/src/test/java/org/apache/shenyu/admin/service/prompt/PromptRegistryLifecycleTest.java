@@ -50,6 +50,7 @@ import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
 import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
+import org.apache.shenyu.plugin.base.utils.AiPassthroughPolicy;
 import org.apache.shenyu.plugin.sync.data.websocket.handler.PluginDataHandler;
 import org.apache.shiro.authz.UnauthorizedException;
 import org.junit.jupiter.api.AfterEach;
@@ -260,6 +261,22 @@ class PromptRegistryLifecycleTest {
         live.apply(frames.get(frames.size() - 1));
         assertEquals("v1", live.version("ann"));
         assertEquals(a2, stored(A, "v2"));
+    }
+
+    @Test
+    void boundResponsesCannotBeForwardedThroughAChatDecoder() {
+        PromptManifest first = freeze(A, "v1", 0);
+        action(A, "PUBLISH", "v1", 0, offline(A, first), null, 0);
+        Gateway gateway = new Gateway();
+        gateway.refresh(frames.get(frames.size() - 1));
+        String body = "{\"shenyu_prompt_variables\":{\"name\":\"Alice\"},\"input\":\"hello\"}";
+        ServerWebExchange exchange = gateway.exchange("ann", body).mutate().request(request -> request.path("/v1/responses")).build();
+        try (PromptRegistryUpstream upstream = new PromptRegistryUpstream()) {
+            gateway.run(exchange, upstream::forward).block();
+            assertEquals(HttpStatus.FORBIDDEN, exchange.getResponse().getStatusCode());
+            assertTrue(AiPassthroughPolicy.isIncompatible(exchange));
+            assertTrue(upstream.received().isEmpty());
+        }
     }
 
     @Test

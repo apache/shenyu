@@ -361,7 +361,7 @@ class RemotePromptNetworkTest {
         try (Fixture first = new Fixture("first", false); Fixture second = new Fixture("second", false);
                 ManagedRemoteMcpCatalog catalog = pollingCatalog(first, second, timer, () -> timer.now(TimeUnit.NANOSECONDS))) {
             catalog.reload(config(first, second)).block(WAIT);
-            first.holdDiscovery.set(true);
+            first.holdLastPromptPage.set(true);
             timer.advanceTimeBy(Duration.ofSeconds(60));
             assertTrue(first.started.await(10, TimeUnit.SECONDS));
             org.apache.shenyu.common.dto.PluginData disabled = new org.apache.shenyu.common.dto.PluginData();
@@ -371,11 +371,12 @@ class RemotePromptNetworkTest {
             first.release.countDown();
             assertThrows(CatalogUnavailableException.class, () -> promptNames(catalog));
             assertEquals(0L, catalog.refreshTiming().nextRefreshAt());
+            await().atMost(WAIT).until(() -> catalog.diagnosticsState().lifecycle().clients() == 0);
+            assertEquals(0L, catalog.refreshTiming().nextRefreshAt());
             final long discoveries = first.wires.stream().filter(wire -> "prompts/list".equals(wire.method())).count();
             timer.advanceTimeBy(Duration.ofHours(1));
             assertThrows(CatalogUnavailableException.class, () -> promptNames(catalog));
             assertEquals(discoveries, first.wires.stream().filter(wire -> "prompts/list".equals(wire.method())).count());
-            await().atMost(WAIT).until(() -> catalog.diagnosticsState().lifecycle().clients() == 0);
         }
     }
 
@@ -492,7 +493,7 @@ class RemotePromptNetworkTest {
 
         private final AtomicBoolean holdNext = new AtomicBoolean();
 
-        private final AtomicBoolean holdDiscovery = new AtomicBoolean();
+        private final AtomicBoolean holdLastPromptPage = new AtomicBoolean();
 
         private final AtomicInteger status = new AtomicInteger(200);
 
@@ -568,7 +569,9 @@ class RemotePromptNetworkTest {
                 } else if ("tools/list".equals(method)) {
                     result.putArray("tools");
                 } else if ("prompts/list".equals(method)) {
-                    if (holdDiscovery.compareAndSet(true, false)) {
+                    boolean next = request.path("params").has("cursor");
+                    // Finish paging up to the last response so a continuation cannot be counted as a new poll.
+                    if (next && holdLastPromptPage.compareAndSet(true, false)) {
                         started.countDown();
                         try {
                             assertTrue(release.await(10, TimeUnit.SECONDS));
@@ -577,7 +580,6 @@ class RemotePromptNetworkTest {
                             throw new IllegalStateException(error);
                         }
                     }
-                    boolean next = request.path("params").has("cursor");
                     result.putArray("prompts").add(metadata(next ? "next" : prompt.get()));
                     if (!next && "first".equals(name)) {
                         result.put("nextCursor", "second");

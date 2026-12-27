@@ -27,6 +27,14 @@ import java.util.Properties;
  * The type Register config.
  */
 public class RegisterConfig {
+
+    /**
+     * Internal property that Admin sets because it takes a missing instance for a removed one.
+     *
+     * <p>When it is true, a registry that supports it reports a failed or incomplete read with a {@code ShenyuException}
+     * instead of returning the instances it could read.
+     */
+    public static final String FAIL_ON_INCOMPLETE_READ = "failOnIncompleteRead";
     
     private boolean enabled;
     

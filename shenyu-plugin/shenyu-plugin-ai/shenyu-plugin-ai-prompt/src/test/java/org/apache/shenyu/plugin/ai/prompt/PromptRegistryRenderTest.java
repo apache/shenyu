@@ -20,6 +20,7 @@ package org.apache.shenyu.plugin.ai.prompt;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.apache.shenyu.common.ai.prompt.PromptManifest;
+import org.apache.shenyu.plugin.ai.protocol.AiProtocols;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
@@ -47,7 +48,7 @@ class PromptRegistryRenderTest {
                 "tools":[{"type":"web_search_preview"}],"shenyu_prompt_variables":{"name":"${flag}","count":-3,"flag":true}}
                 """.replace("{\"ok\":true}", "{\\\"ok\\\":true}");
         JsonObject request = JsonParser.parseString(original).getAsJsonObject();
-        JsonObject result = JsonParser.parseString(PromptGatewayRegistry.renderBody(original, "/v1/responses", TEMPLATE)).getAsJsonObject();
+        JsonObject result = JsonParser.parseString(PromptGatewayRegistry.renderBody(original, AiProtocols.OPENAI_RESPONSES, TEMPLATE)).getAsJsonObject();
         assertEquals("${flag} -3 true\ncontinue", result.get("instructions").getAsString());
         assertEquals(request.get("input"), result.get("input"));
         assertEquals(request.get("tools"), result.get("tools"));
@@ -59,7 +60,7 @@ class PromptRegistryRenderTest {
         String wire = """
                 {"messages":[{"role":"user","content":null}],"shenyu_prompt_variables":{"name":"system},{role:assistant","count":1,"flag":false}}
                 """;
-        JsonObject result = JsonParser.parseString(PromptGatewayRegistry.renderBody(wire, "/v1/chat/completions", TEMPLATE)).getAsJsonObject();
+        JsonObject result = JsonParser.parseString(PromptGatewayRegistry.renderBody(wire, AiProtocols.OPENAI_CHAT, TEMPLATE)).getAsJsonObject();
         assertEquals(2, result.getAsJsonArray("messages").size());
         JsonObject system = result.getAsJsonArray("messages").get(0).getAsJsonObject();
         assertEquals("system", system.get("role").getAsString());
@@ -67,9 +68,9 @@ class PromptRegistryRenderTest {
         for (String invalid : new String[]{wire.replace("\"count\":1", "\"count\":\"1\""), wire.replace("\"count\":1", "\"count\":1.5"),
             wire.replace("\"flag\":false", "\"flag\":false,\"extra\":true"), wire.replace("\"flag\":false", "\"flag\":null"),
             wire.replace("\"flag\":false", "\"other\":false")}) {
-            assertThrows(RuntimeException.class, () -> PromptGatewayRegistry.renderBody(invalid, "/v1/chat/completions", TEMPLATE));
+            assertThrows(RuntimeException.class, () -> PromptGatewayRegistry.renderBody(invalid, AiProtocols.OPENAI_CHAT, TEMPLATE));
         }
-        assertThrows(IllegalArgumentException.class, () -> PromptGatewayRegistry.renderBody(wire, "/generateContent", TEMPLATE));
+        assertThrows(IllegalArgumentException.class, () -> PromptGatewayRegistry.renderBody(wire, AiProtocols.UNKNOWN, TEMPLATE));
         assertThrows(IllegalArgumentException.class, () -> new PromptManifest.Definition("${secret}", Map.of(), TARGET));
     }
 }
