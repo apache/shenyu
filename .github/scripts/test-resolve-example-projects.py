@@ -59,6 +59,13 @@ class ExampleProjectsTest(unittest.TestCase):
     def test_websocket_fixture_uses_compose_build(self):
         self.assertEqual("", RESOLVER.resolve("shenyu-integrated-test-websocket"))
 
+    def test_http_keeps_the_spring_mvc_client_example(self):
+        self.assertEqual(":shenyu-examples-http", RESOLVER.resolve("shenyu-integrated-test-http"))
+
+    def test_spring_cloud_uses_eureka_and_main_fixture(self):
+        self.assertEqual(":shenyu-examples-eureka,:shenyu-examples-springcloud-fixture",
+                         RESOLVER.resolve("shenyu-integrated-test-spring-cloud"))
+
     def test_missing_compose_fixture_fails(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

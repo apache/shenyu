@@ -68,6 +68,17 @@ public interface SelectorMapper extends ExistProvider {
     String selectNamespaceIdById(String id);
 
     /**
+     * Lock a selector without locking other selectors of the same plugin.
+     *
+     * @param name selector name
+     * @param pluginName plugin name
+     * @param namespaceId namespace id
+     * @return selector
+     */
+    SelectorDO findByNameAndPluginNameAndNamespaceIdForUpdate(@Param("name") String name,
+            @Param("pluginName") String pluginName, @Param("namespaceId") String namespaceId);
+
+    /**
      * Select selector by a list of ids.
      *
      * @param idSet a list of ids

@@ -24,6 +24,7 @@ import org.apache.shenyu.admin.model.query.ProxySelectorQuery;
 import org.apache.shenyu.common.utils.UUIDUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.annotation.Transactional;
 
 import jakarta.annotation.Resource;
 import java.sql.Timestamp;
@@ -34,6 +35,7 @@ import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
+@Transactional
 class ProxySelectorMapperTest extends AbstractSpringIntegrationTest {
 
     @Resource

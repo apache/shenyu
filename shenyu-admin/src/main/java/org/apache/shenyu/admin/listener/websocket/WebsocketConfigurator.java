@@ -27,6 +27,7 @@ import org.apache.shenyu.admin.config.properties.WebsocketSyncProperties;
 import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.NamespaceConfigRevision;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -66,18 +67,38 @@ public class WebsocketConfigurator extends ServerEndpointConfig.Configurator imp
     @Override
     public void modifyHandshake(final ServerEndpointConfig sec, final HandshakeRequest request, final HandshakeResponse response) {
         HttpSession httpSession = (HttpSession) request.getHttpSession();
-        final String namespaceId = Objects.isNull(httpSession) ? null : (String) httpSession.getAttribute(Constants.SHENYU_NAMESPACE_ID);
+        String namespaceId = Objects.isNull(httpSession) ? null : (String) httpSession.getAttribute(Constants.SHENYU_NAMESPACE_ID);
+        if (StringUtils.isBlank(namespaceId)) {
+            namespaceId = getHeader(request.getHeaders(), Constants.SHENYU_NAMESPACE_ID);
+        }
         // scoped path: a dashboard access token validated against the machine policy replaces
         // the legacy shared-token handshake; without one the legacy check stays authoritative
         if (!getMachineAccessPolicy().tryScopedHandshake(getHeader(request.getHeaders(), Constants.X_ACCESS_TOKEN), namespaceId)) {
             checkSyncToken(request);
         }
-        sec.getUserProperties().put(WebsocketListener.CLIENT_IP_NAME, httpSession.getAttribute(WebsocketListener.CLIENT_IP_NAME));
-        sec.getUserProperties().put(Constants.CLIENT_PORT_NAME, httpSession.getAttribute(Constants.CLIENT_PORT_NAME));
-        sec.getUserProperties().put(Constants.SHENYU_NAMESPACE_ID, namespaceId);
+        String clientIp = Objects.isNull(httpSession) ? null : (String) httpSession.getAttribute(WebsocketListener.CLIENT_IP_NAME);
+        String clientPort = Objects.isNull(httpSession) ? null : (String) httpSession.getAttribute(Constants.CLIENT_PORT_NAME);
+        if (StringUtils.isBlank(clientPort)) {
+            clientPort = getHeader(request.getHeaders(), Constants.CLIENT_PORT_NAME);
+        }
+        putIfNotNull(sec.getUserProperties(), WebsocketListener.CLIENT_IP_NAME, clientIp);
+        putIfNotNull(sec.getUserProperties(), Constants.CLIENT_PORT_NAME, clientPort);
+        putIfNotNull(sec.getUserProperties(), Constants.SHENYU_NAMESPACE_ID, namespaceId);
+        String target = getHeader(request.getHeaders(), NamespaceConfigRevision.TARGET_HEADER);
+        if (NamespaceConfigRevision.validTarget(target)) {
+            sec.getUserProperties().put(NamespaceConfigRevision.TARGET_HEADER, target);
+        } else {
+            sec.getUserProperties().remove(NamespaceConfigRevision.TARGET_HEADER);
+        }
         sec.getUserProperties().put(Constants.X_SHENYU_DISCOVERY_PAYLOAD,
                 Constants.COMPACT_DISCOVERY_PAYLOAD_V1.equals(getHeader(request.getHeaders(), Constants.X_SHENYU_DISCOVERY_PAYLOAD)));
         super.modifyHandshake(sec, request, response);
+    }
+
+    private static void putIfNotNull(final Map<String, Object> userProperties, final String key, final Object value) {
+        if (Objects.nonNull(value)) {
+            userProperties.put(key, value);
+        }
     }
 
     @Override
@@ -128,13 +149,13 @@ public class WebsocketConfigurator extends ServerEndpointConfig.Configurator imp
                 .orElseGet(() -> SpringBeanUtils.getInstance().getBean(WebsocketSyncProperties.class));
     }
 
-    private boolean isSameToken(final String configuredToken, final String requestToken) {
+    static boolean isSameToken(final String configuredToken, final String requestToken) {
         return MessageDigest.isEqual(
                 configuredToken.getBytes(StandardCharsets.UTF_8),
                 requestToken.getBytes(StandardCharsets.UTF_8));
     }
 
-    private String getHeader(final Map<String, List<String>> headers, final String name) {
+    static String getHeader(final Map<String, List<String>> headers, final String name) {
         return Optional.ofNullable(headers)
                 .orElse(Collections.emptyMap())
                 .entrySet()

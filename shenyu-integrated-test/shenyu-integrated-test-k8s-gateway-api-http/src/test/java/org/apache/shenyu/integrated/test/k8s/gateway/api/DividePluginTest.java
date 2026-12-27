@@ -33,7 +33,8 @@ public class DividePluginTest {
 
     @BeforeAll
     public static void setup() {
-        HTTP_HELPER.setGatewayEndpoint("http://localhost:30095");
+        // The Gateway listener declares port 80 (mapped to the data-plane port) and publishes localhost in status.addresses.
+        HTTP_HELPER.setGatewayEndpoint("http://localhost");
     }
 
     @Test

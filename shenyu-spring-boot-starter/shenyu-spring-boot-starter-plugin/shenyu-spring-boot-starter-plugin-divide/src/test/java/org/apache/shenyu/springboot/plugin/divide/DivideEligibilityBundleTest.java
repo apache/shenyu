@@ -35,6 +35,8 @@ import org.apache.shenyu.web.diagnostics.DiagnosticBundleService;
 import org.apache.shenyu.web.diagnostics.DiagnosticsConfiguration;
 import org.apache.shenyu.web.handler.ShenyuWebHandler;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import java.io.ByteArrayInputStream;
@@ -73,19 +75,16 @@ class DivideEligibilityBundleTest {
 
     @Test
     void bundleFollowsSuccessfulDiscoveryAndSelectorRemoval() {
-        runner.withPropertyValues("shenyu.diagnostics.enabled=true").run(context -> {
+        runner.withPropertyValues("shenyu.diagnostics.enabled=true", "shenyu.upstream-circuit-breaker.failure-threshold=1").run(context -> {
             DiagnosticBundleService bundles = context.getBean(DiagnosticBundleService.class);
             DivideUpstreamDataHandler handler = context.getBean(DivideUpstreamDataHandler.class);
             PluginDataHandler plugin = context.getBean("dividePluginDataHandler", PluginDataHandler.class);
             DiscoverySyncData data = data("{}");
             handler.handlerDiscoveryUpstreamData(data);
-            Upstream member = UpstreamCacheManager.getInstance().findAllUpstreamListBySelectorId(SELECTOR).get(0);
-            String key = UpstreamCircuitBreaker.buildKey(SELECTOR, member);
-            UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+            String key = breakerKey(ADDRESS);
+            UpstreamCircuitBreaker breaker = context.getBean(UpstreamCircuitBreaker.class);
             try {
-                for (int i = 0; i < UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD; i++) {
-                    breaker.recordFailure(key);
-                }
+                breaker.recordFailure(key);
                 String text = entries(bundles).get(SECTION);
                 JsonObject row = JsonParser.parseString(text).getAsJsonArray().get(0).getAsJsonObject();
                 assertEquals("IN_POOL", row.get("poolMembership").getAsString());
@@ -106,12 +105,43 @@ class DivideEligibilityBundleTest {
                 handler.removeDiscoveryUpstreamData(DiscoveryUpstreamKey.from(data));
                 assertTrue(rows(bundles).isEmpty());
                 handler.handlerDiscoveryUpstreamData(data);
-                assertEquals(row.get("endpointRef"), rows(bundles).get(0).getAsJsonObject().get("endpointRef"));
+                JsonObject restored = rows(bundles).get(0).getAsJsonObject();
+                assertEquals(row.get("endpointRef"), restored.get("endpointRef"));
+                assertEquals("ORDINARY_ALLOWED", restored.getAsJsonObject("breaker").get("phase").getAsString());
                 plugin.removeSelector(SelectorData.builder().id(SELECTOR).build());
                 assertTrue(rows(bundles).isEmpty());
             } finally {
                 breaker.reset(key);
                 handler.removeDiscoveryUpstreamData(DiscoveryUpstreamKey.from(data));
+            }
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void discoveryRefreshRetiresOnlyRemovedGatewayBreakers(final boolean diagnostics) {
+        runner.withPropertyValues("shenyu.diagnostics.enabled=" + diagnostics, "shenyu.upstream-circuit-breaker.failure-threshold=1").run(context -> {
+            DivideUpstreamDataHandler handler = context.getBean(DivideUpstreamDataHandler.class);
+            UpstreamCircuitBreaker breaker = context.getBean(UpstreamCircuitBreaker.class);
+            DiscoverySyncData both = data("{}");
+            DiscoverySyncData remaining = data("{}");
+            String removedAddress = "removed:8080";
+            DiscoveryUpstreamData removed = DiscoveryUpstreamData.builder().status(0).protocol("http://").url(removedAddress).build();
+            both.setUpstreamDataList(List.of(removed, remaining.getUpstreamDataList().get(0)));
+            try {
+                handler.handlerDiscoveryUpstreamData(both);
+                String removedKey = breakerKey(removedAddress);
+                String retainedKey = breakerKey(ADDRESS);
+                breaker.recordFailure(removedKey);
+                breaker.recordFailure(retainedKey);
+
+                assertFalse(breaker.isRequestAllowed(removedKey));
+                handler.handlerDiscoveryUpstreamData(remaining);
+                handler.handlerDiscoveryUpstreamData(both);
+                assertTrue(breaker.isRequestAllowed(breakerKey(removedAddress)), "Reusing the removed address must not inherit the previous failure");
+                assertFalse(breaker.isRequestAllowed(retainedKey), "Refreshing the retained endpoint must not reset its breaker");
+            } finally {
+                handler.removeDiscoveryUpstreamData(DiscoveryUpstreamKey.from(both));
             }
         });
     }
@@ -148,6 +178,12 @@ class DivideEligibilityBundleTest {
             Map<String, String> archive = entries(context.getBean(DiagnosticBundleService.class));
             assertTrue(archive.get("manifest.json").contains("UNSUPPORTED"));
         });
+    }
+
+    private static String breakerKey(final String address) {
+        Upstream member = UpstreamCacheManager.getInstance().findAllUpstreamListBySelectorId(SELECTOR).stream()
+                .filter(upstream -> address.equals(upstream.getUrl())).findFirst().orElseThrow();
+        return UpstreamCircuitBreaker.buildKey(SELECTOR, member);
     }
 
     private DiscoverySyncData data(final String props) {

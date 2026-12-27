@@ -25,6 +25,7 @@ import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
+import org.apache.shenyu.plugin.base.utils.GatewayResponseCookies;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -143,6 +144,85 @@ public class WebClientMessageWriterTest {
         assertEquals(List.of("one", "two"), exchange.getResponse().getHeaders().get("X-Unconfigured"));
         assertEquals("https://allowed.example", exchange.getResponse().getHeaders().getAccessControlAllowOrigin());
         assertEquals(List.of("first", "last", "last"), response.getHeaders().get("X-Duplicate"));
+    }
+
+    @Test
+    public void testRedrawKeepsGatewayCookieWhenUpstreamSetsCookies() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/sticky").build());
+        exchange.getResponse().getHeaders().add(HttpHeaders.SET_COOKIE, "gateway=1");
+        exchange.getResponse().getHeaders().set("X-Gateway", "keep");
+        HttpHeaders upstream = new HttpHeaders();
+        upstream.add(HttpHeaders.SET_COOKIE, "upstream=1");
+        upstream.add(HttpHeaders.SET_COOKIE, "upstream=2");
+        upstream.add("X-Multi", "upstream");
+        ResponseEntity<Flux<DataBuffer>> response = new ResponseEntity<>(Flux.empty(), upstream, HttpStatus.OK);
+        exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, response);
+        when(chain.execute(exchange)).thenReturn(Mono.empty());
+        StepVerifier.create(webClientMessageWriter.writeWith(exchange, chain)).verifyComplete();
+        assertEquals(List.of("gateway=1", "upstream=1", "upstream=2"),
+                exchange.getResponse().getHeaders().get(HttpHeaders.SET_COOKIE));
+        assertEquals("keep", exchange.getResponse().getHeaders().getFirst("X-Gateway"));
+        assertEquals(List.of("upstream"), exchange.getResponse().getHeaders().get("X-Multi"));
+    }
+
+    @Test
+    public void testRedrawDoesNotDuplicateCookiesAfterPluginRetry() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/sticky").build());
+        exchange.getResponse().getHeaders().add(HttpHeaders.SET_COOKIE, "gateway=1");
+        HttpHeaders firstAttempt = new HttpHeaders();
+        firstAttempt.add(HttpHeaders.SET_COOKIE, "attempt1=stale");
+        HttpHeaders finalUpstream = new HttpHeaders();
+        finalUpstream.add(HttpHeaders.SET_COOKIE, "upstream=1");
+        finalUpstream.add(HttpHeaders.SET_COOKIE, "upstream=2");
+        // Simulates WebClientPlugin copying response headers across a retry before the writer runs.
+        GatewayResponseCookies.copyResponseHeaders(exchange, exchange.getResponse(), firstAttempt);
+        GatewayResponseCookies.copyResponseHeaders(exchange, exchange.getResponse(), finalUpstream);
+        ResponseEntity<Flux<DataBuffer>> response = new ResponseEntity<>(Flux.empty(), finalUpstream, HttpStatus.OK);
+        exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, response);
+        when(chain.execute(exchange)).thenReturn(Mono.empty());
+        StepVerifier.create(webClientMessageWriter.writeWith(exchange, chain)).verifyComplete();
+        assertEquals(List.of("gateway=1", "upstream=1", "upstream=2"),
+                exchange.getResponse().getHeaders().get(HttpHeaders.SET_COOKIE));
+    }
+
+    @Test
+    public void testRedrawDeduplicatesUpstreamCookiesBeforeMergingGatewayCookie() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/sticky").build());
+        exchange.getAttributes().put(UniqueHeaderEnum.RESP_UNIQUE_HEADER.getName(), "Set-Cookie");
+        exchange.getAttributes().put(UniqueHeaderEnum.RESP_UNIQUE_HEADER.getStrategy(), HeaderUniqueStrategyEnum.RETAIN_LAST);
+        exchange.getResponse().getHeaders().add(HttpHeaders.SET_COOKIE, "gateway=1");
+        HttpHeaders upstream = new HttpHeaders();
+        upstream.add(HttpHeaders.SET_COOKIE, "upstream=1");
+        upstream.add(HttpHeaders.SET_COOKIE, "upstream=2");
+        HttpHeaders deduplicatedUpstream = new HttpHeaders();
+        deduplicatedUpstream.add(HttpHeaders.SET_COOKIE, "upstream=2");
+        GatewayResponseCookies.copyResponseHeaders(exchange, exchange.getResponse(), deduplicatedUpstream);
+        ResponseEntity<Flux<DataBuffer>> response = new ResponseEntity<>(Flux.empty(), upstream, HttpStatus.OK);
+        exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, response);
+        when(chain.execute(exchange)).thenReturn(Mono.empty());
+        StepVerifier.create(webClientMessageWriter.writeWith(exchange, chain)).verifyComplete();
+        assertEquals(List.of("gateway=1", "upstream=2"),
+                exchange.getResponse().getHeaders().get(HttpHeaders.SET_COOKIE));
+    }
+
+    @Test
+    public void testRedrawDeduplicatesGatewayNonCookieUniqueHeader() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/sticky").build());
+        exchange.getAttributes().put(UniqueHeaderEnum.RESP_UNIQUE_HEADER.getName(), "X-Gateway-Dup;Set-Cookie");
+        exchange.getAttributes().put(UniqueHeaderEnum.RESP_UNIQUE_HEADER.getStrategy(), HeaderUniqueStrategyEnum.RETAIN_LAST);
+        exchange.getResponse().getHeaders().add("X-Gateway-Dup", "first");
+        exchange.getResponse().getHeaders().add("X-Gateway-Dup", "second");
+        exchange.getResponse().getHeaders().add(HttpHeaders.SET_COOKIE, "gateway=1");
+        HttpHeaders upstream = new HttpHeaders();
+        upstream.add(HttpHeaders.SET_COOKIE, "upstream=1");
+        upstream.add(HttpHeaders.SET_COOKIE, "upstream=2");
+        ResponseEntity<Flux<DataBuffer>> response = new ResponseEntity<>(Flux.empty(), upstream, HttpStatus.OK);
+        exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, response);
+        when(chain.execute(exchange)).thenReturn(Mono.empty());
+        StepVerifier.create(webClientMessageWriter.writeWith(exchange, chain)).verifyComplete();
+        assertEquals(List.of("second"), exchange.getResponse().getHeaders().get("X-Gateway-Dup"));
+        assertEquals(List.of("gateway=1", "upstream=2"),
+                exchange.getResponse().getHeaders().get(HttpHeaders.SET_COOKIE));
     }
 
     @Test

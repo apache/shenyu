@@ -60,15 +60,9 @@
         <!--
             Spring AI and MCP SDK Dependencies
 
-            SDK Compatibility Notes:
-            - Current tested version: MCP SDK 0.17.0, Spring AI 1.1.8
-            - McpSessionHelper uses reflection to access McpSyncServerExchange.exchange and
-              McpAsyncServerExchange.session fields for session ID extraction
-            - ShenyuStreamableHttpServerTransportProvider uses reflection to access
-              McpServerSession.initialized and McpServerSession.state fields for session verification
-            - When upgrading SDK versions, verify that these internal fields still exist and
-              update McpSessionHelper.SUPPORTED_SDK_VERSION and any corresponding
-              SDK compatibility documentation in ShenyuStreamableHttpServerTransportProvider
+            The parent BOM manages SDK versions. Verify public sessionId(), the
+            initialize/initialized handshake and the optional concrete-session
+            compatibility path in McpSessionHelper when changing the SDK.
         -->
         <dependency>
             <groupId>org.springframework.ai</groupId>

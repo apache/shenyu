@@ -27,6 +27,7 @@ import org.apache.shenyu.admin.model.entity.PluginDO;
 import org.apache.shenyu.admin.model.vo.NamespacePluginVO;
 import org.apache.shenyu.admin.service.impl.NamespacePluginServiceImpl;
 import org.apache.shenyu.admin.service.permission.NamespaceGrantsFixture;
+import org.apache.shenyu.admin.validation.validator.DivideProfileValidator;
 import org.apache.shenyu.admin.service.publish.NamespacePluginEventPublisher;
 import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shiro.authz.UnauthorizedException;
@@ -95,6 +96,9 @@ public final class NamespacePluginServicePermissionTest {
     @Mock
     private PluginHandleMapper pluginHandleMapper;
 
+    @Mock
+    private DivideProfileValidator divideProfiles;
+
     private NamespaceGrantsFixture grants;
 
     private NamespacePluginServiceImpl namespacePluginService;
@@ -103,7 +107,7 @@ public final class NamespacePluginServicePermissionTest {
     public void setUp() {
         grants = new NamespaceGrantsFixture();
         namespacePluginService = new NamespacePluginServiceImpl(namespacePluginRelMapper, namespacePluginEventPublisher,
-                pluginMapper, selectorMapper, pluginHandleMapper, grants.resolver());
+                pluginMapper, selectorMapper, pluginHandleMapper, divideProfiles, grants.resolver());
         final NamespacePluginVO relationInA = relation(RELATION_IN_A, NAMESPACE_A);
         final NamespacePluginVO relationInB = relation(RELATION_IN_B, NAMESPACE_B);
         when(namespacePluginRelMapper.selectById(RELATION_IN_A)).thenReturn(relationInA);

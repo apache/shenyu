@@ -19,13 +19,16 @@ package org.apache.shenyu.client.core.register;
 
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.exception.ShenyuException;
+import org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository;
 import org.apache.shenyu.registry.api.config.RegisterConfig;
 import org.apache.shenyu.registry.api.entity.InstanceEntity;
 import org.apache.shenyu.registry.api.path.InstancePathConstants;
 import org.apache.shenyu.register.common.config.ShenyuDiscoveryConfig;
+import org.apache.shenyu.spi.ExtensionLoader;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.event.ContextRefreshedEvent;
 import org.springframework.core.Ordered;
@@ -37,7 +40,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * Test cases for {@link InstanceRegisterListener}.
@@ -155,6 +164,29 @@ public final class InstanceRegisterListenerTest {
 
         assertThrows(ShenyuException.class, () -> listener.onApplicationEvent(new ContextRefreshedEvent(applicationContext)));
         assertTrue(StubInstanceRegisterRepository.instances().isEmpty());
+    }
+
+    @Test
+    public void testFailedRegistrationCanRetryAndSuccessIsNotRepeated() {
+        InstanceRegisterListener listener = newListener("test", upstream());
+        ContextRefreshedEvent event = new ContextRefreshedEvent(applicationContext);
+        ShenyuInstanceRegisterRepository failed = mock(ShenyuInstanceRegisterRepository.class);
+        ShenyuInstanceRegisterRepository healthy = mock(ShenyuInstanceRegisterRepository.class);
+        ExtensionLoader<ShenyuInstanceRegisterRepository> loader = mock();
+        when(loader.getJoin("test")).thenReturn(failed, healthy);
+        doThrow(new ShenyuException("unavailable")).when(failed).persistInstance(any());
+
+        try (MockedStatic<ExtensionLoader> extensions = mockStatic(ExtensionLoader.class)) {
+            extensions.when(() -> ExtensionLoader.getExtensionLoader(ShenyuInstanceRegisterRepository.class)).thenReturn(loader);
+            assertThrows(ShenyuException.class, () -> listener.onApplicationEvent(event));
+            verify(failed).close();
+
+            listener.onApplicationEvent(event);
+            listener.onApplicationEvent(event);
+            verify(healthy).init(any());
+            verify(healthy).persistInstance(any());
+            verify(healthy, never()).close();
+        }
     }
 
     @Test

@@ -23,10 +23,11 @@ import org.apache.shenyu.common.utils.JsonUtils;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
-import java.util.HashMap;
-import java.util.Map;
+import java.lang.reflect.Field;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -255,5 +256,31 @@ public class UpstreamTest {
         Assertions.assertEquals("127.0.0.2:20880", jacksonFields.get("url"));
         Assertions.assertEquals("green", jacksonFields.get("group"));
         Assertions.assertEquals("v2", jacksonFields.get("version"));
+    }
+
+    @Test
+    public void staleCachedIdentityAndSelectorKeyWritebackShouldRebuildOnNextRead() throws ReflectiveOperationException {
+        final String selectorId = "WRITEBACK_TEST_SELECTOR";
+        final Upstream upstream = Upstream.builder().protocol("http://").url("127.0.0.1:8080")
+                .group("blue").version("v1").build();
+        upstream.identity();
+        upstream.buildSelectorKey(selectorId);
+
+        final Field identityField = Upstream.class.getDeclaredField("identity");
+        identityField.setAccessible(true);
+        final Field selectorKeyField = Upstream.class.getDeclaredField("selectorKey");
+        selectorKeyField.setAccessible(true);
+        final Object staleIdentity = identityField.get(upstream);
+        final Object staleSelectorKey = selectorKeyField.get(upstream);
+
+        upstream.setProtocol("https://");
+        // Simulate a concurrent reader writing back caches computed from the pre-update protocol.
+        identityField.set(upstream, staleIdentity);
+        selectorKeyField.set(upstream, staleSelectorKey);
+
+        final Upstream expected = Upstream.builder().protocol("https://").url("127.0.0.1:8080")
+                .group("blue").version("v1").build();
+        Assertions.assertEquals(expected.identity(), upstream.identity());
+        Assertions.assertEquals(selectorId + ":https://127.0.0.1:8080", upstream.buildSelectorKey(selectorId));
     }
 }

@@ -76,3 +76,26 @@ the same limits; this change does not replay any tool invocation.
 SDK-owned servlet transports and stateless Agent Gateway ingress are outside
 this lifecycle. SSE output queue and stalled-consumer bounds are separate
 work (#8350); a session capacity/idle limit does not bound each output queue.
+
+## SDK compatibility and rollback
+
+The parent BOM selects MCP Java SDK `0.18.3` with Spring AI `1.1.8` and Spring
+Boot `3.5.16` on Java 17 or later. Keep the SDK and its JSON and WebFlux
+modules aligned. Protocol versions are negotiated by each transport independently.
+
+- Tool callbacks read the ID through `McpSyncServerExchange.sessionId()`.
+  The existing `McpSessionHelper.getSession(...)` method returns a concrete
+  `McpServerSession`. The public SDK exchange has no equivalent accessor.
+  Only explicit legacy access or a compatibility probe resolves the two private
+  fields lazily. An unsupported concrete type cannot be used as a legacy session.
+- Temporary and restored WebFlux sessions process `initialize` and then
+  `notifications/initialized` through the SDK before dispatch. Missing or failed
+  initialization stops dispatch. Cancellation reaches the current SDK operation
+  and releases the temporary session. Neither path reads or writes private
+  SDK initialization state.
+- Before changing the BOM, run `McpSessionHelperTest`,
+  `ShenyuStreamableHttpServerTransportProviderTest`, `LegacySessionBoundsTest`
+  and the Agent Gateway parser and outbound client suites. Check both the
+  public exchange and the legacy access path. If incompatible, roll back the
+  application and its aligned dependencies together to the last verified build.
+  Never force SDK state or replay a tool request as part of recovery.

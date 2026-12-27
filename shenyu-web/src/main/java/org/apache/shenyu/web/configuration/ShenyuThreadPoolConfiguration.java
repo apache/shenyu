@@ -26,18 +26,25 @@ import org.apache.shenyu.common.concurrent.TaskQueue;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.exception.ShenyuException;
-import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
+import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
+import org.springframework.beans.BeansException;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.SearchStrategy;
+import org.springframework.context.ApplicationContext;
+import org.springframework.context.ApplicationContextAware;
 import org.springframework.context.ApplicationListener;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.event.ContextClosedEvent;
 
 import java.lang.instrument.Instrumentation;
+import java.util.Objects;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
@@ -46,6 +53,10 @@ import java.util.concurrent.TimeUnit;
  */
 @Configuration
 public class ShenyuThreadPoolConfiguration {
+
+    private static final int SHUTDOWN_PHASE_OFFSET = 4096;
+
+    public static final int EXECUTOR_SHUTDOWN_PHASE = Integer.MAX_VALUE - SHUTDOWN_PHASE_OFFSET;
 
     /**
      * MemoryLimitedTaskQueue.
@@ -108,24 +119,113 @@ public class ShenyuThreadPoolConfiguration {
     }
 
     /**
-     * destroy the shenyu shared thread pool executor.
+     * destroy the shenyu shared thread pool executor after web server graceful draining completes.
      *
+     * @param executor the shenyu thread pool executor
      * @return the shenyu thread pool executor destructor
      */
     @Bean
-    @ConditionalOnBean(ShenyuThreadPoolExecutor.class)
-    public ShenyuThreadPoolExecutorDestructor shenyuThreadPoolExecutorDestructor() {
-        return new ShenyuThreadPoolExecutorDestructor();
+    @ConditionalOnBean(value = ShenyuThreadPoolExecutor.class, search = SearchStrategy.CURRENT)
+    public ShenyuThreadPoolExecutorDestructor shenyuThreadPoolExecutorDestructor(final ShenyuThreadPoolExecutor executor) {
+        return new ShenyuThreadPoolExecutorDestructor(executor);
     }
 
     /**
-     * The type shenyu thread pool executor destructor.
+     * Shuts down the shared executor at a lower {@link SmartLifecycle} phase than Spring Boot's
+     * {@code WebServerGracefulShutdownLifecycle} ({@code Integer.MAX_VALUE - 1024}) so in-flight
+     * requests finish draining before worker threads stop.
      */
-    public static class ShenyuThreadPoolExecutorDestructor implements ApplicationListener<ContextClosedEvent> {
+    public static class ShenyuThreadPoolExecutorDestructor implements SmartLifecycle,
+            ApplicationContextAware, ApplicationListener<ContextClosedEvent>, DisposableBean {
+
+        private final ShenyuThreadPoolExecutor executor;
+
+        private final Object lifecycleMonitor = new Object();
+
+        private boolean running;
+
+        private boolean closing;
+
+        private GatewayRuntimeMetrics.ThreadPoolRegistration registration;
+
+        private volatile ApplicationContext applicationContext;
+
+        /**
+         * Instantiates a new destructor lifecycle.
+         *
+         * @param executor shared thread pool executor
+         */
+        public ShenyuThreadPoolExecutorDestructor(final ShenyuThreadPoolExecutor executor) {
+            this.executor = Objects.requireNonNull(executor, "executor must not be null");
+        }
+
+        @Override
+        public void setApplicationContext(final ApplicationContext applicationContext) throws BeansException {
+            this.applicationContext = applicationContext;
+        }
 
         @Override
         public void onApplicationEvent(final ContextClosedEvent event) {
-            SpringBeanUtils.getInstance().getBean(ShenyuThreadPoolExecutor.class).shutdown();
+            // Defer executor shutdown until our SmartLifecycle phase after graceful draining completes.
+            if (Objects.isNull(applicationContext) || event.getApplicationContext() == applicationContext) {
+                synchronized (lifecycleMonitor) {
+                    closing = true;
+                }
+            }
+        }
+
+        @Override
+        public void start() {
+            synchronized (lifecycleMonitor) {
+                if (closing || running || executor.isShutdown()) {
+                    return;
+                }
+                registration = GatewayRuntimeMetrics.registerThreadPool(
+                        GatewayRuntimeMetrics.SHARED_POOL_NAME,
+                        executor::getActiveCount,
+                        executor::getMaximumPoolSize,
+                        () -> Objects.nonNull(executor.getQueue()) ? executor.getQueue().size() : 0L,
+                        executor::getRejectedCount);
+                running = true;
+            }
+        }
+
+        @Override
+        public void stop() {
+            synchronized (lifecycleMonitor) {
+                if (!running) {
+                    return;
+                }
+                running = false;
+                GatewayRuntimeMetrics.unregisterThreadPool(registration);
+                registration = null;
+                if (closing) {
+                    executor.shutdown();
+                }
+            }
+        }
+
+        @Override
+        public void destroy() {
+            synchronized (lifecycleMonitor) {
+                closing = true;
+                running = false;
+                GatewayRuntimeMetrics.unregisterThreadPool(registration);
+                registration = null;
+                executor.shutdown();
+            }
+        }
+
+        @Override
+        public boolean isRunning() {
+            synchronized (lifecycleMonitor) {
+                return running;
+            }
+        }
+
+        @Override
+        public int getPhase() {
+            return EXECUTOR_SHUTDOWN_PHASE;
         }
     }
 }

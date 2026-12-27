@@ -17,32 +17,15 @@
 
 package org.apache.shenyu.admin.scale.collector.provider;
 
-import java.util.Objects;
+import java.time.Instant;
 
-public record MetricData(String metricName, double value) {
-
-    @Override
-    public String toString() {
-        return "MetricData{"
-                + "metricName='" + metricName + '\''
-                + ", value=" + value
-                + '}';
-    }
-
-    @Override
-    public boolean equals(final Object o) {
-        if (this == o) {
-            return true;
-        }
-        if (Objects.isNull(o) || getClass() != o.getClass()) {
-            return false;
-        }
-        MetricData that = (MetricData) o;
-        return Double.compare(value, that.value) == 0 && Objects.equals(metricName, that.metricName);
-    }
-
-    @Override
-    public int hashCode() {
-        return Objects.hash(metricName, value);
-    }
+/**
+ * Metric sample returned by a metrics provider.
+ *
+ * @param metricName logical metric name
+ * @param value finite sample value
+ * @param sampleTime sample timestamp, or {@code null} when absent
+ * @param hasWarnings whether Prometheus returned warning diagnostics
+ */
+public record MetricData(String metricName, double value, Instant sampleTime, boolean hasWarnings) {
 }

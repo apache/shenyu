@@ -22,12 +22,10 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransportProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiTransportException;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.WebClientAiProxyTransport;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.NettyAiProxyTransport;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
-import org.springframework.http.client.reactive.ReactorClientHttpConnector;
-import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -156,10 +154,7 @@ class AiProxyHttpClientResourcesTest {
         properties.getPool().setPendingAcquireTimeout(Duration.ofMillis(100));
         properties.setResponseHeaderTimeout(Duration.ofSeconds(1));
         final AiProxyHttpClientResources resources = new AiProxyHttpClientResources(properties);
-        final WebClient webClient = WebClient.builder()
-                .clientConnector(new ReactorClientHttpConnector(resources.getHttpClient()))
-                .build();
-        final WebClientAiProxyTransport transport = new WebClientAiProxyTransport(webClient, properties);
+        final NettyAiProxyTransport transport = new NettyAiProxyTransport(resources.getHttpClient(), properties);
         final AiUpstreamRequest request = request(server);
         Disposable heldRequest = null;
         try {

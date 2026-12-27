@@ -8,9 +8,9 @@
 
 | 依赖 | 版本 |
 |------|------|
-| MCP SDK (io.modelcontextprotocol.sdk:mcp-bom) | 0.17.0 |
+| MCP SDK (io.modelcontextprotocol.sdk:mcp-bom) | 0.18.3 |
 | Spring AI (org.springframework.ai:spring-ai-bom) | 1.1.8 |
-| Spring Boot | 3.3.1 |
+| Spring Boot | 3.5.16 |
 
 ### 支持的协议
 
@@ -19,7 +19,7 @@
 
 ### 已知限制
 
-1. **Session 管理**: 使用反射机制访问 SDK 内部字段获取 Session ID，SDK 版本升级可能影响兼容性
+1. **Session 管理**：工具回调通过公开的 `McpSyncServerExchange.sessionId()` 获取会话 ID。只有显式访问旧版会话对象时才依赖 SDK 私有字段反射。
 2. **工具调用超时**: 默认 60 秒，可通过 `requestTemplate.timeout` 配置
 3. **CORS 支持**: 通过 `shenyu.cross.allowedHeaders` 配置允许的请求头
 

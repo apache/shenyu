@@ -35,6 +35,7 @@ import org.apache.shenyu.admin.service.publish.MetaDataEventPublisher;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.dto.MetaData;
+import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
 import org.apache.shiro.authz.UnauthorizedException;
 import org.junit.jupiter.api.AfterAll;
@@ -448,6 +449,21 @@ public final class MetaDataServiceTest {
             metaDataService.syncData();
         }
         verify(eventPublisher, times(1)).publishEvent(any());
+    }
+
+    /**
+     * A namespace without metadata is published as an empty refresh for that namespace.
+     */
+    @Test
+    public void testSyncDataByNamespaceIdPublishesAnEmptyNamespace() {
+        when(metaDataMapper.findAllByNamespaceId("namespace-id")).thenReturn(Collections.emptyList());
+        metaDataService.syncDataByNamespaceId("namespace-id");
+        ArgumentCaptor<DataChangedEvent> captor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(captor.capture());
+        DataChangedEvent event = captor.getValue();
+        Assertions.assertEquals(ConfigGroupEnum.META_DATA, event.getGroupKey());
+        Assertions.assertEquals("namespace-id", event.getNamespaceId());
+        Assertions.assertTrue(((List<?>) event.getSource()).isEmpty());
     }
 
     /**

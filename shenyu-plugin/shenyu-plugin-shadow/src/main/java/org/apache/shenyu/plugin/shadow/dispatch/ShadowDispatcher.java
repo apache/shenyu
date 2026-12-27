@@ -32,12 +32,14 @@ import org.springframework.http.HttpMethod;
 import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.Disposable;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.FluxSink;
 import reactor.core.publisher.Mono;
-import reactor.core.publisher.Sinks;
 
 import java.time.Duration;
 import java.util.Objects;
-import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Bounded asynchronous shadow dispatcher for one rule.
@@ -63,7 +65,9 @@ public final class ShadowDispatcher implements AutoCloseable {
 
     private final ShadowReporter reporter;
 
-    private final Sinks.Many<ShadowCall> sink;
+    private final FluxSink<ShadowCall> sink;
+
+    private final Semaphore capacity;
 
     private final Disposable subscription;
 
@@ -73,11 +77,16 @@ public final class ShadowDispatcher implements AutoCloseable {
         this.handle = Objects.requireNonNull(handle);
         this.ruleKey = Objects.requireNonNull(ruleKey);
         this.reporter = Objects.requireNonNull(reporter);
-        this.sink = Sinks.many().unicast()
-                .onBackpressureBuffer(new ArrayBlockingQueue<>(Math.max(handle.getQueueCapacity(), MIN_CAPACITY)));
-        this.subscription = sink.asFlux()
-                .flatMap(this::mirror, Math.max(handle.getMaxConcurrent(), MIN_CAPACITY))
+        int concurrency = Math.max(handle.getMaxConcurrent(), MIN_CAPACITY);
+        // ShadowHandle keeps one waiting slot even when queueCapacity is zero.
+        long limit = (long) concurrency + Math.max(handle.getQueueCapacity(), MIN_CAPACITY);
+        this.capacity = new Semaphore((int) Math.min(limit, Integer.MAX_VALUE));
+        AtomicReference<FluxSink<ShadowCall>> emitter = new AtomicReference<>();
+        this.subscription = Flux.<ShadowCall>create(emitter::set)
+                // Release before flatMap starts queued work. Closing discards this dispatcher and its private permits.
+                .flatMap(call -> mirror(call).doOnTerminate(capacity::release), concurrency)
                 .subscribe(ignored -> { }, error -> LOG.warn("shadow dispatcher terminated", error));
+        this.sink = Objects.requireNonNull(emitter.get());
     }
 
     /**
@@ -88,12 +97,17 @@ public final class ShadowDispatcher implements AutoCloseable {
      * @return true when the call was queued, false when the queue is full
      */
     public boolean dispatch(final ShadowTask task, final ShadowObservation primary) {
-        return sink.tryEmitNext(new ShadowCall(task, primary)).isSuccess();
+        // Concurrent Netty workers can submit even while another worker is starting a call.
+        ShadowCall call = new ShadowCall(task, primary);
+        if (sink.isCancelled() || !capacity.tryAcquire()) {
+            return false;
+        }
+        sink.next(call);
+        return true;
     }
 
     @Override
     public void close() {
-        sink.tryEmitComplete();
         subscription.dispose();
     }
 
@@ -131,7 +145,11 @@ public final class ShadowDispatcher implements AutoCloseable {
      *
      * <p>{@code bodyToFlux(DataBuffer.class)} hands buffer ownership to the
      * caller, so the copy must release each one or the pooled direct memory
-     * leaks once per sampled response.</p>
+     * leaks once per sampled response. The client decodes compressed responses,
+     * so this bound applies to the decoded bytes; once the copy is truncated the
+     * remaining response is cancelled instead of being drained. Cancelling a
+     * partially read response closes its connection, so a truncated sample is
+     * not reused for keep-alive.</p>
      */
     static Mono<Void> consume(final ClientResponse response, final ShadowBodyCapture capture) {
         return response.bodyToFlux(DataBuffer.class)
@@ -142,6 +160,7 @@ public final class ShadowDispatcher implements AutoCloseable {
                         DataBufferUtils.release(buffer);
                     }
                 })
+                .takeWhile(buffer -> !capture.isTruncated())
                 .then();
     }
 

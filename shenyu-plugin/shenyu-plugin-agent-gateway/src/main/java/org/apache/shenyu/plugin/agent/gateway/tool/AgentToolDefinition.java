@@ -28,6 +28,8 @@ import java.util.Set;
  */
 public final class AgentToolDefinition {
 
+    private static final Set<String> REFERENCE_KEYWORDS = Set.of("$ref", "$dynamicRef");
+
     private static final Set<String> SCHEMA_MAPS = Set.of("properties", "patternProperties", "$defs", "dependentSchemas");
 
     private static final Set<String> SCHEMA_CHILDREN = Set.of("additionalProperties", "unevaluatedProperties", "items", "unevaluatedItems",
@@ -58,7 +60,7 @@ public final class AgentToolDefinition {
         if (Objects.isNull(type) || !type.isJsonPrimitive() || !type.getAsJsonPrimitive().isString() || !"object".equals(type.getAsString())) {
             throw new IllegalArgumentException("Tool input schema must have object type");
         }
-        validateLocalSchema(this.inputSchema);
+        validateSchema(this.inputSchema, true);
         this.requiredClientCapabilities = Objects.requireNonNull(requiredClientCapabilities, "requiredClientCapabilities").deepCopy();
         validateCapabilities(this.requiredClientCapabilities, 0);
     }
@@ -118,7 +120,16 @@ public final class AgentToolDefinition {
         });
     }
 
-    private void validateLocalSchema(final JsonElement element) {
+    /**
+     * Reject schema annotations that would require an unsupported mirrored HTTP request header.
+     *
+     * @param schema tool input schema
+     */
+    public static void validateParameterHeaders(final JsonElement schema) {
+        validateSchema(schema, false);
+    }
+
+    private static void validateSchema(final JsonElement element, final boolean localReferencesOnly) {
         if (element.isJsonObject()) {
             element.getAsJsonObject().entrySet().forEach(entry -> {
                 String key = entry.getKey();
@@ -126,18 +137,23 @@ public final class AgentToolDefinition {
                 if ("x-mcp-header".equals(key)) {
                     throw new IllegalArgumentException("Custom mirrored parameter headers are not supported");
                 }
-                if (("$ref".equals(key) || "$dynamicRef".equals(key))
-                        && (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString() || !value.getAsString().startsWith("#"))) {
-                    throw new IllegalArgumentException("Only local schema references are supported");
+                if (localReferencesOnly && REFERENCE_KEYWORDS.contains(key)) {
+                    validateLocalReference(value);
                 }
                 if (SCHEMA_MAPS.contains(key) && value.isJsonObject()) {
-                    value.getAsJsonObject().entrySet().forEach(property -> validateLocalSchema(property.getValue()));
+                    value.getAsJsonObject().entrySet().forEach(property -> validateSchema(property.getValue(), localReferencesOnly));
                 } else if (SCHEMA_CHILDREN.contains(key)) {
-                    validateLocalSchema(value);
+                    validateSchema(value, localReferencesOnly);
                 } else if (SCHEMA_ARRAYS.contains(key) && value.isJsonArray()) {
-                    value.getAsJsonArray().forEach(this::validateLocalSchema);
+                    value.getAsJsonArray().forEach(child -> validateSchema(child, localReferencesOnly));
                 }
             });
+        }
+    }
+
+    private static void validateLocalReference(final JsonElement value) {
+        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString() || !value.getAsString().startsWith("#")) {
+            throw new IllegalArgumentException("Only local schema references are supported");
         }
     }
 }

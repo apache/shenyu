@@ -78,7 +78,7 @@ public class RateLimiterPlugin extends AbstractShenyuPlugin {
         String resolverKey = Optional.ofNullable(limiterHandle.getKeyResolverName())
                 .flatMap(name -> Optional.of("-" + RateLimiterKeyResolverFactory.newInstance(name).resolve(exchange)))
                 .orElse("");
-        return redisRateLimiter.isAllowed(rule.getId() + resolverKey, limiterHandle)
+        return redisRateLimiter.isAllowed(limiterId(rule) + resolverKey, limiterHandle)
                 .flatMap(response -> {
                     if (response.isBackendFailure()) {
                         if (limiterHandle.isRejectOnBackendFailure()) {
@@ -103,5 +103,16 @@ public class RateLimiterPlugin extends AbstractShenyuPlugin {
                         rateLimiterAlgorithm.callback(rateLimiterAlgorithm.getScript(), response.getKeys(), null);
                     });
                 });
+    }
+
+    /**
+     * Every non-continued selector passes a default rule with the same id, so its limiter is scoped to the selector.
+     * Ordinary rule ids are already unique and stay unchanged, which keeps their existing Redis keys.
+     *
+     * @param rule the matched rule
+     * @return the limiter id
+     */
+    private String limiterId(final RuleData rule) {
+        return Constants.DEFAULT_RULE.equals(rule.getId()) ? CacheKeyUtils.INST.getKey(rule) : rule.getId();
     }
 }

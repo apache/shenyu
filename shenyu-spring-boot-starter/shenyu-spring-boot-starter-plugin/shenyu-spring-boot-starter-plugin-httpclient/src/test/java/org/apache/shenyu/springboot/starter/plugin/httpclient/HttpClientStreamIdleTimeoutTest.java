@@ -28,6 +28,7 @@ import org.apache.shenyu.common.exception.StreamIdleTimeoutException;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
+import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
 import org.apache.shenyu.plugin.httpclient.NettyHttpClientPlugin;
 import org.apache.shenyu.plugin.httpclient.ResponseBodyIdleTimeout;
 import org.apache.shenyu.plugin.httpclient.WebClientPlugin;
@@ -184,6 +185,32 @@ class HttpClientStreamIdleTimeoutTest {
         assertEquals(1, attempts.get());
         assertEquals(1L, logs.getAll().lines()
                 .filter(line -> line.contains(exchange.getLogPrefix().trim()) && line.contains("Upstream response body idle timeout")).count());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void streamIdleTimeoutStillAppliesAfterAcceptedEventStreamHeadersReleaseSharedDeadline(final boolean webClient) throws Exception {
+        CompletableFuture<Void> closed = new CompletableFuture<>();
+        start(HttpProtocol.HTTP11, (request, response) -> {
+            if ("/warm".equals(request.uri())) {
+                return response.sendString(Mono.just("ok"));
+            }
+            request.withConnection(connection -> connection.channel().closeFuture().addListener(done -> closed.complete(null)));
+            return response.header(HttpHeaderNames.CONTENT_TYPE, "text/event-stream").chunkedTransfer(true).sendHeaders().then()
+                    .then(Mono.never());
+        });
+        ShenyuPlugin plugin = plugin(webClient);
+        assertEquals("ok", request(plugin, webClient, "/warm", null).block(TEST_TIMEOUT));
+        MockServerWebExchange exchange = exchange(webClient, "/events", 2500L);
+        SharedHttpRequestDeadline shared = new SharedHttpRequestDeadline(exchange, 1500L);
+        exchange.getAttributes().put(SharedHttpRequestDeadline.ATTRIBUTE, shared);
+        Mono<Void> transfer = shared.limit(plugin.execute(exchange, current -> body(current).doOnNext(DataBufferUtils::release).then()));
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class, () -> transfer.block(TEST_TIMEOUT));
+        assertEquals(HttpStatus.GATEWAY_TIMEOUT, error.getStatusCode());
+        assertTrue(hasCause(error, StreamIdleTimeoutException.class), error.toString());
+        assertTrue(shared.expired());
+        closed.get(5, TimeUnit.SECONDS);
     }
 
     @ParameterizedTest
@@ -378,6 +405,41 @@ class HttpClientStreamIdleTimeoutTest {
         assertEquals("survived", survivor.get(5, TimeUnit.SECONDS));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void ordinaryHttp2StreamsKeepTheParentAlive(final boolean withSibling) throws Exception {
+        start(HttpProtocol.H2C, (request, response) -> sendPeriodicChunks(response));
+        defaultClient = http2Client(900, 3000);
+        CompletableFuture<Channel> headers = new CompletableFuture<>();
+        CompletableFuture<String> first = streamRequest("/first", null, headers);
+        Channel parent = headers.get(5, TimeUnit.SECONDS).parent();
+        if (withSibling) {
+            CompletableFuture<Channel> siblingHeaders = new CompletableFuture<>();
+            CompletableFuture<String> sibling = streamRequest("/second", null, siblingHeaders);
+            assertSame(parent, siblingHeaders.get(5, TimeUnit.SECONDS).parent());
+            assertEquals("xxxxxxxxxxxx", sibling.get(5, TimeUnit.SECONDS));
+        }
+        assertEquals("xxxxxxxxxxxx", first.get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void silentHttp2ConnectionStillExpires() throws Exception {
+        start(HttpProtocol.H2C, (request, response) -> stream(response, Mono.never()));
+        defaultClient = http2Client(900, 0);
+        CompletableFuture<Channel> headers = new CompletableFuture<>();
+        CompletableFuture<String> stalled = streamRequest("/silent", null, headers);
+        Channel parent = headers.get(5, TimeUnit.SECONDS).parent();
+
+        assertThrows(ExecutionException.class, () -> stalled.get(5, TimeUnit.SECONDS));
+        assertTrue(parent.closeFuture().await(5, TimeUnit.SECONDS));
+    }
+
+    private static Mono<Void> sendPeriodicChunks(final HttpServerResponse response) {
+        // The complete stream spans two parent read intervals, but every gap is much shorter.
+        return response.sendGroups(Flux.interval(Duration.ofMillis(150)).take(12)
+                .map(tick -> Mono.fromSupplier(() -> response.alloc().buffer(1).writeByte('x')))).then();
+    }
+
     @Test
     void dataOnProtectedStreamKeepsAQuietSiblingAliveDuringParentReadInterval() throws Exception {
         Sinks.One<String> finishQuietBody = Sinks.one();
@@ -385,8 +447,7 @@ class HttpClientStreamIdleTimeoutTest {
             if ("/quiet".equals(request.uri())) {
                 return stream(response, finishQuietBody.asMono());
             }
-            return response.sendGroups(Flux.interval(Duration.ofMillis(150)).take(12)
-                    .map(tick -> Mono.fromSupplier(() -> response.alloc().buffer(1).writeByte('x'))));
+            return sendPeriodicChunks(response);
         });
         defaultClient = http2Client(900, 0);
         CompletableFuture<Channel> activeHeaders = new CompletableFuture<>();

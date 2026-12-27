@@ -22,6 +22,17 @@ See [the gateway measurements and recovery checks](benchmarks/divide-gateway/REA
 The microbenchmark numbers below preserve the initial optimization checkpoint
 (826149218), before the independent half-open fix.
 
+## Gateway startup settings
+
+| Property | Default | Accepted values |
+| --- | --- | --- |
+| `shenyu.upstream-circuit-breaker.failure-threshold` | 3 | Positive integer up to 2,147,483,647 |
+| `shenyu.upstream-circuit-breaker.half-open-wait` | `10s` | Duration from `1ms` through 9,223,372,036,854,775,807 milliseconds |
+
+The settings are independent and apply at gateway startup. Divide forwarding, HTTP
+failover, and eligibility diagnostics share the configured breaker. State remains
+scoped by selector and upstream address, with one recovery probe per open circuit.
+
 ## Change and ownership
 
 The original Divide path constructs a key for every candidate, constructs it

@@ -18,8 +18,10 @@
 package org.apache.shenyu.plugin.ai.proxy.enhanced.handler;
 
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.dto.convert.rule.AiModelRoutingPolicy;
 import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAi;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiVirtualModelPool;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyConfigValidator;
 import org.apache.shenyu.plugin.api.credential.OutboundCredentialProvider;
 import org.apache.shenyu.plugin.api.credential.OutboundCredentialTarget;
@@ -76,8 +78,26 @@ public final class AiSelectorCredentials implements AutoCloseable {
         return Objects.nonNull(handle) && (Objects.nonNull(handle.getCredentialRef()) || Objects.nonNull(handle.getCredentialVersion()));
     }
 
-    synchronized void update(final SelectorData selector, final AiProxyHandle handle) {
-        update(scope(selector), handle, !Boolean.FALSE.equals(selector.getEnabled()));
+    synchronized boolean update(final SelectorData selector, final AiProxyHandle handle) {
+        Scope key = scope(selector);
+        Entry previous = entries.get(key);
+        if (Objects.nonNull(previous) && Objects.nonNull(previous.handle.getModelRouting())) {
+            AiModelRoutingPolicy prior = previous.handle.getModelRouting();
+            AiModelRoutingPolicy incoming = handle.getModelRouting();
+            if (superseded(incoming, prior)) {
+                return false;
+            }
+            boolean sameRevision = incoming.revision() == prior.revision();
+            boolean enabled = !Boolean.FALSE.equals(selector.getEnabled());
+            if (!sameAdmission(previous.handle, handle)) {
+                previous.grants.replace(null);
+            } else if (sameRevision && previous.enabled == enabled && Objects.nonNull(previous.routing)) {
+                previous.handle = handle;
+                return true;
+            }
+        }
+        update(key, handle, !Boolean.FALSE.equals(selector.getEnabled()));
+        return true;
     }
 
     private void update(final Scope scope, final AiProxyHandle handle, final boolean enabled) {
@@ -88,13 +108,68 @@ public final class AiSelectorCredentials implements AutoCloseable {
             return;
         }
         // Keep the trusted handle for this namespace even when two selectors share an ID.
-        Entry next = new Entry(handle, enabled);
+        AiModelGrants grants = Objects.isNull(previous) ? new AiModelGrants() : previous.grants;
+        Entry next = new Entry(handle, enabled, grants);
         entries.put(scope, next);
+        if (enabled && !suspendedNamespaces.contains(scope.namespace()) && Objects.nonNull(handle.getModelRouting())) {
+            retire(active);
+            AiVirtualModelPool previousPool = Objects.isNull(previous) ? null : previous.pool;
+            AiModelTargetCredentials candidate = new AiModelTargetCredentials(handle.getModelRouting(), grants.replace(handle.getModelRouting()), previousPool);
+            next.pool = candidate.pool();
+            prepareRouting(scope, next, candidate);
+            return;
+        }
+        grants.replace(null);
         if (!enabled || suspendedNamespaces.contains(scope.namespace()) || !managed(handle)) {
             retire(active);
             return;
         }
         prepareReplacement(scope, next, active);
+    }
+
+    private void prepareRouting(final Scope scope, final Entry next, final AiModelTargetCredentials candidate) {
+        try {
+            next.task = worker.schedule(() -> {
+                try {
+                    candidate.prepare(scope.namespace(), scope.selector(), provider);
+                    synchronized (this) {
+                        if (entries.get(scope) == next && !next.invalidated) {
+                            next.routing = candidate;
+                        } else {
+                            candidate.close();
+                        }
+                    }
+                } catch (RuntimeException error) {
+                    LOG.warn("AI model target credential preparation failed");
+                }
+            });
+        } catch (RuntimeException error) {
+            LOG.warn("AI model target credential preparation rejected");
+        }
+    }
+
+    synchronized void invalidateRouting(final SelectorData selector) {
+        Entry entry = entries.get(scope(selector));
+        if (Objects.nonNull(entry)) {
+            entry.grants.replace(null);
+            retire(retirePending(entry));
+            entry.invalidated = true;
+            entry.task = null;
+            entry.active = null;
+            entry.routing = null;
+            entry.pool = null;
+        }
+    }
+
+    synchronized AiModelTargetCredentials routing(final SelectorData selector, final AiProxyHandle handle) {
+        Entry entry = entries.get(scope(selector));
+        if (Objects.isNull(entry) || Objects.isNull(entry.routing)) {
+            throw AiModelTargetCredentials.unavailable();
+        }
+        if (!entry.handle.getModelRouting().equals(handle.getModelRouting()) || !sameAdmission(entry.handle, handle)) {
+            throw AiModelTargetCredentials.unavailable();
+        }
+        return entry.routing;
     }
 
     private void prepareReplacement(final Scope scope, final Entry next, final Bound active) {
@@ -167,7 +242,7 @@ public final class AiSelectorCredentials implements AutoCloseable {
     }
 
     synchronized void remove(final SelectorData selector) {
-        retire(retirePending(entries.remove(scope(selector))));
+        revoke(entries.remove(scope(selector)));
     }
 
     synchronized void suspendNamespace(final String namespace) {
@@ -197,7 +272,7 @@ public final class AiSelectorCredentials implements AutoCloseable {
             if (!Objects.equals(namespace, item.getKey().namespace())) {
                 return false;
             }
-            retire(retirePending(item.getValue()));
+            revoke(item.getValue());
             return true;
         });
     }
@@ -205,10 +280,21 @@ public final class AiSelectorCredentials implements AutoCloseable {
     @Override
     public synchronized void close() {
         closed = true;
-        entries.values().forEach(entry -> retire(retirePending(entry)));
+        entries.values().forEach(AiSelectorCredentials::revoke);
         entries.clear();
         suspendedNamespaces.clear();
         worker.dispose();
+    }
+
+    private static boolean superseded(final AiModelRoutingPolicy incoming, final AiModelRoutingPolicy prior) {
+        if (Objects.isNull(incoming) || incoming.revision() < prior.revision()) {
+            return true;
+        }
+        return incoming.revision() == prior.revision() && !incoming.equals(prior);
+    }
+
+    private static boolean sameAdmission(final AiProxyHandle first, final AiProxyHandle second) {
+        return Boolean.parseBoolean(first.getProxyEnabled()) == Boolean.parseBoolean(second.getProxyEnabled());
     }
 
     private static Scope scope(final SelectorData selector) {
@@ -222,7 +308,17 @@ public final class AiSelectorCredentials implements AutoCloseable {
         if (Objects.nonNull(entry.task)) {
             entry.task.dispose();
         }
+        if (Objects.nonNull(entry.routing)) {
+            entry.routing.close();
+        }
         return entry.active;
+    }
+
+    private static void revoke(final Entry entry) {
+        if (Objects.nonNull(entry)) {
+            entry.grants.replace(null);
+            retire(retirePending(entry));
+        }
     }
 
     private static void retire(final Bound bound) {
@@ -237,17 +333,26 @@ public final class AiSelectorCredentials implements AutoCloseable {
 
     private static final class Entry {
 
-        private final AiProxyHandle handle;
+        private AiProxyHandle handle;
 
         private final boolean enabled;
+
+        private final AiModelGrants grants;
+
+        private boolean invalidated;
 
         private OutboundCredentialTarget target;
 
         private Bound active;
 
+        private AiModelTargetCredentials routing;
+
+        private AiVirtualModelPool pool;
+
         private Disposable task;
 
-        private Entry(final AiProxyHandle handle, final boolean enabled) {
+        private Entry(final AiProxyHandle handle, final boolean enabled, final AiModelGrants grants) {
+            this.grants = grants;
             this.handle = handle;
             this.enabled = enabled;
         }

@@ -18,10 +18,13 @@
 package org.apache.shenyu.plugin.sync.data.websocket.handler;
 
 import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 
+import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * The type Plugin data handler.
@@ -43,6 +46,17 @@ public class PluginDataHandler extends AbstractDataHandler<PluginData> {
     protected void doRefresh(final List<PluginData> dataList) {
         pluginDataSubscriber.refreshPluginDataAll();
         pluginDataSubscriber.onPluginRefresh(dataList);
+    }
+
+    void handleNamespace(final String json, final String eventType, final String namespaceId) {
+        List<PluginData> plugins = convert(json);
+        PluginDataSubscriber.verifyPluginNamespaces(namespaceId, plugins);
+        if (DataEventTypeEnum.MYSELF.name().equals(eventType) || DataEventTypeEnum.REFRESH.name().equals(eventType)) {
+            pluginDataSubscriber.preparePluginRefresh(namespaceId, plugins);
+            pluginDataSubscriber.onPluginRefresh(Objects.isNull(plugins) ? Collections.emptyList() : plugins);
+        } else {
+            handleRows(plugins, eventType);
+        }
     }
 
     @Override

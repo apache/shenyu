@@ -22,6 +22,7 @@ import org.apache.shenyu.common.metrics.AgentAdmissionMetrics;
 import reactor.core.publisher.Mono;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 
 /** Optional resource-admission port; the no-op implementation preserves existing behavior. */
@@ -42,7 +43,7 @@ public interface AgentMcpResourceAdmission {
     /** Bound one local-provider execution.
      * @param deadline absolute request deadline
      * @param action controlled execution
-*    @param <T> result type
+     * @param <T> result type
      * @return controlled result
      */
     <T> Mono<T> withLocal(Instant deadline, Mono<T> action);
@@ -51,7 +52,7 @@ public interface AgentMcpResourceAdmission {
      * @param server stable target name, never Agent input
      * @param deadline absolute request deadline
      * @param action controlled execution
-*    @param <T> result type
+     * @param <T> result type
      * @return controlled result
      */
     <T> Mono<T> withRemote(String server, Instant deadline, Mono<T> action);
@@ -126,7 +127,7 @@ public interface AgentMcpResourceAdmission {
          * Read the live states of the active controller.
          * @return immutable controller snapshots
          */
-        public java.util.List<AgentAdmissionMetrics.Snapshot> snapshot() {
+        public List<AgentAdmissionMetrics.Snapshot> snapshot() {
             return current.snapshot();
         }
     }

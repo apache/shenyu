@@ -19,6 +19,7 @@ package org.apache.shenyu.common.utils;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -39,6 +40,15 @@ public final class RewriteHandleUtilsTest {
         assertNull(RewriteHandleUtils.applicabilityProblem("/price/{id}", "/target/${id}"));
         assertNull(RewriteHandleUtils.applicabilityProblem("/price/{id}", "/target/${literal}"));
         assertNull(RewriteHandleUtils.applicabilityProblem("^/orders/(?<id>[0-9]{4})$", "/items/${id}"));
+    }
+
+    @Test
+    public void testPathPlaceholdersAndQuantifiedNamedGroupsUseDifferentBranches() {
+        assertEquals("/price/".length(), RewriteHandleUtils.pathPlaceholderStart("/price/{id}", "/target/${id}"));
+        final String quantified = "^/orders/(?<id>[0-9]{4})$";
+        assertEquals(RewriteHandleUtils.GUARDED_REGEX, RewriteHandleUtils.pathPlaceholderStart(quantified, "/items/${id}"));
+        final int ordinary = RewriteHandleUtils.pathPlaceholderStart(quantified, "/items/$1");
+        assertTrue(ordinary < 0 && ordinary != RewriteHandleUtils.GUARDED_REGEX);
     }
 
     @Test

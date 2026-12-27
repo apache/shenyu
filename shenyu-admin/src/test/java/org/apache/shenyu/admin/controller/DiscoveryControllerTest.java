@@ -28,6 +28,7 @@ import org.apache.shenyu.admin.model.dto.DiscoveryHandlerDTO;
 import org.apache.shenyu.admin.model.vo.DiscoveryVO;
 import org.apache.shenyu.admin.service.DiscoveryService;
 import org.apache.shenyu.admin.service.impl.DiscoveryServiceImpl;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.utils.GsonUtils;
@@ -152,7 +153,8 @@ public final class DiscoveryControllerTest {
         DiscoveryRelMapper relMapper = mock(DiscoveryRelMapper.class);
         DiscoveryHandlerMapper handlerMapper = mock(DiscoveryHandlerMapper.class);
         DiscoveryService service = new DiscoveryServiceImpl(mapper, null, relMapper, handlerMapper, null, null, null,
-                null, mock(PlatformTransactionManager.class), null);
+                mock(PlatformTransactionManager.class), null, null,
+                mock(NamespacePermissionResolver.class));
         MockMvc mvc = MockMvcBuilders.standaloneSetup(new DiscoveryController(service))
                 .setControllerAdvice(new ExceptionHandlers(null))
                 .build();
@@ -165,6 +167,31 @@ public final class DiscoveryControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value(400))
                 .andExpect(jsonPath("$.message").value(ShenyuResultMessage.UNSUPPORTED_NESTED_DISCOVERY));
+        verifyNoInteractions(mapper, relMapper, handlerMapper);
+    }
+
+    @Test
+    public void testCreateOrUpdateRejectsCredentialPlaceholderOnCreate() throws Exception {
+        when(namespaceMapper.existed(NAMESPACE_ID)).thenReturn(true);
+        DiscoveryMapper mapper = mock(DiscoveryMapper.class);
+        DiscoveryRelMapper relMapper = mock(DiscoveryRelMapper.class);
+        DiscoveryHandlerMapper handlerMapper = mock(DiscoveryHandlerMapper.class);
+        DiscoveryService service = new DiscoveryServiceImpl(mapper, null, relMapper, handlerMapper, null, null, null,
+                mock(PlatformTransactionManager.class), null, null,
+                mock(NamespacePermissionResolver.class));
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new DiscoveryController(service))
+                .setControllerAdvice(new ExceptionHandlers(null))
+                .build();
+        DiscoveryDTO request = buildDiscoveryDTO();
+        request.setId(null);
+        request.setProps("{\"username\":\"nacos\",\"password\":\"******\"}");
+
+        mvc.perform(MockMvcRequestBuilders.post("/discovery/insertOrUpdate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(GsonUtils.getInstance().toJson(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value(ShenyuResultMessage.DISCOVERY_CREDENTIAL_PLACEHOLDER));
         verifyNoInteractions(mapper, relMapper, handlerMapper);
     }
 

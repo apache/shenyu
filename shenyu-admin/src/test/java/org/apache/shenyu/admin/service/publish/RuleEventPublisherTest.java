@@ -29,7 +29,9 @@ import org.apache.shenyu.admin.model.event.rule.RuleCreatedEvent;
 import org.apache.shenyu.admin.model.event.rule.RuleUpdatedEvent;
 import org.apache.shenyu.admin.model.event.selector.BatchSelectorDeletedEvent;
 import org.apache.shenyu.admin.utils.SessionUtil;
+import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
+import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -38,21 +40,27 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEvent;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.sql.Timestamp;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.Collectors;
 
+import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -300,6 +308,28 @@ class RuleEventPublisherTest {
     }
 
     @Test
+    void testOnUpdatedRemovesMovedRuleFromPreviousSelectorFirst() {
+        RuleDO before = buildRuleDO("1", "selector1", "moved-rule");
+        RuleDO after = buildRuleDO("1", "selector2", "moved-rule");
+        when(ruleMapper.getPluginNameBySelectorId(anyString())).thenReturn(TEST_PLUGIN_NAME);
+
+        ruleEventPublisher.onUpdated(after, before, Collections.emptyList(), Collections.emptyList());
+
+        assertEquals(List.of("DELETE:1:selector1", "UPDATE:1:selector2"), publishedRuleChanges());
+    }
+
+    @Test
+    void testOnUpdatedPublishesOnlyUpdateWhenSelectorIsUnchanged() {
+        RuleDO before = buildRuleDO("1", "selector1", "old-rule");
+        RuleDO after = buildRuleDO("1", "selector1", "new-rule");
+        when(ruleMapper.getPluginNameBySelectorId(anyString())).thenReturn(TEST_PLUGIN_NAME);
+
+        ruleEventPublisher.onUpdated(after, before, Collections.emptyList(), Collections.emptyList());
+
+        assertEquals(List.of("UPDATE:1:selector1"), publishedRuleChanges());
+    }
+
+    @Test
     void testOnDeletedWithBatchSelectorDeletedEventNullPlugin() {
         RuleDO rule1 = buildRuleDO("1", "selector1", "rule1");
         RuleDO rule2 = buildRuleDO("2", "selector2", "rule2");
@@ -394,6 +424,65 @@ class RuleEventPublisherTest {
         ruleEventPublisher.onUpdated(after, before, conditions, Collections.emptyList());
 
         verify(applicationEventPublisher, times(2)).publishEvent(any());
+    }
+
+    @Test
+    void testOnImportedGroupsByNamespaceAndNormalizesMissingNamespace() {
+        RuleData namespaceAFirst = buildRuleData("1", "rule-1", "namespace-a");
+        RuleData namespaceB = buildRuleData("2", "rule-2", "namespace-b");
+        RuleData namespaceASecond = buildRuleData("3", "rule-3", "namespace-a");
+        RuleData nullNamespace = buildRuleData("4", "rule-4", null);
+        RuleData emptyNamespace = buildRuleData("5", "rule-5", "");
+
+        ruleEventPublisher.onImported(Arrays.asList(namespaceAFirst, namespaceB, namespaceASecond, nullNamespace, emptyNamespace));
+
+        ArgumentCaptor<ApplicationEvent> captor = ArgumentCaptor.forClass(ApplicationEvent.class);
+        verify(applicationEventPublisher, times(3)).publishEvent(captor.capture());
+        List<DataChangedEvent> events = captor.getAllValues().stream()
+                .map(DataChangedEvent.class::cast)
+                .collect(Collectors.toList());
+        List<String> namespaces = Arrays.asList("namespace-a", "namespace-b", SYS_DEFAULT_NAMESPACE_ID);
+        List<Integer> sourceSizes = Arrays.asList(2, 1, 2);
+        for (int index = 0; index < events.size(); index++) {
+            DataChangedEvent event = events.get(index);
+            assertEquals(ConfigGroupEnum.RULE, event.getGroupKey());
+            assertEquals(DataEventTypeEnum.UPDATE, ReflectionTestUtils.getField(event, "eventType"));
+            assertEquals(sourceSizes.get(index), event.getSource().size());
+            for (Object data : event.getSource()) {
+                assertEquals(namespaces.get(index), ((RuleData) data).getNamespaceId());
+            }
+        }
+    }
+
+    @Test
+    void testOnImportedIgnoresEmptyAndNullRules() {
+        ruleEventPublisher.onImported(Collections.emptyList());
+        ruleEventPublisher.onImported(null);
+
+        verifyNoInteractions(applicationEventPublisher);
+    }
+
+    /**
+     * The rule data change events in publication order, as {@code type:ruleId:selectorId}.
+     */
+    private List<String> publishedRuleChanges() {
+        ArgumentCaptor<ApplicationEvent> captor = ArgumentCaptor.forClass(ApplicationEvent.class);
+        verify(applicationEventPublisher, atLeastOnce()).publishEvent(captor.capture());
+        return captor.getAllValues().stream()
+                .filter(DataChangedEvent.class::isInstance)
+                .map(DataChangedEvent.class::cast)
+                .flatMap(event -> event.getSource().stream()
+                        .map(RuleData.class::cast)
+                        .map(rule -> ((DataEventTypeEnum) ReflectionTestUtils.getField(event, "eventType")).name() + ":" + rule.getId() + ":" + rule.getSelectorId()))
+                .collect(Collectors.toList());
+    }
+
+    private static RuleData buildRuleData(final String id, final String name, final String namespaceId) {
+        return RuleData.builder()
+                .id(id)
+                .name(name)
+                .namespaceId(namespaceId)
+                .build();
     }
 
     private static RuleDO buildRuleDO(final String id, final String selectorId, final String ruleName) {

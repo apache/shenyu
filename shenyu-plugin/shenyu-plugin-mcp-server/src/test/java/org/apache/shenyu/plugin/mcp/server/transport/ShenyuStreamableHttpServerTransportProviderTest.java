@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.modelcontextprotocol.server.McpInitRequestHandler;
 import io.modelcontextprotocol.server.McpRequestHandler;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpServerSession;
@@ -296,6 +297,83 @@ class ShenyuStreamableHttpServerTransportProviderTest {
         final Field field = provider.getClass().getDeclaredField(fieldName);
         field.setAccessible(true);
         return (Map<String, ?>) field.get(provider);
+    }
+
+    @Test
+    void transientSessionWaitsForSdkHandshakeBeforeDispatch() throws Exception {
+        final Sinks.One<McpSchema.InitializeResult> result = Sinks.one();
+        final AtomicInteger calls = new AtomicInteger();
+        final Sinks.Empty<Void> initialized = Sinks.empty();
+        final ShenyuStreamableHttpServerTransportProvider provider = transientProvider(request -> result.asMono(), calls, initialized.asMono());
+        StepVerifier.create(provider.handleUnifiedEndpoint(createRequest(postRequest(TOOLS_LIST_REQUEST_BODY, null))))
+                .then(() -> assertEquals(0, calls.get()))
+                .then(() -> result.emitValue(new McpSchema.InitializeResult("2025-03-26", McpSchema.ServerCapabilities.builder().build(),
+                        new McpSchema.Implementation("ShenyuMcpServer", "1.0.0"), "test"), Sinks.EmitFailureHandler.FAIL_FAST))
+                .then(() -> assertEquals(0, calls.get()))
+                .then(() -> initialized.emitEmpty(Sinks.EmitFailureHandler.FAIL_FAST))
+                .assertNext(response -> assertEquals(HttpStatus.OK, response.statusCode()))
+                .expectComplete().verify(Duration.ofSeconds(5));
+        assertEquals(1, calls.get());
+        assertTrue(readMap(provider, "sessions").isEmpty());
+    }
+
+    @Test
+    void transientHandshakeErrorDoesNotDispatchOrLeakSession() throws Exception {
+        final AtomicInteger calls = new AtomicInteger();
+        final ShenyuStreamableHttpServerTransportProvider provider = transientProvider(request -> Mono.error(new IllegalStateException("failed")), calls);
+        StepVerifier.create(provider.handleUnifiedEndpoint(createRequest(postRequest(TOOLS_LIST_REQUEST_BODY, "stale"))))
+                .assertNext(response -> assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.statusCode()))
+                .expectComplete().verify(Duration.ofSeconds(5));
+        assertEquals(0, calls.get());
+        assertTrue(readMap(provider, "sessions").isEmpty());
+        assertTrue(readMap(provider, "sessionTransports").isEmpty());
+    }
+
+    @Test
+    void emptyInitializationCannotDispatchBusinessRequest() throws Exception {
+        final AtomicInteger calls = new AtomicInteger();
+        final ShenyuStreamableHttpServerTransportProvider provider = transientProvider(request -> Mono.empty(), calls, Mono.empty());
+        StepVerifier.create(provider.handleUnifiedEndpoint(createRequest(postRequest(TOOLS_LIST_REQUEST_BODY, null))))
+                .assertNext(response -> assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.statusCode()))
+                .expectComplete().verify(Duration.ofSeconds(5));
+        assertEquals(0, calls.get());
+        assertTrue(readMap(provider, "sessions").isEmpty());
+    }
+
+    @Test
+    void cancellingTransientHandshakeCancelsSdkAndReleasesSession() throws Exception {
+        final AtomicBoolean cancelled = new AtomicBoolean();
+        final AtomicBoolean started = new AtomicBoolean();
+        final AtomicInteger calls = new AtomicInteger();
+        final ShenyuStreamableHttpServerTransportProvider provider = transientProvider(request ->
+                Mono.<McpSchema.InitializeResult>never().doOnSubscribe(subscription -> started.set(true)).doOnCancel(() -> cancelled.set(true)), calls);
+        final Disposable pending = provider.handleUnifiedEndpoint(createRequest(postRequest(TOOLS_LIST_REQUEST_BODY, null))).subscribe();
+        try {
+            assertTrue(started.get());
+        } finally {
+            pending.dispose();
+        }
+        assertTrue(cancelled.get());
+        assertEquals(0, calls.get());
+        assertTrue(readMap(provider, "sessions").isEmpty());
+        assertTrue(readMap(provider, "sessionTransports").isEmpty());
+    }
+
+    private ShenyuStreamableHttpServerTransportProvider transientProvider(final McpInitRequestHandler initializer, final AtomicInteger calls) {
+        return transientProvider(initializer, calls, Mono.empty());
+    }
+
+    private ShenyuStreamableHttpServerTransportProvider transientProvider(final McpInitRequestHandler initializer,
+                                                                          final AtomicInteger calls, final Mono<Void> initialized) {
+        final ShenyuStreamableHttpServerTransportProvider provider =
+                new ShenyuStreamableHttpServerTransportProvider(new ObjectMapper(), "/mcp/streamablehttp");
+        final McpRequestHandler<Map<String, Object>> handler = (exchange, params) -> {
+            calls.incrementAndGet();
+            return Mono.just(Map.of("tools", List.of()));
+        };
+        provider.setSessionFactory(transport -> new McpServerSession(UUID.randomUUID().toString(), Duration.ofSeconds(10),
+                transport, initializer, Map.of("tools/list", handler), Map.of("notifications/initialized", (exchange, params) -> initialized)));
+        return provider;
     }
 
     private ShenyuStreamableHttpServerTransportProvider providerWithRealSessions() {

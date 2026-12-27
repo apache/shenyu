@@ -87,7 +87,9 @@ public class GrpcDiscoveryUpstreamDataHandler extends AbstractDiscoveryUpstreamD
 
     @Override
     protected void afterSubmitUpstreamData(final String selectorId) {
-        GrpcClientCache.initGrpcClient(selectorId);
+        if (!ObjectUtils.isEmpty(ApplicationConfigCache.getInstance().getGrpcUpstreamListCache(selectorId))) {
+            GrpcClientCache.initGrpcClient(selectorId);
+        }
     }
 
     @Override

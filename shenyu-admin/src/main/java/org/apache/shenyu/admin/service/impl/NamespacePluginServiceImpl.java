@@ -43,11 +43,14 @@ import org.apache.shenyu.admin.model.vo.PluginSnapshotVO;
 import org.apache.shenyu.admin.model.vo.PluginVO;
 import org.apache.shenyu.admin.service.NamespacePluginService;
 import org.apache.shenyu.admin.service.configs.ConfigsImportContext;
+import org.apache.shenyu.admin.service.configs.plan.ConfigsImportInputValidator;
+import org.apache.shenyu.admin.service.configs.plan.NamespacePluginImportResolver;
 import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.service.publish.NamespacePluginEventPublisher;
 import org.apache.shenyu.admin.transfer.PluginTransfer;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.admin.validation.validator.AgentGatewayPluginConfigValidator;
+import org.apache.shenyu.admin.validation.validator.DivideProfileValidator;
 import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.utils.ListUtil;
@@ -56,10 +59,10 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static org.apache.shenyu.admin.service.permission.NamespacePermissionResolver.persistedNamespaceOf;
@@ -83,6 +86,8 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     
     private final PluginHandleMapper pluginHandleMapper;
     
+    private final DivideProfileValidator divideProfiles;
+
     private final NamespacePermissionResolver namespacePermissionResolver;
     
     public NamespacePluginServiceImpl(final NamespacePluginRelMapper namespacePluginRelMapper,
@@ -90,6 +95,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
                                       final PluginMapper pluginMapper,
                                       final SelectorMapper selectorMapper,
                                       final PluginHandleMapper pluginHandleMapper,
+                                      final DivideProfileValidator divideProfiles,
                                       // resolved on first use: the resolver reads the permission service, which lists the plugins of a namespace through this service
                                       @Lazy final NamespacePermissionResolver namespacePermissionResolver) {
         this.namespacePluginRelMapper = namespacePluginRelMapper;
@@ -97,6 +103,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
         this.pluginMapper = pluginMapper;
         this.selectorMapper = selectorMapper;
         this.pluginHandleMapper = pluginHandleMapper;
+        this.divideProfiles = divideProfiles;
         this.namespacePermissionResolver = namespacePermissionResolver;
     }
     
@@ -126,6 +133,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
         }
         PluginDO pluginDO = pluginMapper.selectById(pluginId);
         AgentGatewayPluginConfigValidator.validate(pluginDO.getName(), pluginDO.getConfig());
+        DivideProfileValidator.validateTemplate(pluginDO.getName(), pluginDO.getConfig());
         NamespacePluginRelDO namespacePluginRelDO = NamespacePluginRelDO.buildNamespacePluginRelDO(pluginDO, namespaceId);
         if (namespacePluginRelMapper.insertSelective(namespacePluginRelDO) <= 0) {
             return null;
@@ -146,6 +154,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
                 "Namespace plugin relation does not belong to namespace: " + namespacePluginDTO.getNamespaceId());
         AgentGatewayPluginConfigValidator.validate(before.getName(), namespacePluginDTO.getConfig());
         AgentGatewayPluginConfigValidator.validate(namespacePluginDTO.getName(), namespacePluginDTO.getConfig());
+        divideProfiles.validateConfig(before.getName(), before.getPluginId(), before.getNamespaceId(), namespacePluginDTO.getConfig());
         NamespacePluginRelDO namespacePluginRelDO = NamespacePluginRelDO.buildNamespacePluginRelDO(namespacePluginDTO);
         if (namespacePluginRelMapper.updateSelective(namespacePluginRelDO) > 0) {
             final NamespacePluginVO now = namespacePluginRelMapper.selectById(namespacePluginDTO.getId());
@@ -167,6 +176,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
         if (CollectionUtils.isEmpty(namespacePluginVOS)) {
             return AdminConstants.SYS_PLUGIN_ID_NOT_EXIST;
         }
+        namespacePluginVOS.forEach(divideProfiles::authorizeLifecycle);
         // delete plugins.
         if (this.namespacePluginRelMapper.deleteByIds(ListUtil.map(namespacePluginVOS, NamespacePluginVO::getId)) > 0) {
             // publish deleted event. synchronously delete and link data[selector,rule,condition,resource]
@@ -212,6 +222,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     }
     
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public String enabled(final List<String> ids, final Boolean enabled, final String namespaceId) {
         // only the relations of the request namespace are changed below, so that namespace is the one to authorize
         namespacePermissionResolver.requirePermission(namespaceId, DISABLE_PERMISSION);
@@ -222,6 +233,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
         if (CollectionUtils.isEmpty(namespacePluginVOList)) {
             return AdminConstants.SYS_PLUGIN_ID_NOT_EXIST;
         }
+        namespacePluginVOList.forEach(divideProfiles::authorizeLifecycle);
         namespacePluginVOList.forEach(pluginNsRelDO -> pluginNsRelDO.setEnabled(enabled));
         namespacePluginRelMapper.updateEnableByIdList(ListUtil.map(namespacePluginVOList, NamespacePluginVO::getId), enabled);
         // publish change event.
@@ -232,6 +244,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     }
     
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public String enabled(final String namespaceId, final List<String> pluginIds, final Boolean enabled) {
         namespacePermissionResolver.requirePermission(namespaceId, DISABLE_PERMISSION);
         
@@ -241,7 +254,10 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
             return StringUtils.EMPTY;
         }
         
-        Map<String, NamespacePluginVO> namespacePluginMap = namespacePluginList.stream().collect(Collectors.toMap(NamespacePluginVO::getPluginId, Function.identity()));
+        Map<String, NamespacePluginVO> namespacePluginMap = new LinkedHashMap<>(namespacePluginList.size());
+        for (NamespacePluginVO namespacePluginVO : namespacePluginList) {
+            namespacePluginMap.putIfAbsent(namespacePluginVO.getPluginId(), namespacePluginVO);
+        }
         
         List<NamespacePluginVO> updateList = Lists.newArrayList();
         
@@ -250,6 +266,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
             if (Objects.isNull(namespacePluginVO)) {
                 return AdminConstants.SYS_PLUGIN_ID_NOT_EXIST;
             }
+            divideProfiles.authorizeLifecycle(namespacePluginVO);
             namespacePluginVO.setEnabled(enabled);
             updateList.add(namespacePluginVO);
         }
@@ -302,21 +319,21 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
         if (CollectionUtils.isEmpty(namespacePluginList)) {
             return ConfigImportResult.success();
         }
-        Map<String, NamespacePluginRelDO> existPluginMap = namespacePluginRelMapper.listByNamespaceId(namespace)
-                .stream()
-                .filter(Objects::nonNull)
-                .collect(Collectors.toMap(NamespacePluginRelDO::getPluginId, x -> x));
+        namespacePluginList.forEach(ConfigsImportInputValidator::requireValidNamespacePlugin);
+        NamespacePluginImportResolver resolver = NamespacePluginImportResolver.from(namespacePluginRelMapper, namespace, context.getPluginTemplateIdMapping());
         StringBuilder errorMsgBuilder = new StringBuilder();
         int successCount = 0;
         for (NamespacePluginDTO namespacePluginDTO : namespacePluginList) {
-            String pluginId = context.getPluginTemplateIdMapping().get(namespacePluginDTO.getPluginId());
+            NamespacePluginImportResolver.Resolution resolution = resolver.resolve(namespacePluginDTO);
+            String pluginId = resolution.mappedPluginId();
             AgentGatewayPluginConfigValidator.validate(namespacePluginDTO.getName(), namespacePluginDTO.getConfig());
             PluginDO template = pluginMapper.selectById(pluginId);
             if (Objects.nonNull(template)) {
                 AgentGatewayPluginConfigValidator.validate(template.getName(), namespacePluginDTO.getConfig());
+                divideProfiles.validateConfig(template.getName(), pluginId, namespace, namespacePluginDTO.getConfig());
             }
             // check plugin base info
-            if (existPluginMap.containsKey(pluginId)) {
+            if (Objects.nonNull(resolution.existing())) {
                 errorMsgBuilder
                         .append(pluginId)
                         .append(",");

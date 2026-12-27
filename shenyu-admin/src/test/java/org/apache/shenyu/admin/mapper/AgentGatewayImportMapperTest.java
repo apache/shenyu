@@ -82,6 +82,8 @@ class AgentGatewayImportMapperTest {
         }
         try (SqlSession session = factory.openSession(false)) {
             assertEquals(manifest, session.getMapper(AgentGatewayImportMapper.class).selectByRuleId("agent", "ns").getManifest());
+            assertEquals(0, session.getMapper(AgentGatewayImportMapper.class).deleteByRuleId("agent", "ns"));
+            assertEquals(1, session.getMapper(RuleMapper.class).delete("agent"));
             assertEquals(1, session.getMapper(AgentGatewayImportMapper.class).deleteByRuleId("agent", "ns"));
             session.commit();
         }

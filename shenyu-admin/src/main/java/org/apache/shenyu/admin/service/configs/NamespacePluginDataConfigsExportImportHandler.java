@@ -62,6 +62,10 @@ public class NamespacePluginDataConfigsExportImportHandler implements ConfigsExp
         context.getResult().put(ExportImportConstants.NAMESPACE_PLUGIN_IMPORT_SUCCESS_COUNT, configImportResult.getSuccessCount());
         if (StringUtils.isNotEmpty(configImportResult.getFailMessage())) {
             context.getResult().put(ExportImportConstants.NAMESPACE_PLUGIN_IMPORT_FAIL_MESSAGE, configImportResult.getFailMessage());
+            // callers that predate the dedicated key read a namespace plugin failure from the plugin handle key,
+            // which a plugin handle failure of the same import keeps for its own message
+            context.getResult().putIfAbsent(ExportImportConstants.PLUGIN_HANDLE_IMPORT_FAIL_MESSAGE,
+                    configImportResult.getFailMessage());
         }
     }
 }

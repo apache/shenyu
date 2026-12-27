@@ -23,6 +23,8 @@ import org.apache.shenyu.admin.exception.ValidFailException;
 import org.apache.shenyu.admin.mapper.DiscoveryHandlerMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryRelMapper;
+import org.apache.shenyu.admin.mapper.DiscoveryUpstreamMapper;
+import org.apache.shenyu.admin.mapper.PluginMapper;
 import org.apache.shenyu.admin.mapper.ProxySelectorMapper;
 import org.apache.shenyu.admin.mapper.SelectorMapper;
 import org.apache.shenyu.admin.model.dto.DiscoveryDTO;
@@ -94,7 +96,10 @@ public final class DiscoveryServicePermissionTest {
     private DiscoveryHandlerMapper discoveryHandlerMapper;
 
     @Mock
-    private SelectorService selectorService;
+    private PluginMapper pluginMapper;
+
+    @Mock
+    private DiscoveryUpstreamMapper discoveryUpstreamMapper;
 
     @Mock
     private SelectorMapper selectorMapper;
@@ -119,7 +124,8 @@ public final class DiscoveryServicePermissionTest {
     public void setUp() {
         grants = new NamespaceGrantsFixture();
         discoveryService = new DiscoveryServiceImpl(discoveryMapper, proxySelectorMapper, discoveryRelMapper, discoveryHandlerMapper,
-                selectorService, selectorMapper, discoveryProcessorHolder, registrationFencingGuard, transactionManager, grants.resolver());
+                selectorMapper, discoveryProcessorHolder, registrationFencingGuard, transactionManager,
+                pluginMapper, discoveryUpstreamMapper, grants.resolver());
         when(discoveryMapper.selectById(DISCOVERY_IN_A)).thenReturn(discovery(DISCOVERY_IN_A, NAMESPACE_A));
         when(discoveryMapper.selectById(DISCOVERY_IN_B)).thenReturn(discovery(DISCOVERY_IN_B, NAMESPACE_B));
         when(discoveryMapper.insert(any())).thenReturn(1);

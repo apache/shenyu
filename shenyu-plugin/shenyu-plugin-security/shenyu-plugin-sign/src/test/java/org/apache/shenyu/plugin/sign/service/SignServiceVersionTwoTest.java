@@ -27,6 +27,7 @@ import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.common.utils.SignUtils;
+import org.apache.shenyu.common.utils.UriUtils;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.ShenyuResultEnum;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
@@ -43,6 +44,7 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -345,6 +347,32 @@ public final class SignServiceVersionTwoTest {
     }
 
     @Test
+    public void encodedUrlQueryParamsSign() {
+        String timestamp = String.valueOf(System.currentTimeMillis());
+        String parameters = buildParameters(timestamp, appKey);
+        this.exchange = buildServerWebExchange("http://localhost/test-api/demo/test?redirect=https%3A%2F%2Fexample.com%2Fcb",
+                parameters,
+                buildSign(secretKey, parameters, URI.create("http://localhost/test-api/demo/test?redirect=https%3A%2F%2Fexample.com%2Fcb"), null));
+        this.exchange.getAttributes().put(Constants.CONTEXT, this.passed);
+
+        VerifyResult ret = this.signService.signatureVerify(this.exchange);
+        assertEquals(ret, VerifyResult.success());
+    }
+
+    @Test
+    public void errorEncodedUrlQueryParamsSign() {
+        String timestamp = String.valueOf(System.currentTimeMillis());
+        String parameters = buildParameters(timestamp, appKey);
+        this.exchange = buildServerWebExchange("http://localhost/test-api/demo/test?redirect=https%3A%2F%2Fexample.com%2Fcb",
+                parameters,
+                buildSign(secretKey, parameters, URI.create("http://localhost/test-api/demo/test?redirect=https%3A%2F%2Fother.com%2Fcb"), null));
+        this.exchange.getAttributes().put(Constants.CONTEXT, this.passed);
+
+        VerifyResult ret = this.signService.signatureVerify(this.exchange);
+        assertEquals(ret, VerifyResult.fail(Constants.SIGN_VALUE_IS_ERROR));
+    }
+
+    @Test
     public void errorBodyAndUrlQueryParamsSign() {
         Map<String, String> requestBody = Maps.newHashMapWithExpectedSize(1);
         requestBody.put("data", "data");
@@ -362,9 +390,22 @@ public final class SignServiceVersionTwoTest {
         assertEquals(ret, VerifyResult.fail(Constants.SIGN_VALUE_IS_ERROR));
     }
 
+    @Test
+    public void unsupportedAlgorithmSign() {
+        // the algorithm is named by the token, which the caller writes: one the gateway cannot run fails the verification
+        for (String algorithm : new String[]{"RS256", null}) {
+            this.exchange = buildServerWebExchange("http://localhost/test-api/demo/test",
+                    buildParametersOfAlgorithm(algorithm), "anySignature");
+            this.exchange.getAttributes().put(Constants.CONTEXT, this.passed);
+
+            VerifyResult ret = this.signService.signatureVerify(this.exchange);
+            assertEquals(ret, VerifyResult.fail(Constants.SIGN_PARAMS_ERROR));
+        }
+    }
+
     private String buildSign(final String signKey, final String parameters, final URI url, final String body) {
 
-        String data = parameters + getRelativeURL(url) + Optional.ofNullable(body).orElse("");
+        String data = parameters + UriUtils.getPathWithParams(url) + Optional.ofNullable(body).orElse("");
         return SignUtils.sign(SignUtils.SIGN_MD5, signKey, data).toUpperCase();
     }
 
@@ -380,18 +421,21 @@ public final class SignServiceVersionTwoTest {
         return Base64.getEncoder().encodeToString(JsonUtils.toJson(map).getBytes(StandardCharsets.UTF_8));
     }
 
+    private String buildParametersOfAlgorithm(final String algorithm) {
+        Map<String, String> map = new HashMap<>();
+        map.put(Constants.TIMESTAMP, String.valueOf(System.currentTimeMillis()));
+        map.put(Constants.APP_KEY, appKey);
+        if (Objects.nonNull(algorithm)) {
+            map.put("alg", algorithm);
+        }
+        return Base64.getEncoder().encodeToString(JsonUtils.toJson(map).getBytes(StandardCharsets.UTF_8));
+    }
+
     private ServerWebExchange buildServerWebExchange(final String url, final String parameters, final String sign) {
 
         return MockServerWebExchange
-                .builder(MockServerHttpRequest.get(url)
+                .builder(MockServerHttpRequest.method(HttpMethod.GET, URI.create(url))
                         .header(HttpHeaders.AUTHORIZATION, Objects.isNull(sign) ? parameters : parameters + "." + sign)
                         .header(Constants.VERSION, VERSION_2)).build();
-    }
-
-    private String getRelativeURL(final URI uri) {
-        if (Objects.isNull(uri.getQuery())) {
-            return uri.getRawPath();
-        }
-        return uri.getRawPath() + "?" + uri.getQuery();
     }
 }

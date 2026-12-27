@@ -83,14 +83,14 @@ public final class RegisterUtilsTest {
     public void testDoRegisterWhenSuccess() throws IOException {
         when(okHttpTools.post(url, json, new Headers.Builder().add(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1).build())).thenReturn("success");
         Headers headers = new Headers.Builder().add(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1).add(Constants.X_ACCESS_TOKEN, accessToken).build();
-        when(okHttpTools.post(url, json, headers)).thenReturn("success");
+        when(okHttpTools.postWithStatusCheck(url, json, headers)).thenReturn("success");
 
         try (MockedStatic<OkHttpTools> okHttpToolsMockedStatic = mockStatic(OkHttpTools.class)) {
             okHttpToolsMockedStatic.when(OkHttpTools::getInstance).thenReturn(okHttpTools);
             RegisterUtils.doRegister(json, url, RegisterTypeEnum.DUBBO.getName());
             verify(okHttpTools, times(1)).post(eq(url), eq(json), eq(new Headers.Builder().add(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1).build()));
             RegisterUtils.doRegister(json, url, RegisterTypeEnum.DUBBO.getName(), accessToken);
-            verify(okHttpTools, times(1)).post(eq(url), eq(json), eq(headers));
+            verify(okHttpTools, times(1)).postWithStatusCheck(eq(url), eq(json), eq(headers));
         }
     }
 
@@ -100,13 +100,13 @@ public final class RegisterUtilsTest {
     public void testDoRegisterWhenError(final String response) throws IOException {
         when(okHttpTools.post(url, json, new Headers.Builder().add(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1).build())).thenReturn(response);
         Headers headers = new Headers.Builder().add(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1).add(Constants.X_ACCESS_TOKEN, accessToken).build();
-        when(okHttpTools.post(url, json, headers)).thenReturn(response);
+        when(okHttpTools.postWithStatusCheck(url, json, headers)).thenReturn(response);
         try (MockedStatic<OkHttpTools> okHttpToolsMockedStatic = mockStatic(OkHttpTools.class)) {
             okHttpToolsMockedStatic.when(OkHttpTools::getInstance).thenReturn(okHttpTools);
             assertThrows(IOException.class, () -> RegisterUtils.doRegister(json, url, RegisterTypeEnum.DUBBO.getName()));
             verify(okHttpTools, times(1)).post(eq(url), eq(json), eq(new Headers.Builder().add(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1).build()));
             assertThrows(IOException.class, () -> RegisterUtils.doRegister(json, url, RegisterTypeEnum.DUBBO.getName(), accessToken));
-            verify(okHttpTools, times(1)).post(eq(url), eq(json), eq(headers));
+            verify(okHttpTools, times(1)).postWithStatusCheck(eq(url), eq(json), eq(headers));
 
             RegisterUtils.doRegister(json, url, RegisterTypeEnum.DUBBO.getName(), null);
         }
@@ -129,7 +129,7 @@ public final class RegisterUtilsTest {
     @ValueSource(strings = {"failure", "{\"code\":400,\"message\":\"invalid parameters\"}"})
     public void testUnregisterRejectsNonSuccessResponse(final String response) throws IOException {
         Headers headers = new Headers.Builder().add(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1).add(Constants.X_ACCESS_TOKEN, accessToken).build();
-        when(okHttpTools.post(url, json, headers)).thenReturn(response);
+        when(okHttpTools.postWithStatusCheck(url, json, headers)).thenReturn(response);
         try (MockedStatic<OkHttpTools> mocked = mockStatic(OkHttpTools.class)) {
             mocked.when(OkHttpTools::getInstance).thenReturn(okHttpTools);
             assertThrows(IOException.class, () -> RegisterUtils.doUnregister(json, url, accessToken));
@@ -139,14 +139,12 @@ public final class RegisterUtilsTest {
     @Test
     public void testHeartbeatAndUnregisterAcceptSuccess() throws IOException {
         Headers headers = new Headers.Builder().add(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1).add(Constants.X_ACCESS_TOKEN, accessToken).build();
-        when(okHttpTools.post(url, json, headers)).thenReturn(Constants.SUCCESS);
         when(okHttpTools.postWithStatusCheck(url, json, headers)).thenReturn(Constants.SUCCESS);
         try (MockedStatic<OkHttpTools> mocked = mockStatic(OkHttpTools.class)) {
             mocked.when(OkHttpTools::getInstance).thenReturn(okHttpTools);
             RegisterUtils.doHeartBeat(json, url, Constants.HEARTBEAT, accessToken);
             RegisterUtils.doUnregister(json, url, accessToken);
-            verify(okHttpTools).postWithStatusCheck(url, json, headers);
-            verify(okHttpTools).post(url, json, headers);
+            verify(okHttpTools, times(2)).postWithStatusCheck(url, json, headers);
         }
     }
 
@@ -159,6 +157,21 @@ public final class RegisterUtilsTest {
         try (MockedStatic<OkHttpTools> mocked = mockStatic(OkHttpTools.class)) {
             mocked.when(OkHttpTools::getInstance).thenReturn(okHttpTools);
             assertSame(failure, assertThrows(HttpResponseException.class, () -> RegisterUtils.doHeartBeat(json, url, Constants.HEARTBEAT, accessToken)));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {401, 403, 500})
+    public void testRegisterAndUnregisterPreserveHttpFailureStatus(final int status) throws IOException {
+        Headers headers = new Headers.Builder().add(RegistrationProtocol.VERSION_HEADER, RegistrationProtocol.V1).add(Constants.X_ACCESS_TOKEN, accessToken).build();
+        HttpResponseException failure = new HttpResponseException(status);
+        when(okHttpTools.postWithStatusCheck(url, json, headers)).thenThrow(failure);
+        try (MockedStatic<OkHttpTools> mocked = mockStatic(OkHttpTools.class)) {
+            mocked.when(OkHttpTools::getInstance).thenReturn(okHttpTools);
+            assertSame(failure, assertThrows(HttpResponseException.class,
+                    () -> RegisterUtils.doRegister(json, url, RegisterTypeEnum.DUBBO.getName(), accessToken)));
+            assertSame(failure, assertThrows(HttpResponseException.class,
+                    () -> RegisterUtils.doUnregister(json, url, accessToken)));
         }
     }
 

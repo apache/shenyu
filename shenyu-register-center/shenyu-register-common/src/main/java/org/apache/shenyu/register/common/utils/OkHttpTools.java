@@ -29,9 +29,11 @@ import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.register.common.exception.HttpResponseException;
 
 import java.io.IOException;
+import java.net.HttpURLConnection;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 
 /**
  * OkHttpTools.
@@ -110,13 +112,34 @@ public final class OkHttpTools {
      * @throws IOException on transport failure, a missing body, or an unsuccessful HTTP response
      */
     public String postWithStatusCheck(final String url, final String json, final Headers headers) throws IOException {
+        return postRejecting(url, json, headers, response -> !response.isSuccessful());
+    }
+
+    /**
+     * Posts JSON, rejecting only a 401 before reading the response body.
+     *
+     * <p>For endpoints that report their result code in the body of non-success responses, such as fenced
+     * registration: those bodies stay readable, while a rejected access token is still reported by status.
+     *
+     * @param url the url
+     * @param json the json
+     * @param headers the headers
+     * @return the response body
+     * @throws IOException on transport failure, a missing body, or a 401 HTTP response
+     */
+    public String postWithUnauthorizedCheck(final String url, final String json, final Headers headers) throws IOException {
+        return postRejecting(url, json, headers, response -> response.code() == HttpURLConnection.HTTP_UNAUTHORIZED);
+    }
+
+    private String postRejecting(final String url, final String json, final Headers headers,
+                                 final Predicate<Response> rejected) throws IOException {
         Request request = new Request.Builder()
                 .headers(headers)
                 .url(url)
                 .post(RequestBody.create(JSON, json))
                 .build();
         try (Response response = client.newCall(request).execute()) {
-            if (!response.isSuccessful()) {
+            if (rejected.test(response)) {
                 throw new HttpResponseException(response.code());
             }
             ResponseBody body = response.body();

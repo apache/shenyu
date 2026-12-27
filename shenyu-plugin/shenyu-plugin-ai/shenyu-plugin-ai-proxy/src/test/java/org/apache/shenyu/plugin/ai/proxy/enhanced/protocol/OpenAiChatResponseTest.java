@@ -20,6 +20,8 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.protocol;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Flux;
 import reactor.test.StepVerifier;
 
@@ -31,6 +33,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -74,12 +77,85 @@ class OpenAiChatResponseTest {
                 .expectNext("data: {\"valid\":true}\n\n").expectError(AiProxyException.class).verify();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"[]", "null", "{\"a\":[{\"value\":\"\\q\"}]}", "{\"nested\":[1", "{} {}", "{} true"})
+    void rejectsInvalidNestedValuesAndTrailingContent(final String payload) {
+        String wire = "data: " + payload + "\n\n";
+        StepVerifier.create(encode(Flux.just(wire.getBytes(StandardCharsets.UTF_8))))
+                .expectErrorMatches(error -> error instanceof AiProxyException exception && exception.getKind() == AiProxyException.Kind.PROTOCOL).verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"a\":1,\"a\":2}", "{ \"number\" : 1.2300e+2, \"text\" : \"\\u0061\" }"})
+    void preservesAcceptedObjectsWithoutReserializing(final String payload) {
+        String wire = "data: " + payload + "\n\n";
+        StepVerifier.create(encode(Flux.just(wire.getBytes(StandardCharsets.UTF_8))))
+                .expectNext(wire, "data: [DONE]\n\n").verifyComplete();
+    }
+
+    @Test
+    void flushesAnUnterminatedMarkerOnlyOnce() {
+        StepVerifier.create(encode(Flux.just("data: [DONE]".getBytes(StandardCharsets.UTF_8))))
+                .expectNext("data: [DONE]\n\n").verifyComplete();
+    }
+
     @Test
     void doneCancelsAnUpstreamThatRemainsOpen() {
         AtomicBoolean cancelled = new AtomicBoolean();
         StepVerifier.create(encode(Flux.just("data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8)).concatWith(Flux.never()).doOnCancel(() -> cancelled.set(true))))
                 .expectNext("data: [DONE]\n\n").expectComplete().verify(Duration.ofSeconds(3));
         assertTrue(cancelled.get());
+    }
+
+    @Test
+    void forwardsDoneWithoutWaitingForHttpEndGrace() {
+        AtomicBoolean cancelled = new AtomicBoolean();
+        String done = "data: [DONE]\n\n";
+        StepVerifier.withVirtualTime(() -> encode(Flux.just(done.getBytes(StandardCharsets.UTF_8))
+                        .delayElements(Duration.ofSeconds(1)).concatWith(Flux.never()).doOnCancel(() -> cancelled.set(true))))
+                .thenAwait(Duration.ofSeconds(1))
+                .expectNext(done)
+                .then(() -> assertFalse(cancelled.get()))
+                .thenAwait(Duration.ofMillis(10))
+                .expectComplete().verify(Duration.ofSeconds(3));
+        assertTrue(cancelled.get());
+    }
+
+    @Test
+    void preservesPendingDoneUntilDownstreamRequestsIt() {
+        String chunk = "data: {}\n\ndata: [DONE]\n\n";
+        StepVerifier.withVirtualTime(() -> encode(Flux.just(chunk.getBytes(StandardCharsets.UTF_8)).concatWith(Flux.never())), 1)
+                .expectNext("data: {}\n\n")
+                .expectNoEvent(Duration.ofSeconds(1))
+                .thenRequest(1)
+                .expectNext("data: [DONE]\n\n")
+                .thenAwait(Duration.ofMillis(10))
+                .expectComplete().verify(Duration.ofSeconds(3));
+    }
+
+    @Test
+    void downstreamCanCancelDuringHttpEndGrace() {
+        AtomicBoolean cancelled = new AtomicBoolean();
+        String done = "data: [DONE]\n\n";
+        StepVerifier.withVirtualTime(() -> encode(Flux.just(done.getBytes(StandardCharsets.UTF_8))
+                        .concatWith(Flux.never()).doOnCancel(() -> cancelled.set(true))))
+                .expectNext(done)
+                .thenCancel().verify(Duration.ofSeconds(3));
+        assertTrue(cancelled.get());
+    }
+
+    @Test
+    void cancelsOnTrailingDataAndIgnoresTransportErrorsAfterDone() {
+        AtomicBoolean cancelled = new AtomicBoolean();
+        String done = "data: [DONE]\n\n";
+        Flux<byte[]> marker = Flux.just(done.getBytes(StandardCharsets.UTF_8));
+        StepVerifier.withVirtualTime(() -> encode(marker.concatWithValues("data: invalid\n\n".getBytes(StandardCharsets.UTF_8))
+                        .concatWith(Flux.never()).doOnCancel(() -> cancelled.set(true))))
+                .expectNext(done)
+                .expectComplete().verify(Duration.ofSeconds(3));
+        assertTrue(cancelled.get());
+        StepVerifier.create(encode(marker.concatWith(Flux.error(new IllegalStateException("upstream closed")))))
+                .expectNext(done).verifyComplete();
     }
 
     @Test

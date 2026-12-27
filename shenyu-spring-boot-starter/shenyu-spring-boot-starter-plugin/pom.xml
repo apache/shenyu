@@ -49,6 +49,7 @@
         <module>shenyu-spring-boot-starter-plugin-response</module>
         <module>shenyu-spring-boot-starter-plugin-param-mapping</module>
         <module>shenyu-spring-boot-starter-plugin-cryptor</module>
+        <module>shenyu-spring-boot-starter-plugin-jwe</module>
         <module>shenyu-spring-boot-starter-plugin-websocket</module>
         <module>shenyu-spring-boot-starter-plugin-dubbo</module>
         <module>shenyu-spring-boot-starter-plugin-uri</module>
@@ -74,5 +75,6 @@
         <module>shenyu-spring-boot-starter-plugin-mcp-server</module>
         <module>shenyu-spring-boot-starter-plugin-ai-sensitive-word</module>
         <module>shenyu-spring-boot-starter-plugin-ai-pii</module>
+        <module>shenyu-spring-boot-starter-plugin-ai-request-id</module>
     </modules>
 </project>

@@ -17,30 +17,31 @@
 
 package org.apache.shenyu.sync.data.zookeeper;
 
-import org.apache.curator.framework.CuratorFramework;
 import org.apache.curator.framework.recipes.cache.ChildData;
 import org.apache.curator.framework.recipes.cache.CuratorCacheListener;
-import org.apache.curator.framework.recipes.cache.TreeCacheEvent;
-import org.apache.curator.framework.recipes.cache.TreeCacheListener;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.constant.DefaultPathConstants;
+import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.infra.zookeeper.client.ZookeeperClient;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamDataSubscriber;
+import org.apache.shenyu.sync.data.api.DiscoveryUpstreamKey;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.apache.shenyu.sync.data.api.ProxySelectorDataSubscriber;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
-import java.util.ArrayList;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -49,9 +50,16 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+/**
+ * Unit tests for {@link ZookeeperSyncDataService}.
+ */
 public final class ZookeeperSyncDataServiceTest {
+
+    private static final String NAMESPACE_PATH = Constants.PATH_SEPARATOR + Constants.SYS_DEFAULT_NAMESPACE_ID;
 
     @Test
     public void testDiscoveryUpstreamDeleteUsesOldNodeWithoutPayload() {
@@ -68,8 +76,7 @@ public final class ZookeeperSyncDataServiceTest {
         new ZookeeperSyncDataService(config, zkClient, mock(PluginDataSubscriber.class), Collections.emptyList(),
                 Collections.emptyList(), Collections.emptyList(), Collections.singletonList(subscriber));
 
-        String namespacePath = Constants.PATH_SEPARATOR + Constants.SYS_DEFAULT_NAMESPACE_ID;
-        String registerPath = namespacePath + DefaultPathConstants.DISCOVERY_UPSTREAM;
+        String registerPath = NAMESPACE_PATH + DefaultPathConstants.DISCOVERY_UPSTREAM;
         ChildData oldData = mock(ChildData.class);
         when(oldData.getPath()).thenReturn(registerPath + "/divide/selector-id");
         listeners.get(registerPath).event(CuratorCacheListener.Type.NODE_DELETED, oldData, null);
@@ -90,8 +97,8 @@ public final class ZookeeperSyncDataServiceTest {
         ArgumentCaptor<CuratorCacheListener> listenerCaptor = ArgumentCaptor.forClass(CuratorCacheListener.class);
         verify(zkClient, times(7)).addCuratorCache(anyString(), listenerCaptor.capture());
 
-        String pluginPath = Constants.PATH_SEPARATOR + Constants.SYS_DEFAULT_NAMESPACE_ID + "/shenyu/plugin/divide";
-        ChildData oldData = new ChildData(pluginPath, null, "{}".getBytes());
+        String pluginPath = NAMESPACE_PATH + "/shenyu/plugin/divide";
+        ChildData oldData = new ChildData(pluginPath, null, "{}".getBytes(StandardCharsets.UTF_8));
         listenerCaptor.getAllValues().forEach(listener ->
                 listener.event(CuratorCacheListener.Type.NODE_DELETED, oldData, null));
 
@@ -99,68 +106,215 @@ public final class ZookeeperSyncDataServiceTest {
     }
 
     @Test
-    public void testZookeeperInstanceRegisterRepository() throws Exception {
+    public void testWatcherDataRegistersAllSevenPathCachesAndClose() {
+        Fixture fixture = createFixture();
 
+        Set<String> expectedPaths = Set.of(
+                NAMESPACE_PATH + DefaultPathConstants.PLUGIN_PARENT,
+                NAMESPACE_PATH + DefaultPathConstants.SELECTOR_PARENT,
+                NAMESPACE_PATH + DefaultPathConstants.RULE_PARENT,
+                NAMESPACE_PATH + DefaultPathConstants.PROXY_SELECTOR,
+                NAMESPACE_PATH + DefaultPathConstants.DISCOVERY_UPSTREAM,
+                NAMESPACE_PATH + DefaultPathConstants.APP_AUTH_PARENT,
+                NAMESPACE_PATH + DefaultPathConstants.META_DATA);
+        assertEquals(expectedPaths, fixture.listeners.keySet());
+
+        fixture.service.close();
+        verify(fixture.zkClient).close();
+    }
+
+    @Test
+    public void testNodeCreatedAndChangedDispatchPutEventsForAllDataTypes() {
+        Fixture fixture = createFixture();
+
+        dispatchPutEvents(fixture, CuratorCacheListener.Type.NODE_CREATED, "created");
+        dispatchPutEvents(fixture, CuratorCacheListener.Type.NODE_CHANGED, "changed");
+
+        verify(fixture.pluginDataSubscriber).onSubscribe(argThat(p -> "created".equals(p.getName())));
+        verify(fixture.pluginDataSubscriber).onSubscribe(argThat(p -> "changed".equals(p.getName())));
+        verify(fixture.pluginDataSubscriber).onSelectorSubscribe(argThat(s -> "created".equals(s.getName())));
+        verify(fixture.pluginDataSubscriber).onSelectorSubscribe(argThat(s -> "changed".equals(s.getName())));
+        verify(fixture.pluginDataSubscriber).onRuleSubscribe(argThat(r -> "created".equals(r.getName())));
+        verify(fixture.pluginDataSubscriber).onRuleSubscribe(argThat(r -> "changed".equals(r.getName())));
+        verify(fixture.proxySelectorDataSubscriber).onSubscribe(argThat(ps -> "ps-1".equals(ps.getId())
+                && "tcp".equals(ps.getPluginName()) && "created".equals(ps.getName())));
+        verify(fixture.proxySelectorDataSubscriber).onSubscribe(argThat(ps -> "ps-1".equals(ps.getId())
+                && "tcp".equals(ps.getPluginName()) && "changed".equals(ps.getName())));
+        verify(fixture.discoveryUpstreamDataSubscriber).onSubscribe(argThat(ds -> "created".equals(ds.getSelectorName())));
+        verify(fixture.discoveryUpstreamDataSubscriber).onSubscribe(argThat(ds -> "changed".equals(ds.getSelectorName())));
+        verify(fixture.authDataSubscriber).onSubscribe(argThat(a -> "created".equals(a.getAppKey())));
+        verify(fixture.authDataSubscriber).onSubscribe(argThat(a -> "changed".equals(a.getAppKey())));
+        verify(fixture.metaDataSubscriber).onSubscribe(argThat(m -> "created".equals(m.getId())));
+        verify(fixture.metaDataSubscriber).onSubscribe(argThat(m -> "changed".equals(m.getId())));
+        verifyNoMoreInteractions(fixture.pluginDataSubscriber, fixture.metaDataSubscriber,
+                fixture.authDataSubscriber, fixture.proxySelectorDataSubscriber, fixture.discoveryUpstreamDataSubscriber);
+    }
+
+    @Test
+    public void testNodeDeletedDispatchesDeleteEventsForRemainingPathTypes() {
+        Fixture fixture = createFixture();
+
+        String selectorPath = NAMESPACE_PATH + DefaultPathConstants.SELECTOR_PARENT + "/divide/sel-1";
+        fixture.listeners.get(NAMESPACE_PATH + DefaultPathConstants.SELECTOR_PARENT)
+                .event(CuratorCacheListener.Type.NODE_DELETED, childData(selectorPath, null), null);
+        verify(fixture.pluginDataSubscriber).unSelectorSubscribe(argThat(s ->
+                "divide".equals(s.getPluginName()) && "sel-1".equals(s.getId())));
+
+        String rulePath = NAMESPACE_PATH + DefaultPathConstants.RULE_PARENT + "/divide/selector1-rule1";
+        fixture.listeners.get(NAMESPACE_PATH + DefaultPathConstants.RULE_PARENT)
+                .event(CuratorCacheListener.Type.NODE_DELETED, childData(rulePath, null), null);
+        verify(fixture.pluginDataSubscriber).unRuleSubscribe(argThat(r ->
+                "divide".equals(r.getPluginName()) && "selector1".equals(r.getSelectorId()) && "rule1".equals(r.getId())));
+
+        String proxyPath = NAMESPACE_PATH + DefaultPathConstants.PROXY_SELECTOR + "/tcp/ps-1";
+        fixture.listeners.get(NAMESPACE_PATH + DefaultPathConstants.PROXY_SELECTOR)
+                .event(CuratorCacheListener.Type.NODE_DELETED, childData(proxyPath, null), null);
+        verify(fixture.proxySelectorDataSubscriber).unSubscribe(argThat(ps ->
+                "tcp".equals(ps.getPluginName()) && "ps-1".equals(ps.getId())));
+
+        String authPath = NAMESPACE_PATH + DefaultPathConstants.APP_AUTH_PARENT + "/app-key-1";
+        fixture.listeners.get(NAMESPACE_PATH + DefaultPathConstants.APP_AUTH_PARENT)
+                .event(CuratorCacheListener.Type.NODE_DELETED, childData(authPath, null), null);
+        verify(fixture.authDataSubscriber).unSubscribe(argThat(a -> "app-key-1".equals(a.getAppKey())));
+
+        String metaPath = NAMESPACE_PATH + DefaultPathConstants.META_DATA + "/%2Fhttp%2Ftest%2FfindById";
+        fixture.listeners.get(NAMESPACE_PATH + DefaultPathConstants.META_DATA)
+                .event(CuratorCacheListener.Type.NODE_DELETED, childData(metaPath, null), null);
+        ArgumentCaptor<MetaData> metaCaptor = ArgumentCaptor.forClass(MetaData.class);
+        verify(fixture.metaDataSubscriber).unSubscribe(metaCaptor.capture());
+        assertEquals("/http/test/findById", metaCaptor.getValue().getPath());
+
+        String discoveryPath = NAMESPACE_PATH + DefaultPathConstants.DISCOVERY_UPSTREAM + "/divide/sel-2";
+        fixture.listeners.get(NAMESPACE_PATH + DefaultPathConstants.DISCOVERY_UPSTREAM)
+                .event(CuratorCacheListener.Type.NODE_DELETED, childData(discoveryPath, null), null);
+        verify(fixture.discoveryUpstreamDataSubscriber).unSubscribe(new DiscoveryUpstreamKey("divide", "sel-2", null));
+    }
+
+    @Test
+    public void testHandleEventIgnoresInvalidNullAndMismatchedPathsAndTypes() {
+        Fixture fixture = createFixture();
+        ChildData nullPathData = mock(ChildData.class);
+        when(nullPathData.getData()).thenReturn("{}".getBytes(StandardCharsets.UTF_8));
+        when(nullPathData.getPath()).thenReturn(null);
+        ChildData emptyPathData = mock(ChildData.class);
+        when(emptyPathData.getData()).thenReturn("{}".getBytes(StandardCharsets.UTF_8));
+        when(emptyPathData.getPath()).thenReturn("");
+
+        String pluginParent = NAMESPACE_PATH + DefaultPathConstants.PLUGIN_PARENT;
+        CuratorCacheListener pluginListener = fixture.listeners.get(pluginParent);
+        String validPluginPath = pluginParent + "/divide";
+        pluginListener.event(CuratorCacheListener.Type.NODE_CREATED, null, null);
+        pluginListener.event(CuratorCacheListener.Type.NODE_CREATED, null, childData(validPluginPath, null));
+        pluginListener.event(CuratorCacheListener.Type.NODE_CHANGED, null, null);
+        pluginListener.event(CuratorCacheListener.Type.NODE_CHANGED, null, childData(validPluginPath, null));
+        pluginListener.event(CuratorCacheListener.Type.NODE_DELETED, null, null);
+        pluginListener.event(CuratorCacheListener.Type.NODE_CREATED, null, nullPathData);
+        pluginListener.event(CuratorCacheListener.Type.NODE_CREATED, null, emptyPathData);
+        pluginListener.event(CuratorCacheListener.Type.NODE_CREATED, null, childData(NAMESPACE_PATH + "/shenyu/other/divide", "{}"));
+        pluginListener.event(CuratorCacheListener.Type.NODE_CREATED, null, childData("/other-ns/shenyu/plugin/divide", "{}"));
+
+        verifyNoInteractions(fixture.pluginDataSubscriber, fixture.metaDataSubscriber,
+                fixture.authDataSubscriber, fixture.proxySelectorDataSubscriber, fixture.discoveryUpstreamDataSubscriber);
+    }
+
+    private void dispatchPutEvents(final Fixture fixture, final CuratorCacheListener.Type type, final String marker) {
+        String pluginPath = NAMESPACE_PATH + DefaultPathConstants.PLUGIN_PARENT + "/divide";
+        fixture.listeners.get(NAMESPACE_PATH + DefaultPathConstants.PLUGIN_PARENT)
+                .event(type, null, childData(pluginPath, "{\"name\":\"" + marker + "\"}"));
+
+        String selectorPath = NAMESPACE_PATH + DefaultPathConstants.SELECTOR_PARENT + "/divide/sel-1";
+        fixture.listeners.get(NAMESPACE_PATH + DefaultPathConstants.SELECTOR_PARENT)
+                .event(type, null, childData(selectorPath, "{\"id\":\"sel-1\",\"name\":\"" + marker + "\"}"));
+
+        String rulePath = NAMESPACE_PATH + DefaultPathConstants.RULE_PARENT + "/divide/sel-1-rule-1";
+        fixture.listeners.get(NAMESPACE_PATH + DefaultPathConstants.RULE_PARENT)
+                .event(type, null, childData(rulePath, "{\"id\":\"rule-1\",\"name\":\"" + marker + "\"}"));
+
+        String proxyPath = NAMESPACE_PATH + DefaultPathConstants.PROXY_SELECTOR + "/tcp/ps-1";
+        fixture.listeners.get(NAMESPACE_PATH + DefaultPathConstants.PROXY_SELECTOR)
+                .event(type, null, childData(proxyPath, "{\"name\":\"" + marker + "\"}"));
+
+        String discoveryPath = NAMESPACE_PATH + DefaultPathConstants.DISCOVERY_UPSTREAM + "/divide/sel-1";
+        fixture.listeners.get(NAMESPACE_PATH + DefaultPathConstants.DISCOVERY_UPSTREAM)
+                .event(type, null, childData(discoveryPath, "{\"pluginName\":\"divide\",\"selectorId\":\"sel-1\",\"selectorName\":\"" + marker + "\"}"));
+
+        String authPath = NAMESPACE_PATH + DefaultPathConstants.APP_AUTH_PARENT + "/" + marker;
+        fixture.listeners.get(NAMESPACE_PATH + DefaultPathConstants.APP_AUTH_PARENT)
+                .event(type, null, childData(authPath, "{\"appKey\":\"" + marker + "\"}"));
+
+        String metaPath = NAMESPACE_PATH + DefaultPathConstants.META_DATA + "/" + marker;
+        fixture.listeners.get(NAMESPACE_PATH + DefaultPathConstants.META_DATA)
+                .event(type, null, childData(metaPath, "{\"id\":\"" + marker + "\"}"));
+    }
+
+    private static ChildData childData(final String path, final String payload) {
+        byte[] bytes = Objects.isNull(payload) ? null : payload.getBytes(StandardCharsets.UTF_8);
+        return new ChildData(path, null, bytes);
+    }
+
+    private Fixture createFixture() {
         ZookeeperClient zkClient = mock(ZookeeperClient.class);
-        PluginDataSubscriber pluginDataSubscriber = mock(PluginDataSubscriber.class);
-
-        List<TreeCacheListener> treeCacheListeners = new ArrayList<>();
-        doAnswer(invocationOnMock -> {
-            treeCacheListeners.add(invocationOnMock.getArgument(1));
+        Map<String, CuratorCacheListener> listeners = new HashMap<>();
+        doAnswer(invocation -> {
+            listeners.put(invocation.getArgument(0), invocation.getArgument(1));
             return null;
-        }).when(zkClient).addCache(any(), any());
-        final AuthDataSubscriber authDataSubscriber = mock(AuthDataSubscriber.class);
-        final MetaDataSubscriber metaDataSubscriber = mock(MetaDataSubscriber.class);
-        final ProxySelectorDataSubscriber proxySelectorDataSubscriber = mock(ProxySelectorDataSubscriber.class);
-        final DiscoveryUpstreamDataSubscriber discoveryUpstreamDataSubscriber = mock(DiscoveryUpstreamDataSubscriber.class);
-        final ShenyuConfig shenyuConfig = mock(ShenyuConfig.class);
-        when(shenyuConfig.getNamespace()).thenReturn(Constants.SYS_DEFAULT_NAMESPACE_ID);
-        final ZookeeperSyncDataService zookeeperSyncDataService = new ZookeeperSyncDataService(shenyuConfig, zkClient,
-                pluginDataSubscriber, Collections.singletonList(metaDataSubscriber), Collections.singletonList(authDataSubscriber),
-                Collections.singletonList(proxySelectorDataSubscriber), Collections.singletonList(discoveryUpstreamDataSubscriber));
+        }).when(zkClient).addCuratorCache(any(), any(CuratorCacheListener[].class));
 
-        List<TreeCacheEvent> treeCacheEvents = new ArrayList<>();
-        String defaultNameSpaceId = Constants.PATH_SEPARATOR + Constants.SYS_DEFAULT_NAMESPACE_ID;
-        // register uri
-        treeCacheEvents.add(treeCacheEvent(defaultNameSpaceId + "/shenyu/uri/test/test/test", TreeCacheEvent.Type.NODE_REMOVED));
-        // register metadata
-        treeCacheEvents.add(treeCacheEvent(defaultNameSpaceId + "/shenyu/metaData/test", TreeCacheEvent.Type.NODE_REMOVED));
-        // register auth
-        treeCacheEvents.add(treeCacheEvent(defaultNameSpaceId + "/shenyu/auth/test", TreeCacheEvent.Type.NODE_REMOVED));
-        // register rule
-        treeCacheEvents.add(treeCacheEvent(defaultNameSpaceId + "/shenyu/rule/test/test-1", TreeCacheEvent.Type.NODE_REMOVED));
-        // register plugin
-        treeCacheEvents.add(treeCacheEvent(defaultNameSpaceId + "/shenyu/plugin/test", TreeCacheEvent.Type.NODE_REMOVED));
-        // register selector
-        treeCacheEvents.add(treeCacheEvent(defaultNameSpaceId + "/shenyu/selector/test/test", TreeCacheEvent.Type.NODE_REMOVED));
+        ShenyuConfig config = new ShenyuConfig();
+        config.setNamespace(Constants.SYS_DEFAULT_NAMESPACE_ID);
+        PluginDataSubscriber pluginDataSubscriber = mock(PluginDataSubscriber.class);
+        MetaDataSubscriber metaDataSubscriber = mock(MetaDataSubscriber.class);
+        AuthDataSubscriber authDataSubscriber = mock(AuthDataSubscriber.class);
+        ProxySelectorDataSubscriber proxySelectorDataSubscriber = mock(ProxySelectorDataSubscriber.class);
+        DiscoveryUpstreamDataSubscriber discoveryUpstreamDataSubscriber = mock(DiscoveryUpstreamDataSubscriber.class);
 
-        final CuratorFramework curatorFramework = mock(CuratorFramework.class);
-        for (TreeCacheListener treeCacheListener : treeCacheListeners) {
-            for (TreeCacheEvent event : treeCacheEvents) {
-                treeCacheListener.childEvent(curatorFramework, event);
-            }
-        }
-        final TreeCacheListener treeCacheListener = treeCacheListeners.stream().findFirst().orElse(null);
-        if (Objects.nonNull(treeCacheListener)) {
-            TreeCacheEvent event = mock(TreeCacheEvent.class);
-            ChildData childData = mock(ChildData.class);
-            treeCacheListener.childEvent(curatorFramework, event);
-            when(event.getData()).thenReturn(childData);
-            when(childData.getPath()).thenReturn("");
-            treeCacheListener.childEvent(curatorFramework, event);
-        }
+        ZookeeperSyncDataService service = new ZookeeperSyncDataService(
+                config,
+                zkClient,
+                pluginDataSubscriber,
+                List.of(metaDataSubscriber),
+                List.of(authDataSubscriber),
+                List.of(proxySelectorDataSubscriber),
+                List.of(discoveryUpstreamDataSubscriber));
 
-        zookeeperSyncDataService.close();
+        return new Fixture(service, zkClient, listeners, pluginDataSubscriber, metaDataSubscriber,
+                authDataSubscriber, proxySelectorDataSubscriber, discoveryUpstreamDataSubscriber);
     }
 
-    private static TreeCacheEvent treeCacheEvent(final String path, final TreeCacheEvent.Type type) {
-        TreeCacheEvent treeCacheEvent = mock(TreeCacheEvent.class);
-        ChildData childData = mock(ChildData.class);
-        when(treeCacheEvent.getData()).thenReturn(childData);
-        when(treeCacheEvent.getType()).thenReturn(type);
-        when(childData.getPath()).thenReturn(path);
-        when(childData.getData()).thenReturn("{}".getBytes());
-        return treeCacheEvent;
-    }
+    private static final class Fixture {
 
+        private final ZookeeperSyncDataService service;
+
+        private final ZookeeperClient zkClient;
+
+        private final Map<String, CuratorCacheListener> listeners;
+
+        private final PluginDataSubscriber pluginDataSubscriber;
+
+        private final MetaDataSubscriber metaDataSubscriber;
+
+        private final AuthDataSubscriber authDataSubscriber;
+
+        private final ProxySelectorDataSubscriber proxySelectorDataSubscriber;
+
+        private final DiscoveryUpstreamDataSubscriber discoveryUpstreamDataSubscriber;
+
+        private Fixture(final ZookeeperSyncDataService service,
+                        final ZookeeperClient zkClient,
+                        final Map<String, CuratorCacheListener> listeners,
+                        final PluginDataSubscriber pluginDataSubscriber,
+                        final MetaDataSubscriber metaDataSubscriber,
+                        final AuthDataSubscriber authDataSubscriber,
+                        final ProxySelectorDataSubscriber proxySelectorDataSubscriber,
+                        final DiscoveryUpstreamDataSubscriber discoveryUpstreamDataSubscriber) {
+            this.service = service;
+            this.zkClient = zkClient;
+            this.listeners = listeners;
+            this.pluginDataSubscriber = pluginDataSubscriber;
+            this.metaDataSubscriber = metaDataSubscriber;
+            this.authDataSubscriber = authDataSubscriber;
+            this.proxySelectorDataSubscriber = proxySelectorDataSubscriber;
+            this.discoveryUpstreamDataSubscriber = discoveryUpstreamDataSubscriber;
+        }
+    }
 }

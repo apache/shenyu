@@ -31,6 +31,7 @@ import io.kubernetes.client.openapi.models.V1Endpoints;
 import io.kubernetes.client.openapi.models.V1EndpointsBuilder;
 import io.kubernetes.client.openapi.models.V1HTTPIngressPathBuilder;
 import io.kubernetes.client.openapi.models.V1Ingress;
+import io.kubernetes.client.openapi.models.V1IngressBackendBuilder;
 import io.kubernetes.client.openapi.models.V1IngressBuilder;
 import io.kubernetes.client.openapi.models.V1IngressRule;
 import io.kubernetes.client.openapi.models.V1IngressRuleBuilder;
@@ -66,14 +67,18 @@ import java.util.Map;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -198,6 +203,19 @@ public final class IngressReconcilerTest {
     }
 
     @Test
+    public void testUnownedIngressCannotEnableGlobalPlugin() {
+        Map<String, String> annotations = new HashMap<>();
+        annotations.put(IngressConstants.K8S_INGRESS_CLASS_ANNOTATION_KEY, "nginx");
+        annotations.put(IngressConstants.PLUGIN_WEB_SOCKET_ENABLED, "true");
+        mockIngress(annotations, "/test", "Prefix", null);
+        clearInvocations(shenyuCacheRepository);
+
+        ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+        verify(shenyuCacheRepository, never()).saveOrUpdatePluginData(any());
+    }
+
+    @Test
     public void testReconcileAcceptsIngressClassNameFromSpec() {
         mockIngress(new HashMap<>(), "/test", "Prefix", IngressConstants.SHENYU_INGRESS_CLASS);
 
@@ -206,6 +224,27 @@ public final class IngressReconcilerTest {
         assertEquals(new Result(false), result);
         verify(shenyuCacheRepository, atLeastOnce()).saveOrUpdateSelectorData(any());
         assertNotNull(IngressCache.getInstance().get(NAMESPACE, INGRESS_NAME));
+    }
+
+    @Test
+    public void testReconcileIngressWithoutRulesSavesItsDefaultBackend() {
+        mockIngressWithOnlyADefaultBackend();
+        try {
+            Result result = ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+            assertEquals(new Result(false), result);
+            assertFalse(savedSelectorData.isEmpty(), "the default backend must be saved as the global default");
+            SelectorData globalDefault = savedSelectorData.get(savedSelectorData.size() - 1);
+            assertEquals(PluginEnum.DIVIDE.getName(), globalDefault.getPluginName());
+            assertThat(globalDefault.getHandle(), containsString("10.0.0.1:"));
+            assertNotNull(IngressSelectorCache.getInstance().get(NAMESPACE, INGRESS_NAME, PluginEnum.DIVIDE.getName()));
+            assertNotNull(IngressCache.getInstance().get(NAMESPACE, INGRESS_NAME));
+        } finally {
+            // deleting the ingress releases the global default backend, which the reconciler keeps for every instance
+            when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(null);
+            ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+        }
+        assertNull(IngressSelectorCache.getInstance().get(NAMESPACE, INGRESS_NAME, PluginEnum.DIVIDE.getName()));
     }
 
     @Test
@@ -222,6 +261,73 @@ public final class IngressReconcilerTest {
                 .deleteSelectorData(eq(PluginEnum.DIVIDE.getName()), eq(savedSelectorData.get(0).getId()));
         // the stale config is deleted and the changed ingress is saved again with a refreshed upstream handle
         assertEquals(4, savedSelectorData.size());
+    }
+
+    @Test
+    public void testContextPathCleanupOnUpdateAndDelete() {
+        final Request request = new Request(NAMESPACE, INGRESS_NAME);
+        mockIngress(shenyuAnnotations(Map.of(IngressConstants.PLUGIN_CONTEXT_PATH_PATH, "/old")), "/test", "Prefix", null);
+        ingressReconciler.reconcile(request);
+        SelectorData oldContext = savedSelector(PluginEnum.CONTEXT_PATH);
+        final SelectorData oldDivide = savedSelector(PluginEnum.DIVIDE);
+        when(shenyuCacheRepository.findRuleDataList(oldContext.getId()))
+                .thenReturn(Collections.singletonList(RuleData.builder().id("old-rule").pluginName(oldContext.getPluginName()).build()));
+
+        savedSelectorData.clear();
+        mockIngress(shenyuAnnotations(Map.of(IngressConstants.PLUGIN_CONTEXT_PATH_PATH, "/new")), "/test", "Prefix", null);
+        ingressReconciler.reconcile(request);
+        verify(shenyuCacheRepository).deleteRuleData(PluginEnum.CONTEXT_PATH.getName(), oldContext.getId(), "old-rule");
+        verify(shenyuCacheRepository).deleteSelectorData(PluginEnum.CONTEXT_PATH.getName(), oldContext.getId());
+        verify(shenyuCacheRepository).deleteSelectorData(PluginEnum.DIVIDE.getName(), oldDivide.getId());
+
+        // The selector still belongs to contextPath even when its rules have already gone.
+        final SelectorData newContext = savedSelector(PluginEnum.CONTEXT_PATH);
+        final SelectorData newDivide = savedSelector(PluginEnum.DIVIDE);
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(null);
+        ingressReconciler.reconcile(request);
+        verify(shenyuCacheRepository).deleteSelectorData(PluginEnum.CONTEXT_PATH.getName(), newContext.getId());
+        verify(shenyuCacheRepository).deleteSelectorData(PluginEnum.DIVIDE.getName(), newDivide.getId());
+        assertNull(IngressSelectorCache.getInstance().get(NAMESPACE, INGRESS_NAME, PluginEnum.DIVIDE.getName()));
+    }
+
+    private SelectorData savedSelector(final PluginEnum plugin) {
+        return savedSelectorData.stream().filter(selector -> plugin.getName().equals(selector.getPluginName())).findFirst().orElseThrow();
+    }
+
+    @Test
+    public void testCleanupPreservesSelectorRegisteredDuringDeletion() {
+        final Request request = new Request(NAMESPACE, INGRESS_NAME);
+        final String plugin = PluginEnum.DIVIDE.getName();
+        final IngressSelectorCache cache = IngressSelectorCache.getInstance();
+        mockIngress(shenyuAnnotations(new HashMap<>()), "/test", "Exact", null);
+        ingressReconciler.reconcile(request);
+        String oldId = savedSelector(PluginEnum.DIVIDE).getId();
+        doAnswer(invocation -> {
+            cache.put(NAMESPACE, INGRESS_NAME, plugin, "new-id", PluginEnum.CONTEXT_PATH.getName());
+            return null;
+        }).when(shenyuCacheRepository).deleteSelectorData(plugin, oldId);
+
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(null);
+        ingressReconciler.reconcile(request);
+
+        assertEquals(Map.of("new-id", PluginEnum.CONTEXT_PATH.getName()), cache.getSelectorPlugins(NAMESPACE, INGRESS_NAME, plugin));
+    }
+
+    @Test
+    public void testFailedCleanupKeepsSelectorForRetry() {
+        final Request request = new Request(NAMESPACE, INGRESS_NAME);
+        final String plugin = PluginEnum.DIVIDE.getName();
+        mockIngress(shenyuAnnotations(new HashMap<>()), "/test", "Exact", null);
+        ingressReconciler.reconcile(request);
+        String oldId = savedSelector(PluginEnum.DIVIDE).getId();
+        doThrow(new IllegalStateException("delete failed")).doNothing().when(shenyuCacheRepository).deleteSelectorData(plugin, oldId);
+
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(null);
+        assertThrows(IllegalStateException.class, () -> ingressReconciler.reconcile(request));
+        assertEquals(List.of(oldId), IngressSelectorCache.getInstance().get(NAMESPACE, INGRESS_NAME, plugin));
+
+        ingressReconciler.reconcile(request);
+        assertNull(IngressSelectorCache.getInstance().get(NAMESPACE, INGRESS_NAME, plugin));
     }
 
     @Test
@@ -288,6 +394,20 @@ public final class IngressReconcilerTest {
                 .withNewMetadata().withName(INGRESS_NAME).withNamespace(NAMESPACE)
                 .withAnnotations(annotations).withLabels(new HashMap<>()).endMetadata()
                 .withNewSpec().withRules(rule).withIngressClassName(ingressClassName).endSpec()
+                .withKind("Ingress")
+                .build();
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(ingress);
+    }
+
+    private void mockIngressWithOnlyADefaultBackend() {
+        V1Ingress ingress = new V1IngressBuilder()
+                .withNewMetadata().withName(INGRESS_NAME).withNamespace(NAMESPACE)
+                .withAnnotations(shenyuAnnotations(new HashMap<>())).endMetadata()
+                .withNewSpec()
+                    .withDefaultBackend(new V1IngressBackendBuilder()
+                            .withNewService().withName(SERVICE_NAME).withNewPort().withNumber(BACKEND_PORT).endPort().endService()
+                            .build())
+                .endSpec()
                 .withKind("Ingress")
                 .build();
         when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(ingress);

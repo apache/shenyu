@@ -42,6 +42,7 @@ import org.apache.http.HttpStatus;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileNotFoundException;
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.Serializable;
@@ -51,11 +52,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -69,7 +70,7 @@ public class HttpUtils {
 
     private static final int READ_BUFFER_SIZE = 8192;
 
-    private Map<String, List<Cookie>> cookieStore = new HashMap<>();
+    private volatile Map<String, List<Cookie>> cookieStore = new ConcurrentHashMap<>();
 
     private OkHttpClient httpClient;
 
@@ -179,6 +180,13 @@ public class HttpUtils {
             .cookieJar(new CookieJar() {
                 @Override
                 public void saveFromResponse(final HttpUrl httpUrl, final List<Cookie> list) {
+                    if (Objects.isNull(httpUrl)) {
+                        return;
+                    }
+                    if (Objects.isNull(list)) {
+                        cookieStore.remove(httpUrl.host());
+                        return;
+                    }
                     cookieStore.put(httpUrl.host(), list);
                 }
 
@@ -385,7 +393,7 @@ public class HttpUtils {
      * @param url    request url
      * @param form   request data
      * @param header header
-     * @return InputStream
+     * @return InputStream backed by the response, or null when the response is not successful or has no body
      * @throws IOException IOException
      */
     public InputStream downloadFile(final String url, final Map<String, ?> form,
@@ -394,24 +402,54 @@ public class HttpUtils {
         addHeader(requestBuilder, header);
 
         Request request = requestBuilder.build();
-        try (Response response = httpClient
+        Response response = httpClient
                 .newCall(request)
-                .execute()) {
-            if (response.isSuccessful()) {
-                ResponseBody body = response.body();
-                return Objects.isNull(body) ? null : body.byteStream();
-            }
+                .execute();
+        if (!response.isSuccessful()) {
+            response.close();
             return null;
         }
+        ResponseBody body = response.body();
+        if (Objects.isNull(body)) {
+            response.close();
+            return null;
+        }
+        InputStream bodyStream;
+        try {
+            bodyStream = body.byteStream();
+        } catch (RuntimeException ex) {
+            response.close();
+            throw ex;
+        }
+        return new FilterInputStream(bodyStream) {
+            @Override
+            public void close() throws IOException {
+                try {
+                    super.close();
+                } finally {
+                    response.close();
+                }
+            }
+        };
     }
 
     /**
-     * setCookieStore.
+     * Replace the cookie store with a defensive copy backed by a {@link ConcurrentHashMap}.
+     * Subsequent mutations to the caller's map are not reflected, {@code null} maps reset the store
+     * to empty, and entries with {@code null} keys or values are ignored.
      *
      * @param cookieStore cookieStore
      */
     public void setCookieStore(final Map<String, List<Cookie>> cookieStore) {
-        this.cookieStore = cookieStore;
+        Map<String, List<Cookie>> concurrentStore = new ConcurrentHashMap<>();
+        if (Objects.nonNull(cookieStore)) {
+            for (Map.Entry<String, List<Cookie>> entry : cookieStore.entrySet()) {
+                if (Objects.nonNull(entry.getKey()) && Objects.nonNull(entry.getValue())) {
+                    concurrentStore.put(entry.getKey(), entry.getValue());
+                }
+            }
+        }
+        this.cookieStore = concurrentStore;
     }
 
     /**
@@ -432,11 +470,20 @@ public class HttpUtils {
         }
     }
 
-    private boolean isJsonRequest(final Map<String, String> headers) {
+    /**
+     * Whether the headers select the JSON branch of {@link #requestCall}: okhttp then sends
+     * the url as-is with the form serialized as the JSON body, so the form map never reaches
+     * the query string. Static and public so callers that must mirror the dispatch (the
+     * sandbox sign target) share this single source of truth.
+     *
+     * @param headers request headers
+     * @return true when Content-Type is application/json
+     */
+    public static boolean isJsonRequest(final Map<String, String> headers) {
         try {
             return Objects.compare(
-                MEDIA_TYPE_JSON, 
-                MediaType.parse(headers.get("Content-Type")), 
+                MEDIA_TYPE_JSON,
+                MediaType.parse(headers.get("Content-Type")),
                 Comparator.comparing(o -> String.format("%s/%s", o.type(), o.subtype()))
             ) == 0;
         } catch (Exception e) {

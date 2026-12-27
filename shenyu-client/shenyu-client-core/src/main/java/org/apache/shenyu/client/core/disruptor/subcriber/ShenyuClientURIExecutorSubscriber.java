@@ -21,7 +21,6 @@ import com.google.common.base.Stopwatch;
 import org.apache.shenyu.client.core.shutdown.ShenyuClientShutdownHook;
 import org.apache.shenyu.client.core.shutdown.ShutdownHookManager;
 import org.apache.shenyu.common.concurrent.ShenyuThreadFactory;
-import org.apache.shenyu.common.utils.SystemInfoUtils;
 import org.apache.shenyu.register.client.api.ShenyuClientRegisterRepository;
 import org.apache.shenyu.register.common.dto.URIRegisterDTO;
 import org.apache.shenyu.register.common.enums.EventType;
@@ -172,7 +171,7 @@ public class ShenyuClientURIExecutorSubscriber implements ExecutorTypeSubscriber
     
     private void sendHeartbeat(final URIRegisterDTO uriRegisterDTO) {
         try {
-            uriRegisterDTO.setInstanceInfo(SystemInfoUtils.getSystemInfo());
+            // The repository adds the instance info to its own copy; this DTO may be queued for a registration retry.
             shenyuClientRegisterRepository.sendHeartbeat(uriRegisterDTO);
         } catch (Exception ex) {
             // One unavailable admin must not suppress other URIs or future scheduled executions.

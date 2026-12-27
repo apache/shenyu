@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.api;
 
+import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
@@ -35,10 +36,20 @@ public interface ShenyuPluginChain {
 
     /**
      * Create an independent cursor over this request's plugin snapshot from the first plugin.
+     * An isolated cursor on a guarded request inherits its dispatch guard.
      * Custom chains must explicitly support internal dispatch rather than sharing a mutable cursor.
      * @return independent chain
      */
     default ShenyuPluginChain fork() {
         throw new UnsupportedOperationException("This plugin chain does not support isolated internal dispatch");
+    }
+
+    /**
+     * Fork a cursor whose downstream plugins must preserve the bound destination.
+     * @param guard request-owned constraint shared with the HTTP transport
+     * @return independent cursor
+     */
+    default ShenyuPluginChain fork(final HttpToolDispatchGuard guard) {
+        return fork();
     }
 }

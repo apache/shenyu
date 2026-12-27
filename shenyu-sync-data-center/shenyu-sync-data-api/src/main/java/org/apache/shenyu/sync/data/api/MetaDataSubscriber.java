@@ -32,7 +32,8 @@ public interface MetaDataSubscriber {
     void onSubscribe(MetaData metaData);
     
     /**
-     * Un subscribe.
+     * Un subscribe. Node sync removes a record by its id only and path sync by its path only, so the record of a
+     * removal may carry no RPC type, and no path or no id.
      *
      * @param metaData the meta data
      */
