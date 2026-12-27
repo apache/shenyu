@@ -354,6 +354,8 @@ public final class NettyHttpClientPluginTest {
         DisposableServer upstream = HttpServer.create().host("127.0.0.1").port(0)
                 .handle((request, response) -> {
                     response.header(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, upstreamOrigin);
+                    response.header(HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS, "*");
+                    response.header(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS, "X-Upstream");
                     if (Objects.nonNull(upstreamCredentials)) {
                         response.header(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, upstreamCredentials);
                     }
@@ -366,6 +368,7 @@ public final class NettyHttpClientPluginTest {
                     // what CrossFilter does for an allowed origin
                     response.getHeaders().set(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "https://frontend.example");
                     response.getHeaders().set(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, "true");
+                    response.getHeaders().set(HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS, "GET,POST");
                     // the headers are copied natively unless the response is decorated
                     ServerHttpResponse target = decorated ? new ServerHttpResponseDecorator(response) : response;
                     ServerWebExchange exchange = generateServerWebExchange().mutate().response(target).build();
@@ -379,6 +382,9 @@ public final class NettyHttpClientPluginTest {
                         assertEquals(200, response.status().code(), String.valueOf(handlerFailure.get()));
                         assertEquals(List.of(expectedOrigin), response.responseHeaders().getAll(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN));
                         assertEquals(List.of(expectedCredentials), response.responseHeaders().getAll(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS));
+                        assertEquals(List.of("*".equals(upstreamOrigin) ? "GET,POST" : "*"), response.responseHeaders().getAll(HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS));
+                        // the gateway has not set this one
+                        assertEquals(List.of("X-Upstream"), response.responseHeaders().getAll(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS));
                         return body.then();
                     }).block(java.time.Duration.ofSeconds(5));
             assertNull(handlerFailure.get());

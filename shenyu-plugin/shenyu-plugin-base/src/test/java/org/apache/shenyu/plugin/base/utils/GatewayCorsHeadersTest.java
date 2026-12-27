@@ -22,6 +22,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 
+import java.util.List;
 import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -68,6 +69,54 @@ public final class GatewayCorsHeadersTest {
     }
 
     @Test
+    void testTheOtherCorsHeadersOfTheGatewayReplaceTheOnesOfTheUpstream() {
+        gateway("true");
+        otherCorsHeaders(exchange.getResponse().getHeaders(), "GET,POST", "X-Gateway", "18000");
+        HttpHeaders upstream = upstream("*", null);
+        otherCorsHeaders(upstream, "*", "X-Upstream", "5");
+
+        GatewayCorsHeaders.replaceAnyOrigin(exchange, exchange.getResponse(), upstream);
+
+        assertCors(upstream, ORIGIN, "true");
+        assertOtherCorsHeaders(upstream, "GET,POST", "X-Gateway", "18000");
+    }
+
+    @Test
+    void testCorsHeadersThatTheGatewayHasNotSetStayTheOnesOfTheUpstream() {
+        gateway("true");
+        HttpHeaders upstream = upstream("*", null);
+        otherCorsHeaders(upstream, "PUT", "X-Upstream", "5");
+
+        GatewayCorsHeaders.replaceAnyOrigin(exchange, exchange.getResponse(), upstream);
+
+        assertCors(upstream, ORIGIN, "true");
+        assertOtherCorsHeaders(upstream, "PUT", "X-Upstream", "5");
+    }
+
+    @Test
+    void testAnUpstreamThatNamesTheOriginKeepsItsOtherCorsHeaders() {
+        gateway("true");
+        otherCorsHeaders(exchange.getResponse().getHeaders(), "GET,POST", "X-Gateway", "18000");
+        HttpHeaders upstream = upstream("https://other.example", "false");
+        otherCorsHeaders(upstream, "*", "X-Upstream", "5");
+
+        GatewayCorsHeaders.replaceAnyOrigin(exchange, exchange.getResponse(), upstream);
+
+        assertCors(upstream, "https://other.example", "false");
+        assertOtherCorsHeaders(upstream, "*", "X-Upstream", "5");
+    }
+
+    @Test
+    void testAListWithAWildcardIsNotAWildcard() {
+        gateway("true");
+        HttpHeaders upstream = upstream("*, https://other.example", null);
+
+        GatewayCorsHeaders.replaceAnyOrigin(exchange, exchange.getResponse(), upstream);
+
+        assertEquals("*, https://other.example", upstream.getFirst(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN));
+    }
+
+    @Test
     void testAnOriginThatTheUpstreamNamesIsKept() {
         gateway("true");
         HttpHeaders upstream = upstream("https://other.example", "false");
@@ -100,13 +149,16 @@ public final class GatewayCorsHeadersTest {
     @Test
     void testARetryRestoresTheOriginOfTheGateway() {
         gateway("true");
+        otherCorsHeaders(exchange.getResponse().getHeaders(), "GET,POST", "X-Gateway", "18000");
         GatewayCorsHeaders.replaceAnyOrigin(exchange, exchange.getResponse(), upstream("https://previous.example", "false"));
         exchange.getResponse().getHeaders().putAll(upstream("https://previous.example", "false"));
+        otherCorsHeaders(exchange.getResponse().getHeaders(), "PUT", "X-Previous", "5");
         HttpHeaders second = upstream("*", null);
 
         GatewayCorsHeaders.replaceAnyOrigin(exchange, exchange.getResponse(), second);
 
         assertCors(second, ORIGIN, "true");
+        assertOtherCorsHeaders(second, "GET,POST", "X-Gateway", "18000");
     }
 
     private void gateway(final String credentials) {
@@ -121,6 +173,20 @@ public final class GatewayCorsHeadersTest {
             headers.set(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, credentials);
         }
         return headers;
+    }
+
+    private void otherCorsHeaders(final HttpHeaders headers, final String methods, final String names, final String maxAge) {
+        headers.set(HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS, methods);
+        headers.set(HttpHeaders.ACCESS_CONTROL_ALLOW_HEADERS, names);
+        headers.set(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS, names);
+        headers.set(HttpHeaders.ACCESS_CONTROL_MAX_AGE, maxAge);
+    }
+
+    private void assertOtherCorsHeaders(final HttpHeaders headers, final String methods, final String names, final String maxAge) {
+        assertEquals(List.of(methods), headers.get(HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS));
+        assertEquals(List.of(names), headers.get(HttpHeaders.ACCESS_CONTROL_ALLOW_HEADERS));
+        assertEquals(List.of(names), headers.get(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS));
+        assertEquals(List.of(maxAge), headers.get(HttpHeaders.ACCESS_CONTROL_MAX_AGE));
     }
 
     private void assertCors(final HttpHeaders headers, final String origin, final String credentials) {

@@ -69,7 +69,7 @@ public final class GatewayResponseCookies {
      * Copies upstream response headers onto the gateway response. Non-cookie headers retain
      * replace semantics, while {@code Set-Cookie} is rebuilt idempotently from the cached
      * gateway snapshot followed by the current attempt's upstream {@code Set-Cookie} values.
-     * The origin that the gateway selected replaces a wildcard origin, see {@link GatewayCorsHeaders}.
+     * The CORS headers of the gateway replace the ones that come with a wildcard origin, see {@link GatewayCorsHeaders}.
      *
      * @param exchange the current exchange
      * @param response the gateway response

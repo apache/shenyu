@@ -21,19 +21,29 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.web.server.ServerWebExchange;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
 /**
- * Keeps the origin that the gateway selected for a cross-origin request when the upstream answers with
+ * Keeps the CORS headers that the gateway selected for a cross-origin request when the upstream answers with
  * {@code Access-Control-Allow-Origin: *}, which a browser rejects as soon as the request has credentials.
+ *
+ * <p>Every CORS header that the gateway has set takes the place of the one of the upstream. A header that the gateway
+ * has not set stays the one of the upstream, except {@code Access-Control-Allow-Credentials}. An upstream that names
+ * an origin itself keeps all of its headers.
  */
 public final class GatewayCorsHeaders {
 
     private static final String ATTRIBUTE = GatewayCorsHeaders.class.getName();
 
     private static final String ANY_ORIGIN = "*";
+
+    private static final List<String> CORS_HEADERS = List.of(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN,
+            HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS,
+            HttpHeaders.ACCESS_CONTROL_ALLOW_HEADERS, HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS,
+            HttpHeaders.ACCESS_CONTROL_MAX_AGE);
 
     private GatewayCorsHeaders() {
     }
@@ -42,10 +52,13 @@ public final class GatewayCorsHeaders {
      * Finds the CORS headers of the gateway that take the place of the ones of the upstream. The first call on an
      * exchange has to be made before the headers of the upstream are copied to the response.
      *
+     * <p>Only a value that is exactly {@code *} is a wildcard. A list such as {@code *, https://x.example} is not a
+     * valid value of this header and is passed on as it is.
+     *
      * @param exchange the current exchange
      * @param response the gateway response
      * @param upstreamOrigins the {@code Access-Control-Allow-Origin} values of the upstream, may be null
-     * @return the origin and the credentials of the gateway, or null if the headers of the upstream are to be used
+     * @return the CORS headers of the gateway, or null if the headers of the upstream are to be used
      */
     public static HttpHeaders replacement(final ServerWebExchange exchange, final ServerHttpResponse response,
                                           final List<String> upstreamOrigins) {
@@ -54,7 +67,7 @@ public final class GatewayCorsHeaders {
     }
 
     /**
-     * Replaces the wildcard origin in the headers of the upstream with the origin and the credentials of the gateway.
+     * Replaces the wildcard origin and the CORS headers that belong to it with the ones of the gateway.
      *
      * @param exchange the current exchange
      * @param response the gateway response
@@ -69,7 +82,7 @@ public final class GatewayCorsHeaders {
         if (Objects.nonNull(gatewayCors)) {
             // the credentials of the upstream belong to the wildcard, a browser never accepts the two together
             target.remove(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS);
-            target.putAll(gatewayCors);
+            gatewayCors.forEach((name, values) -> target.put(name, new ArrayList<>(values)));
         }
     }
 
@@ -79,13 +92,9 @@ public final class GatewayCorsHeaders {
             return (HttpHeaders) cached;
         }
         final HttpHeaders snapshot = new HttpHeaders();
-        final String origin = response.getHeaders().getFirst(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN);
-        if (Objects.nonNull(origin)) {
-            snapshot.set(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-            final String credentials = response.getHeaders().getFirst(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS);
-            if (Objects.nonNull(credentials)) {
-                snapshot.set(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, credentials);
-            }
+        final HttpHeaders headers = response.getHeaders();
+        if (Objects.nonNull(headers.getFirst(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN))) {
+            CORS_HEADERS.stream().filter(headers::containsKey).forEach(name -> snapshot.put(name, new ArrayList<>(headers.get(name))));
         }
         // an empty snapshot is kept too, or a retry would take the origin of the previous upstream for the one of the gateway
         final Map<String, Object> attributes = exchange.getAttributes();
