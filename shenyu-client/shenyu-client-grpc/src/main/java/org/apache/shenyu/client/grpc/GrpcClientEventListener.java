@@ -51,6 +51,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -161,8 +162,8 @@ public class GrpcClientEventListener extends AbstractContextRefreshedEventListen
         String desc = shenyuClient.desc();
         String configRuleName = shenyuClient.ruleName();
         String ruleName = StringUtils.defaultIfBlank(configRuleName, path);
-        String methodName = method.getName();
         String packageName = buildPackageName(clazz);
+        String methodName = resolveRpcName(packageName, method.getName());
         Class<?>[] parameterTypesClazz = method.getParameterTypes();
         String parameterTypes = Arrays.stream(parameterTypesClazz).map(Class::getName)
                 .collect(Collectors.joining(","));
@@ -185,6 +186,40 @@ public class GrpcClientEventListener extends AbstractContextRefreshedEventListen
                 .build();
     }
     
+    /**
+     * The gateway calls the RPC by its name in the proto file, and the generated Java method has that name in lower camel case.
+     *
+     * @param serviceName the full name of the gRPC service
+     * @param javaMethodName the name of the generated Java method
+     * @return the name of the RPC, or the name of the Java method if it does not implement an RPC of the service
+     */
+    private static String resolveRpcName(final String serviceName, final String javaMethodName) {
+        final String servicePrefix = serviceName + "/";
+        final Set<String> rpcNames = JsonServerServiceInterceptor.getMethodTypeMap().keySet().stream()
+                .filter(fullMethodName -> fullMethodName.startsWith(servicePrefix))
+                .map(fullMethodName -> fullMethodName.substring(servicePrefix.length()))
+                .collect(Collectors.toSet());
+        if (rpcNames.contains(javaMethodName)) {
+            return javaMethodName;
+        }
+        // the generator appends an underscore to a Java keyword, for example "import_"
+        final String generatedName = StringUtils.removeEnd(javaMethodName, "_");
+        return rpcNames.stream().filter(rpcName -> toJavaMethodName(rpcName).equals(generatedName)).findFirst().orElse(javaMethodName);
+    }
+
+    private static String toJavaMethodName(final String rpcName) {
+        final StringBuilder name = new StringBuilder(rpcName.length()).append(Character.toLowerCase(rpcName.charAt(0)));
+        boolean afterUnderscore = false;
+        for (int i = 1; i < rpcName.length(); i++) {
+            final char current = rpcName.charAt(i);
+            if (current != '_') {
+                name.append(afterUnderscore ? Character.toUpperCase(current) : current);
+            }
+            afterUnderscore = current == '_';
+        }
+        return name.toString();
+    }
+
     private String buildPackageName(final Class<?> clazz) {
         Class<?> parent = clazz.getSuperclass();
         Class<?> classes = parent.getDeclaringClass();
