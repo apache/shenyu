@@ -24,6 +24,8 @@ import org.apache.shenyu.admin.mapper.PluginMapper;
 import org.apache.shenyu.admin.mapper.SelectorMapper;
 import org.apache.shenyu.admin.model.dto.NamespacePluginDTO;
 import org.apache.shenyu.admin.model.entity.PluginDO;
+import org.apache.shenyu.admin.model.page.PageParameter;
+import org.apache.shenyu.admin.model.query.NamespacePluginQuery;
 import org.apache.shenyu.admin.model.vo.NamespacePluginVO;
 import org.apache.shenyu.admin.service.impl.NamespacePluginServiceImpl;
 import org.apache.shenyu.admin.service.permission.NamespaceGrantsFixture;
@@ -42,10 +44,10 @@ import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -78,6 +80,8 @@ public final class NamespacePluginServicePermissionTest {
     private static final String MISSING_RELATION = "relation-missing";
 
     private static final String PLUGIN_ID = "plugin-id";
+
+    private static final String LIST = "system:plugin:list";
 
     private static final String[] WRITE_PERMISSIONS = {"system:plugin:edit", "system:plugin:delete", "system:plugin:disable"};
 
@@ -113,8 +117,12 @@ public final class NamespacePluginServicePermissionTest {
         when(namespacePluginRelMapper.selectById(RELATION_IN_A)).thenReturn(relationInA);
         when(namespacePluginRelMapper.selectById(RELATION_IN_B)).thenReturn(relationInB);
         when(namespacePluginRelMapper.selectByIds(anyList())).thenReturn(Arrays.asList(relationInA, relationInB));
-        when(namespacePluginRelMapper.selectByNamespaceId(NAMESPACE_A)).thenReturn(Collections.singletonList(relationInA));
-        when(namespacePluginRelMapper.selectByNamespaceId(NAMESPACE_B)).thenReturn(Collections.singletonList(relationInB));
+        for (NamespacePluginVO relation : List.of(relationInA, relationInB)) {
+            final String namespaceId = relation.getNamespaceId();
+            when(namespacePluginRelMapper.selectByNamespaceId(namespaceId)).thenReturn(List.of(relation));
+            when(namespacePluginRelMapper.selectAllByNamespaceId(namespaceId)).thenReturn(List.of(relation));
+            when(namespacePluginRelMapper.selectByQuery(query(namespaceId))).thenReturn(List.of(relation));
+        }
         when(namespacePluginRelMapper.insertSelective(any())).thenReturn(1);
         when(namespacePluginRelMapper.updateSelective(any())).thenReturn(1);
         when(namespacePluginRelMapper.deleteByIds(anyList())).thenReturn(1);
@@ -122,12 +130,45 @@ public final class NamespacePluginServicePermissionTest {
         plugin.setId(PLUGIN_ID);
         plugin.setName("divide");
         when(pluginMapper.selectById(PLUGIN_ID)).thenReturn(plugin);
+        when(pluginMapper.selectByIds(ids(PLUGIN_ID))).thenReturn(List.of(plugin));
         grants.loginAs(USER);
     }
 
     @AfterEach
     public void tearDown() {
         grants.logout();
+    }
+
+    @Test
+    public void namespaceListGrantAllowsOnlyReadsInThatNamespace() {
+        grants.grantInNamespace(USER, NAMESPACE_A, LIST);
+        assertReadsRefused(NAMESPACE_B);
+        assertReadsPermitted(NAMESPACE_A);
+        assertAllRefused(NAMESPACE_A);
+        assertNothingWritten();
+    }
+
+    @Test
+    public void readsWithoutListPermissionAreRefusedBeforeQueryingPlugins() {
+        assertReadsRefused(NAMESPACE_A);
+        grants.grantInNamespace(USER, NAMESPACE_A, "system:plugin:edit");
+        assertReadsRefused(NAMESPACE_A);
+    }
+
+    @Test
+    public void globalListGrantAndAdminCanReadBothNamespaces() {
+        grants.grantGlobally(USER, LIST);
+        assertReadsPermitted(NAMESPACE_A);
+        assertReadsPermitted(NAMESPACE_B);
+        grants.loginAs(AdminConstants.ADMIN_NAME);
+        assertReadsPermitted(NAMESPACE_A);
+        assertReadsPermitted(NAMESPACE_B);
+    }
+
+    @Test
+    public void internalListDoesNotRequireADashboardUser() {
+        grants.logout();
+        assertEquals(NAMESPACE_A, namespacePluginService.listAll(NAMESPACE_A).get(0).getNamespaceId());
     }
 
     @Test
@@ -140,8 +181,8 @@ public final class NamespacePluginServicePermissionTest {
 
     @Test
     public void grantOfAnotherPermissionIsRefused() {
-        grants.grantGlobally(USER, "system:plugin:list");
-        grants.grantInNamespace(USER, NAMESPACE_A, "system:plugin:list", "system:meta:edit");
+        grants.grantGlobally(USER, LIST);
+        grants.grantInNamespace(USER, NAMESPACE_A, LIST, "system:meta:edit");
         assertAllRefused(NAMESPACE_A);
         assertNothingWritten();
     }
@@ -210,6 +251,25 @@ public final class NamespacePluginServicePermissionTest {
         assertSame(namespacePluginRelMapper.selectById(RELATION_IN_A), namespacePluginService.findById(RELATION_IN_A));
     }
 
+    private NamespacePluginQuery query(final String namespaceId) {
+        return new NamespacePluginQuery(null, null, new PageParameter(1, 1), namespaceId);
+    }
+
+    private void assertReadsPermitted(final String namespaceId) {
+        assertEquals(namespaceId, namespacePluginService.listByPage(query(namespaceId)).getDataList().get(0).getNamespaceId());
+        assertEquals(namespaceId, namespacePluginService.listAllForUser(namespaceId).get(0).getNamespaceId());
+        assertEquals(PLUGIN_ID, namespacePluginService.activePluginSnapshot(namespaceId).get(0).getId());
+        assertEquals(PLUGIN_ID, namespacePluginService.listByNamespace(namespaceId).get(0).getId());
+    }
+
+    private void assertReadsRefused(final String namespaceId) {
+        assertThrows(UnauthorizedException.class, () -> namespacePluginService.listByPage(query(namespaceId)));
+        assertThrows(UnauthorizedException.class, () -> namespacePluginService.listAllForUser(namespaceId));
+        assertThrows(UnauthorizedException.class, () -> namespacePluginService.activePluginSnapshot(namespaceId));
+        assertThrows(UnauthorizedException.class, () -> namespacePluginService.listByNamespace(namespaceId));
+        verifyNoInteractions(namespacePluginRelMapper, pluginMapper, selectorMapper, pluginHandleMapper);
+    }
+
     private void assertAllPermitted() {
         for (String relationId : new String[] {RELATION_IN_A, RELATION_IN_B}) {
             final String namespaceId = namespacePluginRelMapper.selectById(relationId).getNamespaceId();
@@ -251,6 +311,7 @@ public final class NamespacePluginServicePermissionTest {
         relation.setPluginId(PLUGIN_ID);
         relation.setNamespaceId(namespaceId);
         relation.setName("divide");
+        relation.setEnabled(true);
         return relation;
     }
 

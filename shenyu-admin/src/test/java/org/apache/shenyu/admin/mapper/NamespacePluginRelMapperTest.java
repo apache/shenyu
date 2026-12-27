@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.mapper;
 
 import jakarta.annotation.Resource;
 import org.apache.shenyu.admin.AbstractSpringIntegrationTest;
+import org.apache.shenyu.admin.model.custom.UserInfo;
 import org.apache.shenyu.admin.model.entity.NamespacePluginRelDO;
 import org.apache.shenyu.admin.model.page.PageParameter;
 import org.apache.shenyu.admin.model.page.CommonPager;
@@ -27,6 +28,8 @@ import org.apache.shenyu.admin.model.query.NamespacePluginQuery;
 import org.apache.shenyu.admin.model.entity.PluginDO;
 import org.apache.shenyu.admin.model.vo.NamespacePluginVO;
 import org.apache.shenyu.admin.service.NamespacePluginService;
+import org.apache.shenyu.admin.utils.SessionUtil;
+import org.apache.shenyu.common.constant.AdminConstants;
 import org.springframework.transaction.annotation.Transactional;
 import org.apache.shenyu.common.utils.UUIDUtils;
 import org.junit.jupiter.api.Assertions;
@@ -62,9 +65,16 @@ class NamespacePluginRelMapperTest extends AbstractSpringIntegrationTest {
                     .enabled(true).sort(index).build());
         }
         NamespacePluginQuery query = new NamespacePluginQuery("lightweight-plugin", 1, new PageParameter(1, 1), namespace);
-        CommonPager<NamespacePluginVO> first = namespacePluginService.listByPage(query);
-        query.setPageParameter(new PageParameter(2, 1));
-        CommonPager<NamespacePluginVO> second = namespacePluginService.listByPage(query);
+        final CommonPager<NamespacePluginVO> first;
+        final CommonPager<NamespacePluginVO> second;
+        SessionUtil.setLocalVisitor(UserInfo.builder().userId("1").userName(AdminConstants.ADMIN_NAME).build());
+        try {
+            first = namespacePluginService.listByPage(query);
+            query.setPageParameter(new PageParameter(2, 1));
+            second = namespacePluginService.listByPage(query);
+        } finally {
+            SessionUtil.clean();
+        }
         Assertions.assertEquals(2, first.getPage().getTotalCount());
         Assertions.assertEquals(1, first.getDataList().size());
         Assertions.assertEquals(1, second.getDataList().size());

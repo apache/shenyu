@@ -253,6 +253,25 @@ public final class NamespaceScopedResourcePermissionIntegrationTest extends Abst
     }
 
     @Test
+    public void testNamespacePluginReadsRequireListInTheRequestedNamespace() throws Exception {
+        final String token = loginAsEditorInAAndReaderInB();
+        createNamespacePlugin(NAMESPACE_B, dividePluginId);
+        createNamespacePlugin(NAMESPACE_C, dividePluginId);
+
+        assertNamespacePluginReads(token, NAMESPACE_B, CommonErrorCode.SUCCESSFUL);
+        assertNamespacePluginReads(token, NAMESPACE_C, CommonErrorCode.TOKEN_NO_PERMISSION);
+    }
+
+    @Test
+    public void testNamespacePluginPermissionLookupDoesNotConsumePage() throws Exception {
+        final String token = loginAsEditorInAAndReaderInB();
+        createNamespacePlugin(NAMESPACE_B, dividePluginId);
+        createNamespacePlugin(NAMESPACE_B, grpcPluginId);
+
+        assertListIsPaged(token, "/namespace-plugin?namespaceId=" + NAMESPACE_B, "namespace_plugin_rel", NAMESPACE_B);
+    }
+
+    @Test
     public void testNamespacePluginIsAuthorizedInTheNamespaceItIsStoredIn() throws Exception {
         final String token = loginAsEditorInAAndReaderInB();
         final String relationOfB = createNamespacePlugin(NAMESPACE_B, dividePluginId);
@@ -349,6 +368,13 @@ public final class NamespaceScopedResourcePermissionIntegrationTest extends Abst
         bindInNamespace(user, NAMESPACE_A, createRole("editor", EDITOR_GRANTS));
         bindInNamespace(user, NAMESPACE_B, createRole("reader", READ_ONLY_GRANTS));
         return login(user);
+    }
+
+    private void assertNamespacePluginReads(final String token, final String namespace, final int expected) throws Exception {
+        assertEquals(expected, send(token, HttpMethod.GET, "/namespace-plugin?currentPage=1&pageSize=10&namespaceId=" + namespace, ""));
+        assertEquals(expected, send(token, HttpMethod.GET, "/namespace-plugin/all/" + namespace, ""));
+        assertEquals(expected, send(token, HttpMethod.GET, "/namespace-plugin/snapshot/active?namespaceId=" + namespace, ""));
+        assertEquals(expected, send(token, HttpMethod.GET, "/namespace-plugin/listByNamespace?namespace=" + namespace, ""));
     }
 
     private void assertNamespacePluginOperationsAllowed(final String token, final String namespace) throws Exception {
