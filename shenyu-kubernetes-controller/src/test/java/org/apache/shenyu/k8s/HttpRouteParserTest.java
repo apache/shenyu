@@ -521,6 +521,15 @@ public final class HttpRouteParserTest {
         Assertions.assertEquals(firstTotal * secondWeight, secondTotal * firstWeight);
     }
 
+    /** A single endpoint with weight 1,000,000 caps the scale at 2147 for both backends. */
+    @ParameterizedTest
+    @ValueSource(ints = {2147, 2148})
+    public void testBackendWeightAtAndBeyondScaleLimit(final int count) {
+        List<DivideUpstream> upstreams = weightedUpstreams(count, 1, 1, 1_000_000, 0);
+        Assertions.assertEquals(count, backendWeight(upstreams, "10.0.", count, 0));
+        Assertions.assertEquals(2_147_000_000L, backendWeight(upstreams, "10.1.", 1, 0));
+    }
+
     /** The fail target can limit the scale unless all three weights share a common factor. */
     @ParameterizedTest
     @CsvSource({"1, 1000000, 1", "2, 999999, 1", "2, 1000000, 0"})

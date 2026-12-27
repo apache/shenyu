@@ -959,6 +959,8 @@ public class HttpRouteParser {
             if (count == 0) {
                 continue;
             }
+            // If the capped scale leaves less than one unit per endpoint, keeping every endpoint routable
+            // increases this backend's total weight by at most count - 1 units.
             long total = Math.max(count, scale * (backend.declaredWeight / divisor));
             int perEndpointWeight = (int) (total / count);
             // If the scale was capped, distribute the remainder without losing any of the backend's weight.
