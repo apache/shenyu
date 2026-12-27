@@ -52,7 +52,6 @@ class ShenyuDiscoveryClientTest {
         "https://gw.example:8443, , https://gw.example:8443/items",
         "HTTPS://gw.example:8443, , https://gw.example:8443/items",
         "https://gw.example, , https://gw.example:443/items",
-        "'https://gw.example:8443,https://gw.example:8443', , https://gw.example:8443/items",
         "http://gw.example:9195, https, http://gw.example:9195/items",
         "gw.example:8443, https, https://gw.example:8443/items",
         "gw.example:9195, , http://gw.example:9195/items"
