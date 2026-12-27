@@ -200,6 +200,30 @@ public final class WebClientPluginTest {
     }
 
     /**
+     * Test that a byte-like request body streams past maxInMemorySize without aggregation.
+     */
+    @Test
+    public void testByteRequestBodyStreamsBeyondMaxInMemorySize() {
+        final int maxInMemorySize = 4;
+        final WebClientPlugin plugin = new WebClientPlugin(mockWebClientOK(), maxInMemorySize);
+        final DataBuffer body = DefaultDataBufferFactory.sharedInstance
+                .wrap("12345".getBytes(StandardCharsets.UTF_8));
+        final ServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/test")
+                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .build());
+
+        plugin.doRequest(exchange, HttpMethod.POST.name(), URI.create("/test"), Flux.just(body)).subscribe();
+        final ClientRequest request = captor.getValue();
+        final MockClientHttpRequest outputMessage = new MockClientHttpRequest(HttpMethod.POST, URI.create("/test"));
+        final BodyInserter.Context context = mock(BodyInserter.Context.class);
+        when(context.messageWriters()).thenReturn(Collections.emptyList());
+
+        StepVerifier.create(request.body().insert(outputMessage, context))
+                .verifyComplete();
+        assertEquals("12345", outputMessage.getBodyAsString().block());
+    }
+
+    /**
      * Test that request headers use the configured deduplication strategy.
      */
     @Test
