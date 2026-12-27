@@ -20,18 +20,24 @@ package org.apache.shenyu.admin.disruptor.subscriber;
 import org.apache.shenyu.admin.service.DiscoveryService;
 import org.apache.shenyu.register.common.dto.DiscoveryConfigRegisterDTO;
 import org.apache.shenyu.register.common.type.DataType;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.ScheduledExecutorService;
 
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
@@ -51,6 +57,11 @@ class DiscoveryConfigRegisterExecutorSubscriberTest {
     @BeforeEach
     void setUp() {
         subscriber = new DiscoveryConfigRegisterExecutorSubscriber(discoveryService);
+    }
+
+    @AfterEach
+    void tearDown() {
+        subscriber.close();
     }
 
     @Test
@@ -114,5 +125,22 @@ class DiscoveryConfigRegisterExecutorSubscriberTest {
 
         await().atMost(Duration.ofSeconds(5))
                 .untilAsserted(() -> verify(discoveryService, times(1)).registerDiscoveryConfig(any(DiscoveryConfigRegisterDTO.class)));
+    }
+
+    @Test
+    void testCloseShutsDownExecutorAndIgnoresSubsequentSubmissions() throws Exception {
+        Field executorField = DiscoveryConfigRegisterExecutorSubscriber.class.getDeclaredField("executorService");
+        executorField.setAccessible(true);
+        final ScheduledExecutorService executorService = (ScheduledExecutorService) executorField.get(subscriber);
+
+        DiscoveryConfigRegisterDTO dto = new DiscoveryConfigRegisterDTO();
+        dto.setName("test-discovery-close");
+        dto.setDiscoveryType("eureka");
+        subscriber.executor(Collections.singletonList(dto));
+        subscriber.close();
+
+        assertTrue(executorService.isShutdown());
+        assertDoesNotThrow(() -> subscriber.executor(Collections.singletonList(dto)));
+        verify(discoveryService, times(0)).registerDiscoveryConfig(any(DiscoveryConfigRegisterDTO.class));
     }
 }

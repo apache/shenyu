@@ -33,6 +33,7 @@ import org.apache.shenyu.register.common.type.DataTypeParent;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
@@ -42,7 +43,9 @@ public class RegisterClientServerDisruptorPublisher implements ShenyuClientServe
     
     private static final RegisterClientServerDisruptorPublisher INSTANCE = new RegisterClientServerDisruptorPublisher();
     
-    private DisruptorProviderManage<Collection<DataTypeParent>> providerManage;
+    private volatile DisruptorProviderManage<Collection<DataTypeParent>> providerManage;
+
+    private volatile DiscoveryConfigRegisterExecutorSubscriber discoveryConfigSubscriber;
     
     /**
      * Gets instance.
@@ -59,15 +62,24 @@ public class RegisterClientServerDisruptorPublisher implements ShenyuClientServe
      * @param shenyuClientRegisterService the shenyu client register service
      * @param discoveryService the discovery service
      */
-    public void start(final Map<String, ShenyuClientRegisterService> shenyuClientRegisterService, final DiscoveryService discoveryService) {
+    public synchronized void start(final Map<String, ShenyuClientRegisterService> shenyuClientRegisterService, final DiscoveryService discoveryService) {
+        close();
         RegisterServerExecutorFactory factory = new RegisterServerExecutorFactory();
         factory.addSubscribers(new URIRegisterExecutorSubscriber(shenyuClientRegisterService));
         factory.addSubscribers(new MetadataExecutorSubscriber(shenyuClientRegisterService));
         factory.addSubscribers(new ApiDocExecutorSubscriber(shenyuClientRegisterService));
-        factory.addSubscribers(new DiscoveryConfigRegisterExecutorSubscriber(discoveryService));
+        DiscoveryConfigRegisterExecutorSubscriber subscriber = new DiscoveryConfigRegisterExecutorSubscriber(discoveryService);
+        factory.addSubscribers(subscriber);
         factory.addSubscribers(new McpToolsRegisterExecutorSubscriber(shenyuClientRegisterService));
-        providerManage = new DisruptorProviderManage<>(factory);
-        providerManage.startup();
+        DisruptorProviderManage<Collection<DataTypeParent>> manage = new DisruptorProviderManage<>(factory);
+        try {
+            manage.startup();
+        } catch (RuntimeException ex) {
+            subscriber.close();
+            throw ex;
+        }
+        this.discoveryConfigSubscriber = subscriber;
+        this.providerManage = manage;
     }
     
     @Override
@@ -84,7 +96,48 @@ public class RegisterClientServerDisruptorPublisher implements ShenyuClientServe
     }
     
     @Override
-    public void close() {
-        providerManage.getProvider().shutdown();
+    public synchronized void close() {
+        DisruptorProviderManage<Collection<DataTypeParent>> currentProviderManage = providerManage;
+        providerManage = null;
+        DiscoveryConfigRegisterExecutorSubscriber currentSubscriber = discoveryConfigSubscriber;
+        discoveryConfigSubscriber = null;
+        RuntimeException firstFailure = closeProviderManage(currentProviderManage);
+        firstFailure = closeSubscriber(currentSubscriber, firstFailure);
+        if (Objects.nonNull(firstFailure)) {
+            throw firstFailure;
+        }
+    }
+
+    private RuntimeException closeProviderManage(final DisruptorProviderManage<Collection<DataTypeParent>> currentProviderManage) {
+        if (Objects.isNull(currentProviderManage)) {
+            return null;
+        }
+        DisruptorProvider<Collection<DataTypeParent>> provider = currentProviderManage.getProvider();
+        if (Objects.isNull(provider)) {
+            return null;
+        }
+        try {
+            provider.shutdown();
+            return null;
+        } catch (RuntimeException ex) {
+            return ex;
+        }
+    }
+
+    private RuntimeException closeSubscriber(final DiscoveryConfigRegisterExecutorSubscriber currentSubscriber,
+                                             final RuntimeException firstFailure) {
+        if (Objects.isNull(currentSubscriber)) {
+            return firstFailure;
+        }
+        try {
+            currentSubscriber.close();
+            return firstFailure;
+        } catch (RuntimeException ex) {
+            if (Objects.isNull(firstFailure)) {
+                return ex;
+            }
+            firstFailure.addSuppressed(ex);
+            return firstFailure;
+        }
     }
 }

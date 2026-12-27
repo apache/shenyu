@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.admin.disruptor;
 
+import org.apache.shenyu.admin.disruptor.executor.RegisterServerConsumerExecutor.RegisterServerExecutorFactory;
+import org.apache.shenyu.admin.disruptor.subscriber.DiscoveryConfigRegisterExecutorSubscriber;
 import org.apache.shenyu.admin.service.DiscoveryService;
 import org.apache.shenyu.admin.service.register.ShenyuClientRegisterService;
 import org.apache.shenyu.disruptor.DisruptorProviderManage;
@@ -38,10 +40,16 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ScheduledExecutorService;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -181,6 +189,83 @@ class RegisterClientServerDisruptorPublisherTest {
         publisher.publish(emptyList);
 
         verify(mockProvider, times(1)).onData(any());
+    }
+
+    @Test
+    void testCloseShutsDownDiscoveryConfigSubscriberExecutor() throws Exception {
+        publisher.start(serviceMap, discoveryService);
+        ScheduledExecutorService executorService = getDiscoveryConfigExecutor(getProviderManage());
+        assertNotNull(executorService);
+        try {
+            publisher.close();
+            assertTrue(executorService.isShutdown());
+        } finally {
+            executorService.shutdownNow();
+        }
+    }
+
+    @Test
+    void testRepeatedStartShutsDownPreviousResources() throws Exception {
+        publisher.start(serviceMap, discoveryService);
+        DisruptorProviderManage<Collection<DataTypeParent>> firstManage = getProviderManage();
+        ScheduledExecutorService firstExecutor = getDiscoveryConfigExecutor(firstManage);
+        assertNotNull(firstExecutor);
+        ScheduledExecutorService secondExecutor = null;
+        try {
+            publisher.start(serviceMap, discoveryService);
+            DisruptorProviderManage<Collection<DataTypeParent>> secondManage = getProviderManage();
+            secondExecutor = getDiscoveryConfigExecutor(secondManage);
+            assertNotSame(firstManage, secondManage);
+            assertNotSame(firstExecutor, secondExecutor);
+            assertTrue(firstExecutor.isShutdown());
+        } finally {
+            firstExecutor.shutdownNow();
+            if (Objects.nonNull(secondExecutor)) {
+                secondExecutor.shutdownNow();
+            }
+        }
+    }
+
+    @Test
+    void testCloseBeforeStartDoesNotThrow() {
+        assertDoesNotThrow(() -> publisher.close());
+    }
+
+    @Test
+    void testCloseShutsDownSubscriberWhenProviderShutdownThrows() throws Exception {
+        publisher.start(serviceMap, discoveryService);
+        ScheduledExecutorService executorService = getDiscoveryConfigExecutor(getProviderManage());
+        assertNotNull(executorService);
+        DisruptorProviderManage<Collection<DataTypeParent>> realManage = getProviderManage();
+        try {
+            setMockProviderManage();
+            doThrow(new IllegalStateException("shutdown failed")).when(mockProvider).shutdown();
+
+            IllegalStateException thrown = assertThrows(IllegalStateException.class, () -> publisher.close());
+            assertSame("shutdown failed", thrown.getMessage());
+            assertTrue(executorService.isShutdown());
+            assertDoesNotThrow(() -> publisher.close());
+        } finally {
+            realManage.getProvider().shutdown();
+            executorService.shutdownNow();
+        }
+    }
+
+    private ScheduledExecutorService getDiscoveryConfigExecutor(final DisruptorProviderManage<Collection<DataTypeParent>> manage) throws Exception {
+        Field factoryField = DisruptorProviderManage.class.getDeclaredField("consumerFactory");
+        factoryField.setAccessible(true);
+        RegisterServerExecutorFactory factory = (RegisterServerExecutorFactory) factoryField.get(manage);
+        DiscoveryConfigRegisterExecutorSubscriber subscriber = factory.getSubscribers().stream()
+                .filter(DiscoveryConfigRegisterExecutorSubscriber.class::isInstance)
+                .map(DiscoveryConfigRegisterExecutorSubscriber.class::cast)
+                .findFirst()
+                .orElse(null);
+        if (Objects.isNull(subscriber)) {
+            return null;
+        }
+        Field executorField = DiscoveryConfigRegisterExecutorSubscriber.class.getDeclaredField("executorService");
+        executorField.setAccessible(true);
+        return (ScheduledExecutorService) executorField.get(subscriber);
     }
 
     private DisruptorProviderManage<Collection<DataTypeParent>> getProviderManage() {

@@ -26,13 +26,16 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Collection;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
-public class DiscoveryConfigRegisterExecutorSubscriber implements ExecutorTypeSubscriber<DiscoveryConfigRegisterDTO> {
+public class DiscoveryConfigRegisterExecutorSubscriber implements ExecutorTypeSubscriber<DiscoveryConfigRegisterDTO>, AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(DiscoveryConfigRegisterExecutorSubscriber.class);
+
+    private static final long REGISTER_DELAY_SECONDS = 2L;
 
     private final DiscoveryService discoveryService;
 
@@ -50,13 +53,28 @@ public class DiscoveryConfigRegisterExecutorSubscriber implements ExecutorTypeSu
 
     @Override
     public void executor(final Collection<DiscoveryConfigRegisterDTO> discoveryConfigRegisterDTOS) {
-        executorService.schedule(() -> {
-            try {
-                discoveryConfigRegisterDTOS.forEach(discoveryService::registerDiscoveryConfig);
-            } catch (Exception e) {
-                log.error("discovery config register error ", e);
+        if (executorService.isShutdown()) {
+            return;
+        }
+        try {
+            executorService.schedule(() -> {
+                try {
+                    discoveryConfigRegisterDTOS.forEach(discoveryService::registerDiscoveryConfig);
+                } catch (Exception e) {
+                    log.error("discovery config register error ", e);
+                }
+            }, REGISTER_DELAY_SECONDS, TimeUnit.SECONDS);
+        } catch (RejectedExecutionException ex) {
+            if (!executorService.isShutdown()) {
+                throw ex;
             }
-        }, 2, TimeUnit.SECONDS);
+            log.debug("Ignoring discovery config registration after subscriber shutdown");
+        }
+    }
+
+    @Override
+    public void close() {
+        executorService.shutdownNow();
     }
 
     @Override
