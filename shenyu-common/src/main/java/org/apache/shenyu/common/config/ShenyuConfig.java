@@ -73,6 +73,11 @@ public class ShenyuConfig {
 
     private boolean matchSortFirst;
 
+    /**
+     * Whether selector matching narrows the candidate set with a configuration-time index.
+     */
+    private boolean selectorIndexEnabled;
+
     private SelectorMatchCache selectorMatchCache = new SelectorMatchCache();
     
     private RuleMatchCache ruleMatchCache = new RuleMatchCache();
@@ -99,6 +104,28 @@ public class ShenyuConfig {
      */
     public void setMatchSortFirst(final boolean matchSortFirst) {
         this.matchSortFirst = matchSortFirst;
+    }
+
+    /**
+     * Whether selector matching narrows the candidate set with a configuration-time index.
+     *
+     * <p>Off by default: the index changes which candidates are evaluated, so it stays
+     * opt-in until it has been exercised in a production gateway.
+     *
+     * @return true when the selector index is used
+     */
+    public boolean isSelectorIndexEnabled() {
+        return selectorIndexEnabled;
+    }
+
+    /**
+     * Configure whether selector matching narrows the candidate set with a
+     * configuration-time index.
+     *
+     * @param selectorIndexEnabled whether to use the selector index
+     */
+    public void setSelectorIndexEnabled(final boolean selectorIndexEnabled) {
+        this.selectorIndexEnabled = selectorIndexEnabled;
     }
 
     /**

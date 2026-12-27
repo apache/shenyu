@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.springboot.starter.plugin.agent.gateway;
 
+import org.apache.shenyu.common.utils.AgentPromptNames;
 import org.apache.shenyu.plugin.agent.gateway.security.AgentMcpIdentity;
 import org.apache.shenyu.plugin.agent.gateway.security.AgentMcpSecurityResolver;
 import org.slf4j.Logger;
@@ -39,6 +40,8 @@ import java.util.Set;
 public final class JwtAgentMcpSecurityResolver implements AgentMcpSecurityResolver {
 
     private static final Logger LOG = LoggerFactory.getLogger(JwtAgentMcpSecurityResolver.class);
+
+    private static final int MAX_CLAIM_COLLECTION_SIZE = 1024;
 
     private final String issuer;
 
@@ -96,8 +99,8 @@ public final class JwtAgentMcpSecurityResolver implements AgentMcpSecurityResolv
                         return Mono.just(new AgentMcpIdentity(tenant, subject,
                                 names(claims.getOrDefault("tool_grants", Set.of()), true), names(claims.getOrDefault("tool_denies", Set.of()), true),
                                 AgentMcpResourceGrants.parse(claims.getOrDefault("resource_grants", Set.of())))
-                                .withPromptPermissions(names(claims.getOrDefault("prompt_grants", Set.of()), true),
-                                        names(claims.getOrDefault("prompt_denies", Set.of()), true)));
+                                .withPromptPermissions(promptNames(claims.getOrDefault("prompt_grants", Set.of())),
+                                        promptNames(claims.getOrDefault("prompt_denies", Set.of()))));
                     } catch (IllegalArgumentException error) {
                         // Reject malformed claims and diagnose without logging JWT or claim values.
                         LOG.debug("Rejected authenticated JWT with invalid Agent Gateway identity claims");
@@ -118,7 +121,7 @@ public final class JwtAgentMcpSecurityResolver implements AgentMcpSecurityResolv
         if (!tools && value instanceof String string) {
             return Set.of(text(string));
         }
-        if (!(value instanceof Collection<?> values) || values.size() > 1024 || !tools && values.isEmpty()) {
+        if (!(value instanceof Collection<?> values) || values.size() > MAX_CLAIM_COLLECTION_SIZE || !tools && values.isEmpty()) {
             throw new IllegalArgumentException("Invalid permission or audience claim");
         }
         Set<String> result = new HashSet<>();
@@ -128,6 +131,24 @@ public final class JwtAgentMcpSecurityResolver implements AgentMcpSecurityResolv
                 throw new IllegalArgumentException("Invalid tool permission");
             }
             result.add(name);
+        }
+        return Set.copyOf(result);
+    }
+
+    private static Set<String> promptNames(final Object value) {
+        if (!(value instanceof Collection<?> values) || values.size() > MAX_CLAIM_COLLECTION_SIZE) {
+            throw new IllegalArgumentException("Invalid prompt permission claim");
+        }
+        Set<String> result = new HashSet<>();
+        for (Object item : values) {
+            String name = text(item);
+            if (!AgentPromptNames.exposed(name)) {
+                throw new IllegalArgumentException("Invalid prompt permission");
+            }
+            result.add(name);
+        }
+        if (result.size() > AgentPromptNames.MAX_PERMITTED_NAMES) {
+            throw new IllegalArgumentException("Too many prompt permissions");
         }
         return Set.copyOf(result);
     }

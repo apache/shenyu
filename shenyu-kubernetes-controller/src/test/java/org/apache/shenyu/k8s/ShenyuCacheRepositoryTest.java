@@ -145,6 +145,33 @@ public final class ShenyuCacheRepositoryTest {
         Assertions.assertNull(BaseDataCache.getInstance().obtainRuleData(selectorId));
     }
 
+    /** Request and redirect selectors carry object handles, not DivideUpstream arrays, and must not enter upstream discovery. */
+    @Test
+    public void testSaveOrUpdateSelectorDataForRequestAndRedirectPlugins() {
+        CommonPluginDataSubscriber pluginSubscriber = Mockito.mock(CommonPluginDataSubscriber.class);
+        ShenyuCacheRepository repository = new ShenyuCacheRepository(pluginSubscriber,
+                Mockito.mock(CommonDiscoveryUpstreamDataSubscriber.class),
+                Mockito.mock(MetaDataSubscriber.class), Mockito.mock(MetaDataCacheSubscriber.class));
+        SelectorData requestSelector = SelectorData.builder()
+                .id("gwapi-request-selector-test")
+                .name("request-rule")
+                .pluginName(PluginEnum.REQUEST.getName())
+                .handle("{}")
+                .build();
+        SelectorData redirectSelector = SelectorData.builder()
+                .id("gwapi-redirect-selector-test")
+                .name("redirect-rule")
+                .pluginName(PluginEnum.REDIRECT.getName())
+                .handle("{\"httpStatusCode\":302}")
+                .build();
+
+        repository.saveOrUpdateSelectorData(requestSelector);
+        repository.saveOrUpdateSelectorData(redirectSelector);
+
+        Mockito.verify(pluginSubscriber).onSelectorSubscribe(requestSelector);
+        Mockito.verify(pluginSubscriber).onSelectorSubscribe(redirectSelector);
+    }
+
     /**
      * BaseDataCache.obtainRuleData returns null for a selector with no cached rules, and a first reconcile writes a
      * rule before any rule of that selector is cached, so saveOrUpdateRuleData must tolerate the empty case instead

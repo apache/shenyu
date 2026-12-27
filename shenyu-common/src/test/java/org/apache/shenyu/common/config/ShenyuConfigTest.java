@@ -28,6 +28,7 @@ import java.util.Properties;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -51,6 +52,18 @@ public class ShenyuConfigTest {
         }
         budget.setPaths(Set.of("/orders", "/orders%2Fnew"));
         assertEquals(Set.of("/orders", "/orders%2Fnew"), budget.getPaths());
+    }
+
+    @Test
+    public void testSelectorIndexEnabled() {
+        // The selector index narrows the candidates a request evaluates, so it is off
+        // until a deployment asks for it.
+        assertFalse(new ShenyuConfig().isSelectorIndexEnabled(),
+                "the selector index must be off by default");
+        config.setSelectorIndexEnabled(true);
+        assertTrue(config.isSelectorIndexEnabled());
+        config.setSelectorIndexEnabled(false);
+        assertFalse(config.isSelectorIndexEnabled());
     }
 
     @Test

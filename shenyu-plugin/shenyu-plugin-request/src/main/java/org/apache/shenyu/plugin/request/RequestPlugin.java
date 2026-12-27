@@ -29,6 +29,7 @@ import org.apache.shenyu.common.enums.UniqueHeaderEnum;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
+import org.apache.shenyu.plugin.base.utils.DeferredRequestHeader;
 import org.apache.shenyu.plugin.request.handler.RequestPluginHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -78,10 +79,15 @@ public class RequestPlugin extends AbstractShenyuPlugin {
             LOG.warn("request handler configuration is empty：{}", requestHandle);
             return chain.execute(exchange);
         }
+        boolean deferHeaderModification = Boolean.TRUE.equals(requestHandle.getDeferHeaderModification())
+                && Objects.nonNull(requestHandle.getHeader());
+        if (deferHeaderModification) {
+            DeferredRequestHeader.defer(exchange, requestHandle.getHeader());
+        }
         ServerHttpRequest request = exchange.getRequest();
         ServerWebExchange modifiedExchange = exchange.mutate()
                 .request(originalRequest -> {
-                    originalRequest.headers(httpHeaders -> setHeaders(httpHeaders, request, requestHandle));
+                    originalRequest.headers(httpHeaders -> setHeaders(httpHeaders, request, requestHandle, deferHeaderModification));
                     if (Objects.nonNull(requestHandle.getParameter()) && requestHandle.getParameter().isNotEmptyConfig()) {
                         originalRequest.uri(buildRequestUri(request, requestHandle));
                     }
@@ -144,29 +150,16 @@ public class RequestPlugin extends AbstractShenyuPlugin {
      * @param request serverHttpRequest
      * @param requestHandle requestHandle
      */
-    private void setHeaders(final HttpHeaders headers, final ServerHttpRequest request, final RequestHandle requestHandle) {
+    private void setHeaders(final HttpHeaders headers, final ServerHttpRequest request, final RequestHandle requestHandle,
+                            final boolean deferHeaderModification) {
         List<HttpCookie> cookies = getCookies(request, requestHandle).values().stream()
                 .flatMap(Collection::stream).collect(Collectors.toList());
         headers.remove(HttpHeaders.COOKIE);
         if (CollectionUtils.isNotEmpty(cookies)) {
             headers.set(HttpHeaders.COOKIE, StringUtils.join(cookies, "; "));
         }
-
-        RequestHandle.ShenyuRequestHeader shenyuReqHeader = requestHandle.getHeader();
-        if (Objects.isNull(shenyuReqHeader)) {
-            return;
-        }
-        if (MapUtils.isNotEmpty(shenyuReqHeader.getAddHeaders())) {
-            shenyuReqHeader.getAddHeaders().entrySet().forEach(s -> this.addHeader(s, headers));
-        }
-        if (MapUtils.isNotEmpty(shenyuReqHeader.getSetHeaders())) {
-            shenyuReqHeader.getSetHeaders().entrySet().forEach(s -> this.setHeader(s, headers));
-        }
-        if (MapUtils.isNotEmpty(shenyuReqHeader.getReplaceHeaderKeys())) {
-            shenyuReqHeader.getReplaceHeaderKeys().entrySet().forEach(s -> this.replaceHeaderKey(s, headers));
-        }
-        if (CollectionUtils.isNotEmpty(shenyuReqHeader.getRemoveHeaderKeys())) {
-            shenyuReqHeader.getRemoveHeaderKeys().forEach(headers::remove);
+        if (!deferHeaderModification) {
+            DeferredRequestHeader.apply(requestHandle.getHeader(), headers);
         }
     }
 
@@ -259,21 +252,5 @@ public class RequestPlugin extends AbstractShenyuPlugin {
 
     private void setCookie(final Map.Entry<String, String> shenyuCookie, final MultiValueMap<String, HttpCookie> cookies) {
         cookies.set(shenyuCookie.getKey(), new HttpCookie(shenyuCookie.getKey(), shenyuCookie.getValue()));
-    }
-
-    private void replaceHeaderKey(final Map.Entry<String, String> shenyuHeader, final HttpHeaders headers) {
-        List<String> values = headers.get(shenyuHeader.getKey());
-        if (Objects.nonNull(values) && !Objects.equals(shenyuHeader.getKey(), shenyuHeader.getValue())) {
-            headers.remove(shenyuHeader.getKey());
-            headers.addAll(shenyuHeader.getValue(), values);
-        }
-    }
-
-    private void addHeader(final Map.Entry<String, String> shenyuHeader, final HttpHeaders headers) {
-        headers.add(shenyuHeader.getKey(), shenyuHeader.getValue());
-    }
-
-    private void setHeader(final Map.Entry<String, String> shenyuHeader, final HttpHeaders headers) {
-        headers.set(shenyuHeader.getKey(), shenyuHeader.getValue());
     }
 }

@@ -144,6 +144,12 @@ public class ShenyuClientRegisterDivideServiceImpl extends AbstractContextPathRe
         final List<DivideUpstream> needToRemove = buildDivideUpstreamList(validUriList);
         List<DivideUpstream> existList = GsonUtils.getInstance().fromCurrentList(selectorDO.getHandle(), DivideUpstream.class);
         if (CollectionUtils.isEmpty(existList)) {
+            // The handle stays empty when Admin could not probe the instance at registration,
+            // but its discovery upstream was written all the same, so remove that one.
+            // The delete is idempotent, and the event carries the rows that remain for the selector.
+            if (CollectionUtils.isNotEmpty(needToRemove)) {
+                doRemoveAndSendEvent(needToRemove, selectorDO, pluginName);
+            }
             return Constants.SUCCESS;
         }
         existList.removeIf(existing -> needToRemove.stream().anyMatch(removed -> sameUpstreamIdentity(existing, removed)));

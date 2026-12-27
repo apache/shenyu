@@ -26,7 +26,9 @@ import io.grpc.MethodDescriptor;
 import org.apache.shenyu.plugin.grpc.GrpcPlugin;
 import org.junit.jupiter.api.Test;
 
+import java.util.HashMap;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -63,6 +65,28 @@ public final class ContextClientInterceptorTest {
 
         verify(delegateCall).start(listener, headers);
         assertEquals("trace-123", headers.get(Metadata.Key.of("x-trace-id", Metadata.ASCII_STRING_MARSHALLER)));
+        assertEquals("tenant-a", headers.get(Metadata.Key.of("x-tenant", Metadata.ASCII_STRING_MARSHALLER)));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testStartLeavesOutNullValuesOfTheRpcContext() {
+        MethodDescriptor<String, String> method = mock(MethodDescriptor.class);
+        Channel channel = mock(Channel.class);
+        ClientCall<String, String> delegateCall = mock(ClientCall.class);
+        when(channel.newCall(method, CallOptions.DEFAULT)).thenReturn(delegateCall);
+        ClientCall<String, String> intercepted = new ContextClientInterceptor()
+                .interceptCall(method, CallOptions.DEFAULT, channel);
+        ClientCall.Listener<String> listener = mock(ClientCall.Listener.class);
+        Metadata headers = new Metadata();
+        Map<String, String> values = new HashMap<>();
+        values.put("x-trace-id", null);
+        values.put("x-tenant", "tenant-a");
+
+        Context.current().withValue(GrpcPlugin.RPC_CONTEXT_KEY, values).run(() -> intercepted.start(listener, headers));
+
+        verify(delegateCall).start(listener, headers);
+        assertEquals(Set.of("x-tenant"), headers.keys());
         assertEquals("tenant-a", headers.get(Metadata.Key.of("x-tenant", Metadata.ASCII_STRING_MARSHALLER)));
     }
 

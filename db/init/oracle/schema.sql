@@ -3714,3 +3714,26 @@ INSERT INTO permission (id, object_id, resource_id, date_created, date_updated) 
 INSERT INTO permission (id, object_id, resource_id, date_created, date_updated) VALUES ('1960000000000001089', '1346358560427216896', '1960000000000001079', sysdate, sysdate);
 INSERT INTO permission (id, object_id, resource_id, date_created, date_updated) VALUES ('1960000000000001090', '1346358560427216896', '1960000000000001080', sysdate, sysdate);
 INSERT INTO permission (id, object_id, resource_id, date_created, date_updated) VALUES ('1960000000000001091', '1346358560427216896', '1960000000000001081', sysdate, sysdate);
+
+-- Explicit publication of namespace-scoped Rewrite configuration.
+CREATE TABLE rewrite_revision_scope (
+    namespace_id VARCHAR2(50 CHAR) NOT NULL,
+    latest_revision NUMBER(19) NOT NULL,
+    PRIMARY KEY (namespace_id)
+);
+
+CREATE TABLE rewrite_revision (
+    namespace_id VARCHAR2(50 CHAR) NOT NULL,
+    revision NUMBER(19) NOT NULL,
+    base_revision NUMBER(19) NOT NULL,
+    digest VARCHAR2(64 CHAR) NOT NULL,
+    payload CLOB NOT NULL,
+    PRIMARY KEY (namespace_id, revision)
+);
+
+CREATE TABLE rewrite_revision_target (
+    namespace_id VARCHAR2(50 CHAR) NOT NULL,
+    target_id VARCHAR2(128 CHAR) NOT NULL,
+    revision NUMBER(19) NOT NULL,
+    PRIMARY KEY (namespace_id, target_id)
+);

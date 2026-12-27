@@ -60,6 +60,8 @@ public class PrometheusMetricsProvider implements MetricsProvider {
 
     private static final String WARN_KEY_INVALID_RESOURCE_NAME = "invalid-resource-name";
 
+    private static final String WARN_KEY_BLANK_URL = "blank-prometheus-url";
+
     private static final String POD_MATCHER_PLACEHOLDER = "%3$s";
 
     private static final Pattern UNINDEXED_OR_RELATIVE_SPECIFIER_PATTERN = Pattern.compile("%(?!n|\\d+\\$)");
@@ -106,12 +108,40 @@ public class PrometheusMetricsProvider implements MetricsProvider {
             LOG.warn("Prometheus URL or query template is blank for metric: {}", metricName);
             return null;
         }
+        return executeConfiguredQuery(metricName, queryTemplate, false);
+    }
+
+    /**
+     * Execute the configured companion source-age probe for {@code metricName}, returning the
+     * oldest source sample age in seconds.
+     *
+     * @param metricName logical rule metric name
+     * @return single non-negative probe sample, or {@code null} when unconfigured, blank URL, failed, or invalid
+     */
+    public MetricData getSourceFreshnessAgeSeconds(final String metricName) {
+        Map<String, String> probes = prometheusProperties.getFreshnessQueries();
+        String probeTemplate = Objects.nonNull(probes) ? probes.get(metricName) : null;
+        if (StringUtils.isBlank(probeTemplate)) {
+            return null;
+        }
+        if (StringUtils.isBlank(prometheusProperties.getUrl())) {
+            warnLogger.warn(WARN_KEY_BLANK_URL,
+                    "Prometheus URL is blank for freshness probe metric: {}", metricName);
+            return null;
+        }
+        warnLogger.clear(WARN_KEY_BLANK_URL);
+        return executeConfiguredQuery(metricName, probeTemplate, true);
+    }
+
+    private MetricData executeConfiguredQuery(final String metricName,
+                                              final String queryTemplate,
+                                              final boolean requireNonNegative) {
         String query = formatQuery(metricName, queryTemplate);
         if (Objects.isNull(query)) {
             return null;
         }
         JsonNode jsonNode = queryClient.executeInstantQuery(metricName, query);
-        return Objects.nonNull(jsonNode) ? parseMetricData(metricName, jsonNode) : null;
+        return Objects.nonNull(jsonNode) ? parseMetricData(metricName, jsonNode, requireNonNegative) : null;
     }
 
     private String formatQuery(final String metricName, final String queryTemplate) {
@@ -179,7 +209,9 @@ public class PrometheusMetricsProvider implements MetricsProvider {
         }
     }
 
-    private MetricData parseMetricData(final String metricName, final JsonNode jsonNode) {
+    private MetricData parseMetricData(final String metricName,
+                                       final JsonNode jsonNode,
+                                       final boolean requireNonNegative) {
         if (!PrometheusQueryClient.isSuccessStatus(jsonNode)) {
             LOG.error("Failed to fetch metric: {}", metricName);
             return null;
@@ -195,7 +227,8 @@ public class PrometheusMetricsProvider implements MetricsProvider {
                     metricName, jsonNode.get("warnings"));
         }
         boolean requireTimestamp = scaleProperties.getMaxMetricStalenessMs() > 0L;
-        ParsedSample sample = PrometheusQueryClient.parseSampleTuple(metricName, valueNode, requireTimestamp, false);
+        ParsedSample sample = PrometheusQueryClient.parseSampleTuple(
+                metricName, valueNode, requireTimestamp, requireNonNegative);
         return Objects.nonNull(sample)
                 ? new MetricData(metricName, sample.value(), sample.sampleTime(), warned)
                 : null;
