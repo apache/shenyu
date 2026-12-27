@@ -15,8 +15,9 @@
 -- limitations under the License.
 
 -- this file works for H2.
-ALTER TABLE selector RENAME COLUMN loged TO logged;
-ALTER TABLE rule RENAME COLUMN loged TO logged;
+-- Fresh 2.7.2 databases already have logged, the identity constraint and token_version.
+ALTER TABLE selector ALTER COLUMN IF EXISTS loged RENAME TO logged;
+ALTER TABLE rule ALTER COLUMN IF EXISTS loged RENAME TO logged;
 
 -- Allow bounded, versioned AI model routing policies in selector handles.
 ALTER TABLE selector ALTER COLUMN handle VARCHAR(4000);
@@ -49,7 +50,9 @@ WHERE EXISTS (
             AND retained_instance.date_created = duplicate_instance.date_created
             AND retained_instance.id > duplicate_instance.id))
 );
-CREATE UNIQUE INDEX uk_instance_info_identity ON instance_info (namespace_id, instance_ip, instance_port, instance_type);
+-- H2 generates a separate name for the index backing the 2.7.2 constraint.
+ALTER TABLE instance_info ADD CONSTRAINT IF NOT EXISTS uk_instance_info_identity
+    UNIQUE (namespace_id, instance_ip, instance_port, instance_type);
 
 -- Preserve complete API-debug request headers.
 ALTER TABLE mock_request_record ALTER COLUMN header CLOB;
@@ -98,7 +101,7 @@ CREATE INDEX IF NOT EXISTS idx_fencing_domain_session
     ON registration_fencing_target (domain_id, session_id);
 
 -- Revoke JWTs issued before a password change or an explicit revocation.
-ALTER TABLE dashboard_user ADD COLUMN token_version INT NOT NULL DEFAULT 0;
+ALTER TABLE dashboard_user ADD COLUMN IF NOT EXISTS token_version INT NOT NULL DEFAULT 0;
 
 -- Add AI Proxy selector fields for vendor-native requests.
 INSERT IGNORE INTO plugin_handle (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`)
