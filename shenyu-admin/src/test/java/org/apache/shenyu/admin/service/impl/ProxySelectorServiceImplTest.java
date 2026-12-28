@@ -41,9 +41,13 @@ import org.apache.shenyu.admin.model.page.CommonPager;
 import org.apache.shenyu.admin.model.page.PageParameter;
 import org.apache.shenyu.admin.model.query.ProxySelectorQuery;
 import org.apache.shenyu.admin.model.vo.ProxySelectorVO;
+import org.apache.shenyu.admin.utils.DiscoveryPropsMasker;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -211,21 +215,57 @@ public final class ProxySelectorServiceImplTest {
     }
 
     @Test
-    public void updateKeepsTheStoredCredentialOfAMaskedDiscovery() {
-        final DiscoveryDO stored = mockStoredDiscovery("{\"username\":\"nacos\",\"password\":\"secret\"}");
+    public void createRejectsAMaskedCredentialForANewDiscovery() {
+        final ProxySelectorAddDTO dto = buildAddDto("namespace-a", null);
+        dto.getDiscovery().setProps("{\"username\":\"nacos\",\"password\":\"******\"}");
+
+        assertThrows(DiscoveryCredentialPlaceholderException.class, () -> proxySelectorService.create(dto));
+        assertThrows(DiscoveryCredentialPlaceholderException.class, () -> proxySelectorService.bindingDiscoveryHandler(dto));
+
+        verifyNoInteractions(proxySelectorMapper, discoveryMapper, discoveryHandlerMapper, discoveryProcessor);
+    }
+
+    @Test
+    public void createAcceptsAMaskedCredentialOfAStoredDiscovery() {
+        final DiscoveryDO stored = buildSelectorDiscovery("discovery-1");
+        stored.setNamespaceId("namespace-a");
+        when(proxySelectorMapper.insert(any())).thenReturn(1);
+        when(discoveryMapper.selectById("discovery-1")).thenReturn(stored);
+        when(discoveryProcessorHolder.chooseProcessor(any())).thenReturn(discoveryProcessor);
+        final ProxySelectorAddDTO dto = buildAddDto("namespace-a", "discovery-1");
+        dto.getDiscovery().setProps("{\"password\":\"******\"}");
+
+        assertEquals(ShenyuResultMessage.CREATE_SUCCESS, proxySelectorService.create(dto));
+
+        verify(discoveryMapper, never()).insertSelective(any());
+        verify(discoveryMapper, never()).updateSelective(any());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', value = {
+        "{\"username\":\"nacos\",\"password\":\"secret\"} | {\"username\":\"renamed\",\"password\":\"******\"} | {\"username\":\"renamed\",\"password\":\"secret\"}",
+        "{\"password\":\"secret\"} | {\"password\":\"changed\"} | {\"password\":\"changed\"}",
+        "{\"password\":\"secret\"} | {\"groupName\":\"******\",\"password\":\"secret\"} | {\"groupName\":\"******\",\"password\":\"secret\"}",
+        "{\"password\":\"******\"} | {\"password\":\"******\"} | {\"password\":\"******\"}",
+        "not-json | {\"password\":\"changed\"} | {\"password\":\"changed\"}",
+        "{\"password\":\"secret\"} | |"
+    })
+    public void updateStoresTheSubmittedPropsWithTheStoredCredential(final String storedProps, final String submittedProps, final String expected) {
+        final DiscoveryDO stored = mockStoredDiscovery(storedProps);
         when(discoveryProcessorHolder.chooseProcessor(anyString())).thenReturn(discoveryProcessor);
         final ProxySelectorAddDTO dto = buildAddDto("namespace-a", "discovery-1");
-        dto.getDiscovery().setProps("{\"username\":\"renamed\",\"password\":\"******\"}");
+        dto.getDiscovery().setProps(submittedProps);
 
         proxySelectorService.update(dto);
 
         verify(discoveryMapper).updateSelective(stored);
-        assertEquals("{\"username\":\"renamed\",\"password\":\"secret\"}", stored.getProps());
+        assertTrue(DiscoveryPropsMasker.propsEqual(expected, stored.getProps()), stored.getProps());
     }
 
-    @Test
-    public void updateRejectsAPlaceholderWithoutAStoredCredential() {
-        mockStoredDiscovery("{\"username\":\"nacos\"}");
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"username\":\"nacos\"}", "not-json", ""})
+    public void updateRejectsAPlaceholderWithoutAStoredCredential(final String storedProps) {
+        mockStoredDiscovery(storedProps);
         final ProxySelectorAddDTO dto = buildAddDto("namespace-a", "discovery-1");
         dto.getDiscovery().setProps("{\"username\":\"nacos\",\"password\":\"******\"}");
 

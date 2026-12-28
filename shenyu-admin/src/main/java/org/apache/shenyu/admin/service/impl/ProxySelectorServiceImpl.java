@@ -192,17 +192,6 @@ public class ProxySelectorServiceImpl implements ProxySelectorService {
     }
 
     /**
-     * The page returns masked credentials, so an edit submits the placeholder for a credential that did not change.
-     */
-    private static String restoreCredentials(final String submittedProps, final String storedProps) {
-        String props = Optional.ofNullable(DiscoveryPropsMasker.restore(submittedProps, storedProps)).orElse(submittedProps);
-        if (DiscoveryPropsMasker.containsPlaceholder(props)) {
-            throw new DiscoveryCredentialPlaceholderException();
-        }
-        return props;
-    }
-
-    /**
      * Mask the credential values of a read response DTO. The transfer mapping itself stays
      * plaintext because the sync and export paths share it and must carry real credentials.
      */
@@ -276,6 +265,7 @@ public class ProxySelectorServiceImpl implements ProxySelectorService {
     @Transactional(rollbackFor = Exception.class)
     public String create(final ProxySelectorAddDTO proxySelectorAddDTO) {
         validateUpstreamProps(proxySelectorAddDTO);
+        rejectMaskedCredentials(proxySelectorAddDTO.getDiscovery());
         Timestamp currentTime = new Timestamp(System.currentTimeMillis());
         ProxySelectorDO proxySelectorDO = ProxySelectorDO.buildProxySelectorDO(proxySelectorAddDTO);
         String proxySelectorId = proxySelectorDO.getId();
@@ -379,6 +369,7 @@ public class ProxySelectorServiceImpl implements ProxySelectorService {
     @Transactional(rollbackFor = Exception.class)
     public String bindingDiscoveryHandler(final ProxySelectorAddDTO proxySelectorAddDTO) {
         validateUpstreamProps(proxySelectorAddDTO);
+        rejectMaskedCredentials(proxySelectorAddDTO.getDiscovery());
         Timestamp currentTime = new Timestamp(System.currentTimeMillis());
         String selectorId = proxySelectorAddDTO.getSelectorId();
         final ProxySelectorAddDTO.Discovery discovery = proxySelectorAddDTO.getDiscovery();
@@ -443,7 +434,8 @@ public class ProxySelectorServiceImpl implements ProxySelectorService {
         Assert.notNull(discoveryDO, "Discovery does not exist: " + discoveryHandlerDO.getDiscoveryId());
         Assert.isTrue(Objects.equals(discoveryDO.getNamespaceId(), proxySelectorAddDTO.getNamespaceId()),
                 "Discovery does not belong to namespace: " + proxySelectorAddDTO.getNamespaceId());
-        discoveryDO.setProps(restoreCredentials(discovery.getProps(), discoveryDO.getProps()));
+        // The page returns masked credentials, so an edit submits the placeholder for a credential that did not change.
+        discoveryDO.setProps(DiscoveryPropsMasker.restoreOrReject(discovery.getProps(), discoveryDO.getProps()));
         // Validate all related records before performing any update.
         proxySelectorMapper.update(proxySelectorDO);
         // update discovery handler
@@ -498,6 +490,16 @@ public class ProxySelectorServiceImpl implements ProxySelectorService {
             eventPublisher.publishEvent(event);
         }
         return ShenyuResultMessage.UPDATE_SUCCESS;
+    }
+
+    /**
+     * A new discovery has no stored credential, so the placeholder of a masked response must not be stored.
+     */
+    private static void rejectMaskedCredentials(final ProxySelectorAddDTO.Discovery discovery) {
+        if (Objects.nonNull(discovery) && !StringUtils.hasLength(discovery.getId())
+                && DiscoveryPropsMasker.containsPlaceholder(discovery.getProps())) {
+            throw new DiscoveryCredentialPlaceholderException();
+        }
     }
 
     private void validateUpstreamProps(final ProxySelectorAddDTO dto) {
