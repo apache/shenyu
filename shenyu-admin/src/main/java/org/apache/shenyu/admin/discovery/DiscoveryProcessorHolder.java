@@ -25,15 +25,24 @@ public class DiscoveryProcessorHolder {
 
     private final DiscoveryProcessor localDiscoveryProcessor;
 
-    private final DiscoveryProcessor apDiscoveryProcessor;
+    private final APDiscoveryProcessor apDiscoveryProcessor;
 
     public DiscoveryProcessorHolder(final DiscoveryProcessor defaultDiscoveryProcessor,
                                     final DiscoveryProcessor localDiscoveryProcessor,
-                                    final DiscoveryProcessor apDiscoveryProcessor
+                                    final APDiscoveryProcessor apDiscoveryProcessor
     ) {
         this.defaultDiscoveryProcessor = defaultDiscoveryProcessor;
         this.localDiscoveryProcessor = localDiscoveryProcessor;
         this.apDiscoveryProcessor = apDiscoveryProcessor;
+    }
+
+    /**
+     * Get the processor whose watchers follow Admin ownership.
+     *
+     * @return Eureka processor
+     */
+    public APDiscoveryProcessor getEurekaProcessor() {
+        return apDiscoveryProcessor;
     }
 
     /**

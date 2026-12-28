@@ -25,6 +25,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.core.NestedRuntimeException;
 
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
@@ -72,7 +73,7 @@ public class DiscoverySyncRetryer {
      */
     public DiscoverySyncRetryer(final Synchronizer synchronizer) {
         this.synchronizer = synchronizer;
-        // the thread is only started by the first failed synchronization, and nothing is scheduled after close
+        // Start the worker lazily and discard any queued recovery after close.
         this.executor = new ScheduledThreadPoolExecutor(1, ShenyuThreadFactory.create("discovery-sync-retry", true),
                 new ThreadPoolExecutor.DiscardPolicy());
     }
@@ -85,6 +86,46 @@ public class DiscoverySyncRetryer {
     public void retryLater(final Collection<String> discoveryIds) {
         discoveryIds.forEach(discoveryId -> pendingDiscoveries.put(discoveryId, 0));
         schedule();
+    }
+
+    /**
+     * Run the startup scan again if the database is temporarily unavailable.
+     *
+     * @param recovery startup synchronization
+     * @param async use the discovery worker to keep the election thread available
+     */
+    public void recover(final Runnable recovery, final boolean async) {
+        if (async) {
+            executor.execute(() -> recover(recovery, 0));
+        } else {
+            recover(recovery, 0);
+        }
+    }
+
+    private void recover(final Runnable recovery, final int attempt) {
+        try {
+            recovery.run();
+        } catch (NestedRuntimeException ex) {
+            if (attempt < MAX_ATTEMPTS) {
+                LOG.warn("Cannot read persisted discoveries, retrying startup scan", ex);
+                executor.schedule(() -> recover(recovery, attempt + 1), INITIAL_DELAY_SECONDS, TimeUnit.SECONDS);
+            } else {
+                LOG.error("Discovery startup scan exhausted its retries", ex);
+            }
+        } catch (RuntimeException ex) {
+            LOG.error("Discovery startup scan failed", ex);
+        }
+    }
+
+    /**
+     * Try the same synchronization used for retries immediately.
+     *
+     * @param discoveryId discovery to synchronize
+     */
+    public void syncNow(final String discoveryId) {
+        if (!synchronize(discoveryId)) {
+            retryLater(Collections.singleton(discoveryId));
+        }
     }
 
     /**
