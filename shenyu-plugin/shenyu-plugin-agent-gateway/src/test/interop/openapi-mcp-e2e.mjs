@@ -24,6 +24,9 @@
  *     --admin-jar <path/to/shenyu-admin.jar> \
  *     --gateway-jar <path/to/shenyu-bootstrap.jar> \
  *     --sdk-root <path/with/node_modules/@modelcontextprotocol/client> \
+ *     [--repo-root <path/to/shenyu/git/repo>] \
+ *     [--expected-revision <full-commit-sha>] \
+ *     [--expected-sdk-version <semver>] \
  *     [--report <path/to/evidence.json>]
  */
 
@@ -97,13 +100,23 @@ function startEchoServer(requests, otherRequests) {
         }
         const rawBody = Buffer.concat(chunks).toString('utf8');
         const url = new URL(req.url, 'http://127.0.0.1');
+        let jsonBody = null;
+        let jsonParseError = null;
+        if (rawBody) {
+            try {
+                jsonBody = JSON.parse(rawBody);
+            } catch (err) {
+                jsonParseError = err.message;
+            }
+        }
         const record = {
             method: req.method,
             pathname: url.pathname,
             rawSearch: url.search,
             query: Object.fromEntries(url.searchParams.entries()),
             rawBody,
-            jsonBody: rawBody ? JSON.parse(rawBody) : null,
+            jsonBody,
+            jsonParseError,
             leakedAuth: req.headers.authorization !== undefined || req.headers[KEY_HEADER.toLowerCase()] !== undefined,
             leakedMcpName: req.headers['mcp-name'] !== undefined
         };
@@ -123,6 +136,7 @@ function startEchoServer(requests, otherRequests) {
 
 function spawnJava(name, jarPath, args, logPath) {
     const logStream = [];
+    let spawnError = null;
     const child = spawn('java', ['-jar', resolve(jarPath), ...args], {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true
@@ -136,6 +150,10 @@ function spawnJava(name, jarPath, args, logPath) {
     };
     child.stdout.on('data', append);
     child.stderr.on('data', append);
+    child.on('error', err => {
+        spawnError = err;
+        append(`spawn error: ${err.message}\n`);
+    });
     child.on('exit', () => {
         try {
             writeFileSync(logPath, logStream.join(''), 'utf8');
@@ -143,7 +161,42 @@ function spawnJava(name, jarPath, args, logPath) {
             // Best effort during cleanup.
         }
     });
-    return { name, child, tail: () => logStream.slice(-30).join('') };
+    return { name, child, getSpawnError: () => spawnError, tail: () => logStream.slice(-30).join('') };
+}
+
+function resolveRepoRoot(explicitRoot) {
+    const candidates = explicitRoot
+        ? [resolve(explicitRoot)]
+        : [resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..'), process.cwd()];
+    for (const candidate of candidates) {
+        const probe = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: candidate, encoding: 'utf8' });
+        if (probe.status === 0 && probe.stdout.trim()) {
+            return probe.stdout.trim();
+        }
+    }
+    throw new Error(`Could not locate a git repository root from: ${candidates.join(', ')}. Pass --repo-root <path>.`);
+}
+
+function parseSingleTerminalSseJsonRpc(rawText) {
+    const normalized = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/^\uFEFF/, '').trim();
+    assert.ok(normalized.length > 0, 'Expected non-empty SSE response');
+    const frames = normalized.split('\n\n');
+    assert.equal(frames.length, 1, `Expected single terminal SSE frame, got ${frames.length}: ${normalized}`);
+    const dataLines = [];
+    for (const line of frames[0].split('\n')) {
+        if (!line || line.startsWith(':') || line.startsWith('event:') || line.startsWith('id:') || line.startsWith('retry:')) {
+            continue;
+        }
+        assert.ok(line.startsWith('data:'), `Unexpected SSE line in terminal frame: ${line}`);
+        dataLines.push(line.slice(5).replace(/^ /, ''));
+    }
+    assert.ok(dataLines.length > 0, `SSE terminal frame contained no data payload: ${frames[0]}`);
+    const payload = JSON.parse(dataLines.join('\n'));
+    assert.equal(payload.jsonrpc, '2.0', `Expected JSON-RPC 2.0 envelope, got: ${JSON.stringify(payload)}`);
+    assert.equal(payload.id, 'raw-1', `Unexpected JSON-RPC id: ${JSON.stringify(payload)}`);
+    assert.equal(payload.error, undefined, `Expected terminal result, got error: ${JSON.stringify(payload)}`);
+    assert.ok(payload.result && typeof payload.result === 'object', `Missing JSON-RPC result: ${JSON.stringify(payload)}`);
+    return payload.result;
 }
 
 async function stopProcess(proc) {
@@ -315,7 +368,17 @@ async function rawMcpPost(gatewayUrl, apiKey, rpcMethod, params = {}, extraHeade
 
 async function main() {
     const args = parseArgs(process.argv.slice(2));
+    const repoRoot = resolveRepoRoot(args['repo-root']);
+    const gitRevision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim();
+    const expectedRevision = args['expected-revision'] ?? null;
+    if (expectedRevision && gitRevision !== expectedRevision) {
+        throw new Error(`Expected git revision ${expectedRevision}, got ${gitRevision}`);
+    }
     const sdk = await loadSdk(args['sdk-root']);
+    const expectedSdkVersion = args['expected-sdk-version'] ?? null;
+    if (expectedSdkVersion && sdk.version !== expectedSdkVersion) {
+        throw new Error(`Expected SDK version ${expectedSdkVersion}, got ${sdk.version}`);
+    }
     const workDir = mkdtempSync(join(tmpdir(), 'shenyu-openapi-mcp-e2e-'));
     const h2Path = join(workDir, 'shenyu');
     const apiKey = randomBytes(18).toString('hex');
@@ -353,6 +416,9 @@ async function main() {
         ], join(workDir, 'admin.log'));
 
         const adminReady = await waitFor('admin HTTP readiness', async () => {
+            if (adminProc.getSpawnError()) {
+                throw fatalError(`Failed to spawn admin JVM: ${adminProc.getSpawnError().message}`);
+            }
             if (adminProc.child.exitCode !== null) {
                 throw fatalError(`Admin exited early (${adminProc.child.exitCode}):\n${adminProc.tail()}`);
             }
@@ -494,6 +560,9 @@ async function main() {
         let wsSynced;
         try {
             wsSynced = await waitFor('gateway WebSocket sync convergence (MCP server/discover JSON-RPC result)', async () => {
+                if (gatewayProc.getSpawnError()) {
+                    throw fatalError(`Failed to spawn gateway JVM: ${gatewayProc.getSpawnError().message}`);
+                }
                 if (gatewayProc.child.exitCode !== null) {
                     throw fatalError(`Gateway exited early (${gatewayProc.child.exitCode}):\n${gatewayProc.tail()}`);
                 }
@@ -525,7 +594,10 @@ async function main() {
             `Expected unauthenticated request to be rejected, got HTTP ${unauth.status}: ${unauthText}`
         );
         assert.equal(echoRequests.length, 0, `Unexpected /orders/status requests: ${JSON.stringify(echoRequests)}`);
-        assert.ok(probeRequests.every(r => r.pathname !== '/agent' && r.pathname !== '/orders/status'), `Unexpected non-probe requests: ${JSON.stringify(probeRequests)}`);
+        assert.ok(
+            probeRequests.every(r => r.method === 'GET' && r.pathname === '/e2e-divide/v3/api-docs'),
+            `Unexpected non-probe requests: ${JSON.stringify(probeRequests)}`
+        );
         recordCheck('key-auth-rejects-missing-key', { httpStatus: unauth.status, code: unauthJson?.code ?? null, probeRequests: probeRequests.map(r => `${r.method} ${r.pathname}`) });
 
         // Step A: Preview does NOT publish
@@ -652,9 +724,14 @@ async function main() {
                 return await res.text();
             }, 30000);
             syncConditions.push({ step: 'sse-mode-sync', condition: 'Content-Type starts with text/event-stream', elapsedMs: sseSync.elapsedMs });
-            const normalizedSse = sseSync.value.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/^\uFEFF/, '');
-            const sseFrames = normalizedSse.trim().split('\n\n');
-            assert.equal(sseFrames.length, 1, `Expected single terminal SSE frame, got ${sseFrames.length}`);
+            const sseResult = parseSingleTerminalSseJsonRpc(sseSync.value);
+            const sseProbeEcho = parseEchoFromToolResult(sseResult);
+            assert.equal(sseProbeEcho.method, 'GET');
+            assert.equal(sseProbeEcho.pathname, '/orders/status');
+            assert.equal(sseProbeEcho.query.id, RESERVED_SAMPLE);
+            assert.equal(sseProbeEcho.query.verbose, 'false');
+            assert.equal(sseProbeEcho.leakedAuth, false);
+            assert.equal(sseProbeEcho.leakedMcpName, false);
 
             // SDK GET/POST calls under SSE mode
             const sseGet = parseEchoFromToolResult(await sdkA.client.callTool({
@@ -739,22 +816,32 @@ async function main() {
         }
     }
 
-    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..');
-    const gitRevision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim();
     const gitDirty = execFileSync('git', ['--no-optional-locks', 'status', '--porcelain'], { cwd: repoRoot, encoding: 'utf8' }).length > 0;
     const javaProbe = spawnSync('java', ['-version'], { encoding: 'utf8' });
     const javaVersion = ((javaProbe.stderr || javaProbe.stdout || '').trim().split(/\r?\n/)[0]) || 'unknown';
+    const failures = [];
+    if (adminExit?.signal === 'TIMEOUT') {
+        failures.push('Admin process termination timed out');
+    }
+    if (gatewayExit?.signal === 'TIMEOUT') {
+        failures.push('Gateway process termination timed out');
+    }
+    if (!tempRemoved) {
+        failures.push(`Temporary directory was not removed: ${workDir}`);
+    }
     const report = {
         schemaVersion: 1,
-        status: 'passed',
+        status: failures.length === 0 ? 'passed' : 'failed',
         recordedAt: new Date().toISOString(),
         shenyuRevision: gitRevision,
         workingTreeDirty: gitDirty,
+        pinned: { expectedRevision, expectedSdkVersion },
         sdk: { package: '@modelcontextprotocol/client', version: sdk.version, protocol: MCP_PROTOCOL_VERSION },
         node: process.version,
         java: javaVersion,
         syncConditions,
         checks,
+        failures,
         echoRequestCount: echoRequests.length,
         cleanup: { adminExit, gatewayExit, tempDirRemoved: tempRemoved }
     };
@@ -763,6 +850,9 @@ async function main() {
         writeFileSync(resolve(args.report), JSON.stringify(report, null, 2) + '\n', 'utf8');
     }
     console.log(JSON.stringify(report, null, 2));
+    if (failures.length > 0) {
+        throw new Error(`Post-run verification failed:\n- ${failures.join('\n- ')}`);
+    }
 }
 
 main().catch(err => {
