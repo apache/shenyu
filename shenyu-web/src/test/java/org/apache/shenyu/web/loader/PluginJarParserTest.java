@@ -97,6 +97,22 @@ public final class PluginJarParserTest {
         jarOutput.closeEntry();
     }
 
+    @Test
+    void shouldKeepTheClassesOfOtherJavaReleasesAsResources() throws IOException {
+        byte[] classBytes = {1, 2, 3};
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try (JarOutputStream jar = new JarOutputStream(output)) {
+            writeEntry(jar, "META-INF/maven/test/plugin/pom.properties",
+                    "groupId=test\nartifactId=plugin\nversion=1\n".getBytes(StandardCharsets.UTF_8));
+            writeEntry(jar, "META-INF/versions/9/sample/Outer.class", classBytes);
+        }
+
+        PluginJarParser.PluginJar pluginJar = PluginJarParser.parseJar(output.toByteArray());
+
+        assertTrue(pluginJar.getClazzMap().isEmpty());
+        assertArrayEquals(classBytes, pluginJar.getResourceMap().get("META-INF/versions/9/sample/Outer.class"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"sample/Notmodule-info.class", "sample/module-info-helper.class"})
     void shouldKeepClassesWithSimilarDescriptorNames(final String classEntry) throws IOException {

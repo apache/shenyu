@@ -129,6 +129,15 @@ class ModuleDescriptorLoadingTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"fixture/modular/OptionalSupport.class", "META-INF/versions/9/fixture/modular/OptionalSupport.class"})
+    void jarShouldLoadPluginNextToAClassThatCannotBeLoaded(final String classPath) throws IOException {
+        PluginJarParser.PluginJar pluginJar = PluginJarParser.parseJar(createJar(classPath, createClassWithMissingParent()));
+        try (ShenyuPluginClassLoader loader = new ShenyuPluginClassLoader(pluginJar)) {
+            assertPluginLoaded(loader.loadUploadedJarPlugins(), loader);
+        }
+    }
+
     private void assertPluginLoaded(final List<ShenyuLoaderResult> results, final ClassLoader loader) {
         assertEquals(1, results.size());
         ShenyuPlugin plugin = results.get(0).getShenyuPlugin();
@@ -144,6 +153,10 @@ class ModuleDescriptorLoadingTest {
     }
 
     private byte[] createJar(final String descriptorPath) throws IOException {
+        return createJar(descriptorPath, createDescriptor());
+    }
+
+    private byte[] createJar(final String entryPath, final byte[] entry) throws IOException {
         byte[] plugin = new ByteBuddy().subclass(Object.class)
                 .implement(ShenyuPlugin.class).name(PLUGIN_CLASS)
                 .method(isAbstract()).intercept(StubMethod.INSTANCE)
@@ -154,12 +167,19 @@ class ModuleDescriptorLoadingTest {
         manifest.getMainAttributes().put(Attributes.Name.MULTI_RELEASE, "true");
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         try (JarOutputStream jar = new JarOutputStream(output, manifest)) {
-            writeEntry(jar, descriptorPath, createDescriptor());
+            writeEntry(jar, entryPath, entry);
             writeEntry(jar, PLUGIN_CLASS.replace('.', '/') + ".class", plugin);
             writeEntry(jar, "META-INF/maven/fixture/modular-plugin/pom.properties",
                     "groupId=fixture\nartifactId=modular-plugin\nversion=1.0\n".getBytes(StandardCharsets.UTF_8));
         }
         return output.toByteArray();
+    }
+
+    private byte[] createClassWithMissingParent() {
+        ClassWriter writer = new ClassWriter(0);
+        writer.visit(Opcodes.V17, Opcodes.ACC_PUBLIC, "fixture/modular/OptionalSupport", null, "missing/OptionalLibrary", null);
+        writer.visitEnd();
+        return writer.toByteArray();
     }
 
     private byte[] createDescriptor() {

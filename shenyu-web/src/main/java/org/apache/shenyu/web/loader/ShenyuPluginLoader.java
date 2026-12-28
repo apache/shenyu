@@ -129,7 +129,7 @@ public final class ShenyuPluginLoader extends ClassLoader implements Closeable {
             while (entries.hasMoreElements()) {
                 JarEntry jarEntry = entries.nextElement();
                 String entryName = jarEntry.getName();
-                if (entryName.endsWith(CLASS_SUFFIX) && !entryName.contains("$") && !PluginJarParser.isModuleDescriptor(entryName)) {
+                if (entryName.endsWith(CLASS_SUFFIX) && !entryName.contains("$") && !PluginJarParser.isResourceClass(entryName)) {
                     String className = entryName.substring(0, entryName.length() - 6).replaceAll("/", ".");
                     if (checkExistence(className)) {
                         LOG.warn("The same plugin {} already exists", className);
@@ -210,7 +210,7 @@ public final class ShenyuPluginLoader extends ClassLoader implements Closeable {
             JarEntry jarEntry;
             while (Objects.nonNull(jarEntry = jarInputStream.getNextJarEntry())) {
                 String entryName = jarEntry.getName();
-                if (!jarEntry.isDirectory() && entryName.endsWith(CLASS_SUFFIX) && !entryName.contains("$") && !PluginJarParser.isModuleDescriptor(entryName)) {
+                if (!jarEntry.isDirectory() && entryName.endsWith(CLASS_SUFFIX) && !entryName.contains("$") && !PluginJarParser.isResourceClass(entryName)) {
                     String className = jarEntry.getName().substring(0, entryName.length() - 6).replaceAll("/", ".");
                     try (ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
                         int data;

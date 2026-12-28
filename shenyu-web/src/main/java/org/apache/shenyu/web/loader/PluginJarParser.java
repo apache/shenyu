@@ -66,7 +66,7 @@ public class PluginJarParser {
                     }
                     continue;
                 }
-                if (!jarEntry.isDirectory() && entryName.endsWith(".class") && !isModuleDescriptor(entryName)) {
+                if (!jarEntry.isDirectory() && entryName.endsWith(".class") && !isResourceClass(entryName)) {
                     String className = jarEntry.getName().substring(0, entryName.length() - 6).replaceAll("/", ".");
                     pluginJar.clazzMap.put(className, getClassByteArray(jarInputStream));
                 } else {
@@ -83,14 +83,14 @@ public class PluginJarParser {
     }
 
     /**
-     * Identify module metadata that must not be loaded as a class.
+     * Identify class files that must not be loaded as a class: the module descriptor, and the versions of a class
+     * for other Java releases. The name of such a version does not match its path in the jar.
      *
      * @param entryName jar entry name
-     * @return whether the entry is a module descriptor
+     * @return whether the entry is only a resource
      */
-    static boolean isModuleDescriptor(final String entryName) {
-        return MODULE_DESCRIPTOR.equals(entryName)
-                || entryName.startsWith("META-INF/versions/") && entryName.endsWith("/" + MODULE_DESCRIPTOR);
+    static boolean isResourceClass(final String entryName) {
+        return MODULE_DESCRIPTOR.equals(entryName) || entryName.startsWith("META-INF/versions/");
     }
 
     /**

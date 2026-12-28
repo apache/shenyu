@@ -123,7 +123,8 @@ public final class ShenyuPluginClassLoader extends ClassLoader implements Closea
                     }
                     LOG.info("The class successfully loaded into a upload-Jar-plugin {} is registered as a spring bean", className);
                 }
-            } catch (ClassNotFoundException | IllegalAccessException | InstantiationException e) {
+            } catch (ClassNotFoundException | IllegalAccessException | InstantiationException | LinkageError e) {
+                // A bundled library can have classes for an optional dependency that is not in the jar.
                 LOG.warn("Registering upload-Jar-plugins succeeds spring bean fails:{}", className, e);
             }
         });
