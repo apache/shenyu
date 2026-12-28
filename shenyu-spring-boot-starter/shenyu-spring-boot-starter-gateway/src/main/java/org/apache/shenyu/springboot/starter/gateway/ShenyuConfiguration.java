@@ -33,6 +33,7 @@ import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.apache.shenyu.web.configuration.ErrorHandlerConfiguration;
 import org.apache.shenyu.web.configuration.ShenyuExtConfiguration;
 import org.apache.shenyu.web.configuration.SpringExtConfiguration;
+import org.apache.shenyu.web.drain.GatewayDrainCoordinator;
 import org.apache.shenyu.web.filter.CollapseSlashesFilter;
 import org.apache.shenyu.web.filter.CrossFilter;
 import org.apache.shenyu.web.filter.ExcludeFilter;
@@ -90,15 +91,19 @@ public class ShenyuConfiguration {
      * @param plugins this plugins is All impl ShenyuPlugin.
      * @param config the config
      * @param shenyuLoaderService theLoaderServer
+     * @param drainCoordinator optional runtime drain coordinator
      * @return {@linkplain ShenyuWebHandler}
      */
     @Bean("webHandler")
-    public ShenyuWebHandler shenyuWebHandler(final ObjectProvider<List<ShenyuPlugin>> plugins, final ShenyuConfig config, @Lazy final ShenyuLoaderService shenyuLoaderService) {
+    public ShenyuWebHandler shenyuWebHandler(final ObjectProvider<List<ShenyuPlugin>> plugins,
+                                             final ShenyuConfig config,
+                                             @Lazy final ShenyuLoaderService shenyuLoaderService,
+                                             final ObjectProvider<GatewayDrainCoordinator> drainCoordinator) {
         List<ShenyuPlugin> pluginList = plugins.getIfAvailable(Collections::emptyList);
         List<ShenyuPlugin> shenyuPlugins = pluginList.stream()
                 .sorted(Comparator.comparingInt(ShenyuPlugin::getOrder)).collect(Collectors.toList());
         shenyuPlugins.forEach(shenyuPlugin -> LOG.info("load plugin:[{}] [{}]", shenyuPlugin.named(), shenyuPlugin.getClass().getName()));
-        ShenyuWebHandler handler = new ShenyuWebHandler(shenyuPlugins, shenyuLoaderService, config);
+        ShenyuWebHandler handler = new ShenyuWebHandler(shenyuPlugins, shenyuLoaderService, config, drainCoordinator.getIfAvailable());
         handler.setNamespaceRevisionRegistry(namespaceRevisions);
         return handler;
     }

@@ -18,19 +18,22 @@
 package org.apache.shenyu.web.configuration;
 
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
+import org.apache.shenyu.web.drain.GatewayDrainCoordinator;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.SmartLifecycle;
 
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Coordinates gateway draining with Spring graceful shutdown.
  *
  * <p>Runs at {@link Integer#MAX_VALUE} so shutdown marks the instance draining
- * ({@code shenyu_gateway_draining = 1}) before Spring Boot's {@code WebServerGracefulShutdownLifecycle}
- * ({@code Integer.MAX_VALUE - 1024}) begins draining. Spring Boot's web-server context shutdown
- * already publishes {@code ReadinessState.REFUSING_TRAFFIC} before lifecycle {@code stop()} runs.</p>
+ * ({@code shenyu_gateway_draining = 1}) and, when enabled, closes the admission gate before
+ * Spring Boot's {@code WebServerGracefulShutdownLifecycle} ({@code Integer.MAX_VALUE - 1024})
+ * begins draining. Spring Boot's web-server context shutdown already publishes
+ * {@code ReadinessState.REFUSING_TRAFFIC} before lifecycle {@code stop()} runs.</p>
  */
 public class GatewayDrainLifecycle implements SmartLifecycle {
 
@@ -40,8 +43,30 @@ public class GatewayDrainLifecycle implements SmartLifecycle {
 
     private final AtomicBoolean running = new AtomicBoolean(false);
 
+    private final GatewayDrainCoordinator drainCoordinator;
+
+    /**
+     * Instantiates a lifecycle without active admission-gate draining.
+     */
+    public GatewayDrainLifecycle() {
+        this(null);
+    }
+
+    /**
+     * Instantiates a lifecycle backed by an optional drain coordinator.
+     *
+     * @param drainCoordinator optional drain coordinator
+     */
+    public GatewayDrainLifecycle(final GatewayDrainCoordinator drainCoordinator) {
+        this.drainCoordinator = drainCoordinator;
+    }
+
     @Override
     public void start() {
+        if (Objects.nonNull(drainCoordinator) && !drainCoordinator.isServing()) {
+            LOG.warn("Ignoring lifecycle start() after shutdown drain has already begun");
+            return;
+        }
         if (running.compareAndSet(false, true)) {
             GatewayRuntimeMetrics.resumeServing();
         }
@@ -50,6 +75,10 @@ public class GatewayDrainLifecycle implements SmartLifecycle {
     @Override
     public void stop() {
         if (running.compareAndSet(true, false)) {
+            if (Objects.nonNull(drainCoordinator)) {
+                drainCoordinator.startShutdownDrain();
+                return;
+            }
             GatewayRuntimeMetrics.beginDraining();
             if (GatewayRuntimeMetrics.isTrackingEnabled()) {
                 LOG.info("Gateway entered draining state (inflightRequests={}, activeSseStreams={}, activeWebSocketStreams={})",

@@ -29,26 +29,38 @@ import org.apache.shenyu.common.enums.PluginHandlerEventEnum;
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
+import org.apache.shenyu.plugin.api.result.ShenyuResultEnum;
+import org.apache.shenyu.plugin.api.result.ShenyuResultWrap;
 import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
 import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
 import org.apache.shenyu.plugin.api.utils.TraceIdUtils;
+import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.cache.PluginHandlerEvent;
 import org.apache.shenyu.plugin.base.revision.NamespaceRevisionRegistry;
 import org.apache.shenyu.plugin.base.utils.ResponseCachePolicy;
 import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
+import org.apache.shenyu.web.drain.DrainHandle;
+import org.apache.shenyu.web.drain.GatewayDrainCoordinator;
+import org.apache.shenyu.web.drain.GatewayDrainTimeoutException;
 import org.apache.shenyu.web.loader.ShenyuLoaderService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationListener;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.InvalidMediaTypeException;
 import org.springframework.http.MediaType;
+import org.springframework.http.server.reactive.ServerHttpRequest;
+import org.springframework.http.server.reactive.ServerHttpRequestDecorator;
+import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.lang.NonNull;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.server.WebHandler;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Scheduler;
 import reactor.core.scheduler.Schedulers;
+import reactor.netty.http.server.HttpServerRequest;
 
 import java.util.List;
 import java.util.Map;
@@ -66,6 +78,8 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
 
     private static final Logger LOG = LoggerFactory.getLogger(ShenyuWebHandler.class);
 
+    private static final String CONNECTION_CLOSE = "close";
+
     /**
      * Legacy enabled plugin chain snapshot kept synchronized with {@link #pluginCatalog}.
      */
@@ -78,6 +92,8 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
     private final boolean scheduled;
 
     private final ShenyuConfig.HttpRequestBudget httpRequestBudget;
+
+    private final GatewayDrainCoordinator drainCoordinator;
 
     private final LongAdder budgetExpirations = new LongAdder();
 
@@ -95,12 +111,26 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
      * @param shenyuConfig plugins config
      */
     public ShenyuWebHandler(final List<ShenyuPlugin> plugins, final ShenyuLoaderService shenyuLoaderService, final ShenyuConfig shenyuConfig) {
+        this(plugins, shenyuLoaderService, shenyuConfig, null);
+    }
+
+    /**
+     * Instantiates a new shenyu web handler with optional runtime drain coordination.
+     *
+     * @param plugins the plugins
+     * @param shenyuLoaderService shenyuLoaderService
+     * @param shenyuConfig plugins config
+     * @param drainCoordinator optional drain coordinator
+     */
+    public ShenyuWebHandler(final List<ShenyuPlugin> plugins, final ShenyuLoaderService shenyuLoaderService,
+                            final ShenyuConfig shenyuConfig, final GatewayDrainCoordinator drainCoordinator) {
         this.pluginCatalog = new ShenyuPluginCatalog(plugins, this::warnCacheBypassOnce);
         this.plugins = this.pluginCatalog.getEnabledPlugins();
         this.shenyuLoaderService = shenyuLoaderService;
         ShenyuConfig.Scheduler config = shenyuConfig.getScheduler();
         this.scheduled = config.getEnabled();
         this.httpRequestBudget = shenyuConfig.getHttpRequestBudget();
+        this.drainCoordinator = drainCoordinator;
         if (scheduled) {
             if (Objects.equals(config.getType(), "fixed")) {
                 this.scheduler = Schedulers.newParallel("shenyu-work-threads", config.getThreads());
@@ -124,6 +154,7 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
         ShenyuConfig.Scheduler config = shenyuConfig.getScheduler();
         this.scheduled = config.getEnabled();
         this.httpRequestBudget = shenyuConfig.getHttpRequestBudget();
+        this.drainCoordinator = null;
         if (scheduled) {
             if (Objects.equals(config.getType(), "fixed")) {
                 this.scheduler = Schedulers.newParallel("shenyu-work-threads", config.getThreads());
@@ -184,19 +215,94 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
     @Override
     public Mono<Void> handle(@NonNull final ServerWebExchange exchange) {
         return Mono.defer(() -> {
-            if (!GatewayRuntimeMetrics.isTrackingEnabled()) {
-                return executeChain(exchange);
+            if (Objects.isNull(drainCoordinator)) {
+                return executeTracked(exchange);
             }
-            GatewayRuntimeMetrics.incrementInFlightRequests();
-            RequestMetricState state = new RequestMetricState();
+            DrainHandle handle = drainCoordinator.tryAdmit();
+            if (Objects.isNull(handle)) {
+                return rejectDraining(exchange);
+            }
             try {
-                registerSseTracking(exchange, state);
-                return executeChain(exchange).doFinally(signalType -> releaseRequestMetrics(exchange, state));
+                HttpHeaders gatewayHeaders = new HttpHeaders();
+                gatewayHeaders.addAll(exchange.getResponse().getHeaders());
+                return Mono.firstWithSignal(handle.expiry(), Mono.defer(() -> executeTracked(exchange)))
+                        .onErrorResume(GatewayDrainTimeoutException.class, error -> {
+                            handle.markExpired();
+                            return terminateExpired(exchange, gatewayHeaders, error);
+                        })
+                        .doFinally(signalType -> handle.release());
             } catch (Throwable throwable) {
-                releaseRequestMetrics(exchange, state);
+                handle.release();
                 throw throwable;
             }
         });
+    }
+
+    private Mono<Void> executeTracked(final ServerWebExchange exchange) {
+        if (!GatewayRuntimeMetrics.isTrackingEnabled()) {
+            return executeChain(exchange);
+        }
+        GatewayRuntimeMetrics.incrementInFlightRequests();
+        RequestMetricState state = new RequestMetricState();
+        try {
+            registerSseTracking(exchange, state);
+            return executeChain(exchange).doFinally(signalType -> releaseRequestMetrics(exchange, state));
+        } catch (Throwable throwable) {
+            releaseRequestMetrics(exchange, state);
+            throw throwable;
+        }
+    }
+
+    private Mono<Void> rejectDraining(final ServerWebExchange exchange) {
+        exchange.getResponse().setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
+        closeHttp1Connection(exchange);
+        Object error = ShenyuResultWrap.error(exchange, ShenyuResultEnum.GATEWAY_DRAINING);
+        return WebFluxResultUtils.result(exchange, error);
+    }
+
+    private Mono<Void> terminateExpired(final ServerWebExchange exchange,
+                                        final HttpHeaders gatewayHeaders,
+                                        final GatewayDrainTimeoutException error) {
+        ServerHttpResponse response = exchange.getResponse();
+        if (response.isCommitted()) {
+            return Mono.error(error);
+        }
+        // Stop late upstream callbacks from reapplying headers over the drain timeout response.
+        ((HttpRouteResponseHeaders) exchange.getAttributes()
+                .computeIfAbsent(HttpRouteResponseHeaders.ATTRIBUTE, key -> new HttpRouteResponseHeaders())).restore(exchange);
+        if (!response.setStatusCode(HttpStatus.GATEWAY_TIMEOUT)) {
+            return Mono.error(error);
+        }
+        try {
+            // Drop stale upstream response metadata so WebFluxResultUtils does not inherit upstream Content-Type while preserving custom ShenyuResult media types.
+            exchange.getAttributes().remove(Constants.CLIENT_RESPONSE_ATTR);
+            exchange.getAttributes().remove(Constants.ORIGINAL_RESPONSE_CONTENT_TYPE_ATTR);
+            // Discard headers written after admission (including upstream native-copy headers) while keeping gateway headers such as CORS.
+            response.getHeaders().clear();
+            response.getHeaders().putAll(gatewayHeaders);
+            response.getHeaders().remove(HttpHeaders.CONTENT_TYPE);
+            closeHttp1Connection(exchange);
+        } catch (UnsupportedOperationException ex) {
+            return Mono.error(error);
+        }
+        Object result = ShenyuResultWrap.error(exchange, ShenyuResultEnum.GATEWAY_DRAIN_TIMEOUT);
+        return WebFluxResultUtils.result(exchange, result);
+    }
+
+    private static void closeHttp1Connection(final ServerWebExchange exchange) {
+        if (!isHttp2OrLater(exchange.getRequest())) {
+            exchange.getResponse().getHeaders().set(HttpHeaders.CONNECTION, CONNECTION_CLOSE);
+        }
+    }
+
+    private static boolean isHttp2OrLater(final ServerHttpRequest request) {
+        try {
+            return ServerHttpRequestDecorator.getNativeRequest(request) instanceof HttpServerRequest nativeRequest
+                    && nativeRequest.version().majorVersion() >= 2;
+        } catch (IllegalStateException | IllegalArgumentException | UnsupportedOperationException ex) {
+            // Mock and non-Netty requests expose no HTTP protocol version.
+            return false;
+        }
     }
 
     private Mono<Void> executeChain(final ServerWebExchange exchange) {

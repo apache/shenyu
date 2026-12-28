@@ -235,7 +235,17 @@ public enum ShenyuResultEnum {
     /**
      * WASM function not found.
      */
-    WASM_FUNC_NOT_FOUND(533, "WASM function not found");
+    WASM_FUNC_NOT_FOUND(533, "WASM function not found"),
+
+    /**
+     * Gateway is draining and rejecting new traffic.
+     */
+    GATEWAY_DRAINING(-123, "Gateway is draining, please retry the request!"),
+
+    /**
+     * Gateway drain deadline exceeded for an in-flight request.
+     */
+    GATEWAY_DRAIN_TIMEOUT(-124, "Gateway drain deadline exceeded, the request may already have been processed!");
 
     /**
      * the code.

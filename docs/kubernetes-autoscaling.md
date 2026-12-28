@@ -100,7 +100,7 @@ Spring `SmartLifecycle` stops components from highest phase to lowest:
 
 | Phase | Component | Behavior |
 | --- | --- | --- |
-| `Integer.MAX_VALUE` | `GatewayDrainLifecycle` | Marks `shenyu_gateway_draining = 1` before web-server draining starts. |
+| `Integer.MAX_VALUE` | `GatewayDrainLifecycle` | Marks `shenyu_gateway_draining = 1` before web-server draining starts; when `shenyu.drain.enabled=true`, also closes the admission gate and starts the one-way bounded shutdown drain deadline (`shenyu.drain.deadline-millis`, default `25000`) without blocking the shutdown phase. |
 | `Integer.MAX_VALUE - 1024` | Spring Boot `WebServerGracefulShutdownLifecycle` | Stops accepting new connections and drains active reactive requests. |
 | `Integer.MAX_VALUE - 4096` | `ShenyuThreadPoolExecutorDestructor` | Keeps the `shared` pool alive across `stop()`/`start()` restarts; shuts down only on `ContextClosedEvent`/`destroy()` after web draining completes or times out. |
 

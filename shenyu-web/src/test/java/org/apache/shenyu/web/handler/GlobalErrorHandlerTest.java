@@ -25,6 +25,7 @@ import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.alert.AlarmService;
 import org.apache.shenyu.plugin.base.circuitbreaker.LocalPoolRejectionException;
+import org.apache.shenyu.web.drain.GatewayDrainTimeoutException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -171,6 +172,21 @@ public final class GlobalErrorHandlerTest {
         clearInvocations(loggerSpy);
         globalErrorHandler.handle(exchange, error).block();
         assertEquals(expectedStatus, exchange.getResponse().getStatusCode());
+        assertTrue(mockingDetails(loggerSpy).getInvocations().stream()
+                .noneMatch(invocation -> "error".equals(invocation.getMethod().getName())));
+    }
+
+    @Test
+    public void testCommittedGatewayDrainTimeoutPropagatesWithoutLogging() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/sse"));
+        exchange.getResponse().setStatusCode(HttpStatus.OK);
+        exchange.getResponse().setComplete().block();
+        GatewayDrainTimeoutException failure = new GatewayDrainTimeoutException("Gateway drain deadline exceeded after 200 ms");
+        clearInvocations(loggerSpy);
+        StepVerifier.create(globalErrorHandler.handle(exchange, failure))
+                .expectErrorMatches(error -> error == failure)
+                .verify();
+        assertEquals(HttpStatus.OK, exchange.getResponse().getStatusCode());
         assertTrue(mockingDetails(loggerSpy).getInvocations().stream()
                 .noneMatch(invocation -> "error".equals(invocation.getMethod().getName())));
     }

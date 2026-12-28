@@ -24,6 +24,7 @@ import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
 import org.apache.shenyu.plugin.base.alert.AlarmSender;
 import org.apache.shenyu.plugin.base.circuitbreaker.LocalPoolRejectionException;
 import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
+import org.apache.shenyu.web.drain.GatewayDrainTimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.web.reactive.error.ErrorWebExceptionHandler;
@@ -58,8 +59,7 @@ public class GlobalErrorHandler implements ErrorWebExceptionHandler {
     @Override
     @NonNull
     public Mono<Void> handle(@NonNull final ServerWebExchange exchange, @NonNull final Throwable throwable) {
-        if (exchange.getResponse().isCommitted()
-                && (throwable instanceof StreamIdleTimeoutException || LocalPoolRejectionException.isLocalRejection(throwable))) {
+        if (exchange.getResponse().isCommitted() && shouldBypassCommitted(throwable)) {
             return Mono.error(throwable);
         }
         if (!LocalPoolRejectionException.isLocalRejection(throwable)) {
@@ -107,6 +107,12 @@ public class GlobalErrorHandler implements ErrorWebExceptionHandler {
         labels.put("component", "gateway");
         AlarmSender.alarmMediumCritical("ShenYu-Gateway-Global-Error", errorMsg, labels);
         return WebFluxResultUtils.result(exchange, errorResult);
+    }
+
+    private static boolean shouldBypassCommitted(final Throwable throwable) {
+        return throwable instanceof StreamIdleTimeoutException
+                || throwable instanceof GatewayDrainTimeoutException
+                || LocalPoolRejectionException.isLocalRejection(throwable);
     }
 
     /**
