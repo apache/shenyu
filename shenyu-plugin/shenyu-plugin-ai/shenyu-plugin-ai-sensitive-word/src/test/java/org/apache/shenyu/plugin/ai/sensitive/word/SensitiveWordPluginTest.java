@@ -393,6 +393,24 @@ public final class SensitiveWordPluginTest {
     }
 
     @Test
+    public void testRejectTheChunkedMultiByteBodyMeasuredInBytes() {
+        mockRedisDictionary("forbidden");
+        cacheHandle(handle(customized -> {
+            customized.setMaxBodySize(10L);
+            customized.setFailClosed(true);
+        }));
+        // six CJK characters are 6 code units but 18 UTF-8 bytes, above the 10-byte limit
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/ai/chat")
+                .contentType(MediaType.TEXT_PLAIN)
+                .body(Flux.just(new DefaultDataBufferFactory().wrap("你好世界你好".getBytes(StandardCharsets.UTF_8)))));
+        StepVerifier.create(plugin.doExecute(exchange, chain, null, ruleData)).verifyComplete();
+        verify(chain, never()).execute(any(ServerWebExchange.class));
+        StepVerifier.create(exchange.getResponse().getBodyAsString())
+                .expectNextMatches(body -> body.contains("sensitive content detected"))
+                .verifyComplete();
+    }
+
+    @Test
     public void testTheDictionaryIsBuiltOffTheRedisIoThreads() {
         final Scheduler redisIo = Schedulers.newParallel("simulated-redis-io");
         try {

@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.ai.sensitive.word;
 
+import com.google.common.base.Utf8;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.SensitiveWordHandle;
@@ -135,16 +136,17 @@ public class SensitiveWordPlugin extends AbstractShenyuPlugin {
                                final ReactiveRedisTemplate<String, String> redisTemplate,
                                final SensitiveWordHandle handle,
                                final String body) {
-        // A body of n characters is at least n bytes, so this only ever matches a body that is
-        // oversized for sure: it catches the requests whose size was not declared up front.
-        if (isOversized(handle, body.length())) {
+        // The configured limit is in bytes; a decoded body is measured in UTF-8 bytes so requests
+        // without Content-Length are compared against the same unit as the declared-size check.
+        int bodyBytes = Utf8.encodedLength(body);
+        if (isOversized(handle, bodyBytes)) {
             if (handle.isFailClosed()) {
-                LOG.warn("sensitive word plugin: the body of {} characters exceeds maxBodySize {} and failClosed"
-                        + " is set, the request is rejected", body.length(), handle.getMaxBodySize());
+                LOG.warn("sensitive word plugin: the body of {} bytes exceeds maxBodySize {} and failClosed"
+                        + " is set, the request is rejected", bodyBytes, handle.getMaxBodySize());
                 return Mono.error(new ResponsiveException(SENSITIVE_WORD_CODE, REJECT_MESSAGE, exchange));
             }
-            LOG.warn("sensitive word plugin: the body of {} characters exceeds maxBodySize {},"
-                    + " the body is not scanned", body.length(), handle.getMaxBodySize());
+            LOG.warn("sensitive word plugin: the body of {} bytes exceeds maxBodySize {},"
+                    + " the body is not scanned", bodyBytes, handle.getMaxBodySize());
             return Mono.just(body);
         }
         return dictionary(exchange, redisTemplate, handle)
