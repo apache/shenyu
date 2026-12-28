@@ -2,10 +2,7 @@
 
 ### Spring Boot 4.2 upgrade
 
-- **Release blocker:** Replace the temporary Apollo source build with a published
-  version containing [apollo-java#152](https://github.com/apolloconfig/apollo-java/pull/152)
-  before releasing ShenYu. Until then, run `bash .github/scripts/install-apollo.sh`
-  from the repository root before building modules that depend on Apollo.
+- Apollo Java 2.6.0 includes the [Spring Boot 4.2 bootstrap fix](https://github.com/apolloconfig/apollo-java/pull/152).
 - The Elasticsearch logging plugin now uses Elasticsearch Java API Client
   9.5.7 with the REST 5 transport. If you use this plugin, upgrade your
   Elasticsearch server to a compatible 9.x version before upgrading ShenYu.

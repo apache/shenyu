@@ -21,6 +21,8 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.shenyu.admin.model.entity.InstanceInfoDO;
 import org.apache.shenyu.admin.model.query.InstanceQuery;
+import org.apache.shenyu.admin.model.query.InstanceQueryCondition;
+import org.apache.shenyu.admin.model.vo.InstanceInfoVO;
 import org.apache.shenyu.admin.validation.ExistProvider;
 
 import java.io.Serializable;
@@ -80,6 +82,14 @@ public interface InstanceInfoMapper extends ExistProvider {
      */
     List<InstanceInfoDO> selectByQuery(InstanceQuery instanceQuery);
     
+    /**
+     * search the instance info of a namespace by condition.
+     *
+     * @param condition condition, no instance matches without a namespace id
+     * @return list of {@linkplain InstanceInfoVO}
+     */
+    List<InstanceInfoVO> searchByCondition(@Param("condition") InstanceQueryCondition condition);
+
     /**
      * insert instanceInfoDO.
      *

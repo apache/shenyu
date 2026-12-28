@@ -317,10 +317,10 @@ public class AccessTokenManager {
                     LOG.warn("get token from server : [{}] missing/invalid expired time", server);
                     return LoginResult.REJECTED;
                 }
-                LOG.info("login success, server: [{}], tokenIssued: true, expiredTime: {}", server, expiredTime);
                 this.accessToken = (String) token;
                 this.tokenExpiredTime = ((Number) expiredTime).longValue();
                 this.tokenRefreshWindow = this.tokenExpiredTime / 10;
+                LOG.info("login success, server: [{}], tokenIssued: true, tokenLifetimeMs: {}", server, this.tokenExpiredTime);
                 return LoginResult.SUCCESS;
             }
         } catch (IOException e) {

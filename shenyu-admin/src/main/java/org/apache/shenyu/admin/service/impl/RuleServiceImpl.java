@@ -455,6 +455,7 @@ public class RuleServiceImpl implements RuleService {
 
         int successCount = 0;
         StringBuilder errorMsgBuilder = new StringBuilder();
+        List<RuleData> importedRules = new ArrayList<>();
         for (RuleDTO ruleDTO : ruleList) {
             String selectorId = ruleDTO.getSelectorId();
             String ruleName = ruleDTO.getName();
@@ -470,13 +471,19 @@ public class RuleServiceImpl implements RuleService {
                         .append(",");
                 continue;
             }
-            validateOtherPluginHandle(findRulePlugin(selectorMapper.selectById(selectorId)), ruleDTO.getHandle());
+            PluginDO plugin = findRulePlugin(selectorMapper.selectById(selectorId));
+            validateOtherPluginHandle(plugin, ruleDTO.getHandle());
             RuleDO ruleDO = RuleDO.buildRuleDO(ruleDTO);
             final int ruleCount = ruleMapper.insertSelective(ruleDO);
             addCondition(ruleDO, ruleDTO.getRuleConditions());
             if (ruleCount > 0) {
+                importedRules.add(buildImportedRuleData(ruleDO, plugin, ruleDTO.getRuleConditions()));
+                ruleEventPublisher.onCreated(ruleDO);
                 successCount++;
             }
+        }
+        if (CollectionUtils.isNotEmpty(importedRules)) {
+            ruleEventPublisher.onImported(importedRules);
         }
         if (StringUtils.isNotEmpty(errorMsgBuilder)) {
             errorMsgBuilder.setLength(errorMsgBuilder.length() - 1);
@@ -500,6 +507,7 @@ public class RuleServiceImpl implements RuleService {
 
         int successCount = 0;
         StringBuilder errorMsgBuilder = new StringBuilder();
+        List<RuleData> importedRules = new ArrayList<>();
         for (RuleDTO ruleDTO : ruleList) {
             String ruleName = ruleDTO.getName();
             RuleImportResolver.Resolution resolution = resolver.resolve(ruleDTO);
@@ -510,7 +518,8 @@ public class RuleServiceImpl implements RuleService {
                 continue;
             }
             String newSelectorId = resolution.selectorId();
-            validateRuleHandle(newSelectorId, ruleDTO.getHandle());
+            PluginDO plugin = findRulePlugin(selectorMapper.selectById(newSelectorId));
+            validateOtherPluginHandle(plugin, ruleDTO.getHandle());
             ruleDTO.setNamespaceId(namespace);
             ruleDTO.setSelectorId(newSelectorId);
             String ruleId = UUIDUtils.getInstance().generateShortUuid();
@@ -525,8 +534,13 @@ public class RuleServiceImpl implements RuleService {
             addCondition(ruleDO, ruleDTO.getRuleConditions());
             if (ruleCount > 0) {
                 resolver.reserve(newSelectorId, ruleName, ruleId);
+                importedRules.add(buildImportedRuleData(ruleDO, plugin, ruleDTO.getRuleConditions()));
+                ruleEventPublisher.onCreated(ruleDO);
                 successCount++;
             }
+        }
+        if (CollectionUtils.isNotEmpty(importedRules)) {
+            ruleEventPublisher.onImported(importedRules);
         }
         if (StringUtils.isNotEmpty(errorMsgBuilder)) {
             errorMsgBuilder.setLength(errorMsgBuilder.length() - 1);
@@ -547,8 +561,12 @@ public class RuleServiceImpl implements RuleService {
         }
     }
 
-    private void validateRuleHandle(final String selectorId, final String handle) {
-        validateOtherPluginHandle(findRulePlugin(selectorMapper.selectById(selectorId)), handle);
+    private RuleData buildImportedRuleData(final RuleDO ruleDO, final PluginDO plugin, final List<RuleConditionDTO> ruleConditions) {
+        List<ConditionData> conditionDataList = Optional.ofNullable(ruleConditions).orElse(Collections.emptyList())
+                .stream()
+                .map(ConditionTransfer.INSTANCE::mapToRuleDTO)
+                .collect(Collectors.toList());
+        return RuleDO.transFrom(ruleDO, plugin.getName(), conditionDataList);
     }
 
     private PluginDO findRulePlugin(final SelectorDO selector) {

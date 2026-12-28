@@ -21,6 +21,7 @@ import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.plugin.api.RemoteAddressResolver;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
 import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.apache.shenyu.web.controller.LocalAppAuthController;
 import org.apache.shenyu.web.controller.LocalMetadataController;
@@ -115,6 +116,17 @@ public class ShenyuConfigurationTest {
     }
     
     @Test
+    public void testOptionalLifecycleRecorder() {
+        applicationContextRunner.run(context -> assertEquals(ConfigLifecycleRecorder.NONE,
+                context.getBean(CommonPluginDataSubscriber.class).recorder()));
+        ConfigLifecycleRecorder recorder = org.mockito.Mockito.mock(ConfigLifecycleRecorder.class);
+        applicationContextRunner.withBean(ConfigLifecycleRecorder.class, () -> recorder).run(context -> {
+            context.getBean(CommonPluginDataSubscriber.class).recorder().channel(true);
+            org.mockito.Mockito.verify(recorder).channel(true);
+        });
+    }
+
+    @Test
     public void testCommonPluginDataSubscriber() {
         applicationContextRunner.run(context -> {
                 PluginDataSubscriber subscriber = context.getBean("pluginDataSubscriber", PluginDataSubscriber.class);
@@ -170,6 +182,20 @@ public class ShenyuConfigurationTest {
     public void testSortFirstConfiguration() {
         applicationContextRunner.withPropertyValues("shenyu.match-sort-first=true")
                 .run(context -> assertTrue(context.getBean(ShenyuConfig.class).isMatchSortFirst()));
+    }
+
+    @Test
+    public void testSelectorIndexConfiguration() {
+        applicationContextRunner.withPropertyValues("shenyu.selector-index-enabled=true")
+                .run(context -> assertTrue(context.getBean(ShenyuConfig.class).isSelectorIndexEnabled()));
+    }
+
+    @Test
+    public void testSelectorIndexIsOffByDefault() {
+        applicationContextRunner.run(context -> {
+            ShenyuConfig config = context.getBean("shenyuConfig", ShenyuConfig.class);
+            assertFalse(config.isSelectorIndexEnabled());
+        });
     }
 
     @Test
