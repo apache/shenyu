@@ -72,6 +72,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -653,6 +654,28 @@ public final class IngressReconcilerTest {
 
         verify(shenyuCacheRepository, atLeastOnce()).deleteSelectorData(eq("fake"), anyString());
         assertNull(IngressSelectorCache.getInstance().get(NAMESPACE, INGRESS_NAME, "fake"));
+    }
+
+    /**
+     * The gateway takes the lowest sort, so the order of the paths in the Ingress must not decide.
+     */
+    @Test
+    public void testMostSpecificPathComesFirst() {
+        List<List<String>> paths = List.of(List.of("/", "Prefix"), List.of("/**", "ImplementationSpecific"), List.of("/orders", "Prefix"),
+                List.of("/orders/latest/**", "ImplementationSpecific"), List.of("/orders/latest", "Prefix"), List.of("/orders/latest", "Exact"));
+        V1IngressRule rule = new V1IngressRuleBuilder().withNewHttp().withPaths(paths.stream().map(path -> new V1HTTPIngressPathBuilder()
+                .withPath(path.get(0)).withPathType(path.get(1))
+                .withNewBackend().withNewService().withName(SERVICE_NAME).withNewPort().withNumber(BACKEND_PORT).endPort().endService().endBackend()
+                .build()).toList()).endHttp().build();
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(new V1IngressBuilder().withKind("Ingress")
+                .withNewMetadata().withName(INGRESS_NAME).withNamespace(NAMESPACE).withAnnotations(shenyuAnnotations(new HashMap<>())).endMetadata()
+                .withNewSpec().withRules(rule).endSpec().build());
+
+        ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+        List<String> sorted = savedSelectorData.stream().sorted(Comparator.comparing(SelectorData::getSort))
+                .map(selector -> selector.getConditionList().get(0)).map(condition -> condition.getOperator() + " " + condition.getParamValue()).distinct().toList();
+        assertEquals(List.of("= /orders/latest", "match /orders/latest/**", "startsWith /orders/latest", "startsWith /orders", "startsWith /", "match /**"), sorted);
     }
 
     private Map<String, String> shenyuAnnotations(final Map<String, String> annotations) {

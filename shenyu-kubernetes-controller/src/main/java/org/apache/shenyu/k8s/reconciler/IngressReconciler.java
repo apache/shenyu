@@ -38,6 +38,7 @@ import io.kubernetes.client.openapi.models.V1ObjectMeta;
 import io.kubernetes.client.openapi.models.V1Secret;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.collections4.MapUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.shenyu.common.config.ssl.CertificateActivation;
 import org.apache.shenyu.common.config.ssl.CertificateHosts;
@@ -49,10 +50,13 @@ import org.apache.shenyu.common.config.ssl.ShenyuSniAsyncMapping;
 import org.apache.shenyu.common.config.ssl.SslCrtAndKeyStream;
 import org.apache.shenyu.common.config.ssl.TlsCertificateCatalog;
 import org.apache.shenyu.common.config.ssl.ValidatedCertificate;
+import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.enums.OperatorEnum;
+import org.apache.shenyu.common.enums.ParamTypeEnum;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.PluginRoleEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
@@ -101,6 +105,9 @@ public class IngressReconciler implements Reconciler {
     private static final Logger LOG = LoggerFactory.getLogger(IngressReconciler.class);
 
     private static final String KEY_SEPARATOR = "/";
+
+    /** Lower than the sort of any HTTPRoute selector, as the fixed value was before. */
+    private static final int SELECTOR_SORT_BASE = 1 << 20;
 
     // ingressName serviceName selectorData ruleData
     private static Pair<Pair<String, String>, IngressConfiguration> globalDefaultBackend;
@@ -666,7 +673,7 @@ public class IngressReconciler implements Reconciler {
 
     private void processSelectorData(final IngressConfiguration routeConfig, final SelectorData selectorData, final V1Ingress v1Ingress, final String pluginName) {
         selectorData.setId(IngressSelectorCache.getInstance().generateSelectorId());
-        selectorData.setSort(100);
+        selectorData.setSort(selectorSort(selectorData));
         IngressSelectorCache.SelectorBinding binding = toSelectorBinding(routeConfig, selectorData.getPluginName());
         publisher.publish(selectorData, binding, v1Ingress);
 
@@ -683,6 +690,25 @@ public class IngressReconciler implements Reconciler {
                 selectorData.getId(),
                 binding
         );
+    }
+
+    /**
+     * The Ingress API sends a request to the longest matching path, and to an exact path before an equally long prefix.
+     * The gateway takes the lowest sort among selectors with the same number of conditions.
+     */
+    private static int selectorSort(final SelectorData selectorData) {
+        return SELECTOR_SORT_BASE - CollectionUtils.emptyIfNull(selectorData.getConditionList()).stream()
+                .filter(condition -> ParamTypeEnum.URI.getName().equals(condition.getParamType()))
+                .mapToInt(IngressReconciler::pathScore)
+                .max().orElse(0);
+    }
+
+    private static int pathScore(final ConditionData condition) {
+        if (OperatorEnum.MATCH.getAlias().equals(condition.getOperator())) {
+            // "/api/**" also matches "/api", so neither the wildcards nor the slash before them make it more specific
+            return 2 * StringUtils.removeEnd(StringUtils.substringBefore(condition.getParamValue(), "*"), "/").length();
+        }
+        return 2 * condition.getParamValue().length() + (OperatorEnum.EQ.getAlias().equals(condition.getOperator()) ? 1 : 0);
     }
 
     private void processRuleDataList(final List<RuleData> ruleDataList, final SelectorData selectorData) {
