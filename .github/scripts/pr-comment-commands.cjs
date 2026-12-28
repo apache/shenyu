@@ -13,12 +13,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+const {
+    REQUIRED_LABEL,
+    LIGHTWEIGHT_LABEL,
+    touchesHighRiskPaths,
+} = require('./issue-spec-policy.cjs');
+
 const MAX_ASSIGNEES = 10;
+const POLICY_WORKFLOW = 'issue-spec-policy.yml';
+const DEFAULT_BRANCH = 'master';
 const USERNAME_PATTERN = /^@?[a-zA-Z0-9-]+$/;
 const COMMAND_PATTERN = /^\/([a-z][a-z0-9-]*)(?:[ \t]+(.*?))?[ \t]*$/;
 
 function noArguments(argument) {
     return argument === '' ? {} : null;
+}
+
+function classifyArguments(argument) {
+    const mode = String(argument ?? '').trim().toLowerCase();
+    return ['lightweight', 'full'].includes(mode) ? {mode} : null;
 }
 
 function userArguments(argument, required) {
@@ -75,15 +88,78 @@ function isClosedPullRequest(pullRequest) {
     return pullRequest.state === 'closed';
 }
 
-async function authorize(pullRequest, context, github) {
-    if (context.payload.comment.user.login.toLowerCase() === pullRequest.user.login.toLowerCase()) {
-        return true;
+function isWriteCapability(access) {
+    if (!access || typeof access !== 'object') {
+        return false;
     }
+    const flags = access.user?.permissions;
+    if (flags && typeof flags === 'object') {
+        return flags.admin === true || flags.maintain === true || flags.push === true;
+    }
+    const role = String(access.role_name ?? access.user?.role_name ?? '').toLowerCase();
+    const perm = String(access.permission ?? '').toLowerCase();
+    return ['write', 'maintain', 'admin'].includes(perm) || ['write', 'maintain', 'admin'].includes(role);
+}
+
+async function hasWritePermission(context, github) {
     const {data: access} = await github.rest.repos.getCollaboratorPermissionLevel({
         ...context.repo,
         username: context.payload.comment.user.login,
     });
-    return ['write', 'maintain', 'admin'].includes(access.permission);
+    return isWriteCapability(access);
+}
+
+async function authorize(pullRequest, context, github) {
+    if (context.payload.comment.user.login.toLowerCase() === pullRequest.user.login.toLowerCase()) {
+        return true;
+    }
+    return hasWritePermission(context, github);
+}
+
+async function removeLabelIfPresent({context, github}, label) {
+    try {
+        await removeLabel({context, github}, label);
+    } catch (error) {
+        if (error?.status !== 404) {
+            throw error;
+        }
+    }
+}
+
+async function classifyPullRequest({context, github, core, pullRequest}, command) {
+    if (!await hasWritePermission(context, github)) {
+        core.info(`Ignoring /classify from unauthorized user ${context.payload.comment.user.login}.`);
+        return false;
+    }
+    const ref = context.payload?.repository?.default_branch || DEFAULT_BRANCH;
+    if (command.mode === 'lightweight') {
+        const files = await github.paginate(github.rest.pulls.listFiles, {
+            ...context.repo,
+            pull_number: pullRequest.number,
+            per_page: 100,
+        });
+        if (touchesHighRiskPaths(files)) {
+            await github.rest.issues.createComment({
+                ...context.repo,
+                issue_number: pullRequest.number,
+                body: `Cannot apply \`${LIGHTWEIGHT_LABEL}\` because this PR touches high-risk paths. `
+                    + `Use full planning or comment \`IssueSpec-Classification: lightweight ${pullRequest.head.sha}\` for this exact head.`,
+            });
+            return false;
+        }
+        await removeLabelIfPresent({context, github}, REQUIRED_LABEL);
+        await addLabel({context, github}, LIGHTWEIGHT_LABEL);
+    } else {
+        await removeLabelIfPresent({context, github}, LIGHTWEIGHT_LABEL);
+        await addLabel({context, github}, REQUIRED_LABEL);
+    }
+    await github.rest.actions.createWorkflowDispatch({
+        ...context.repo,
+        workflow_id: POLICY_WORKFLOW,
+        ref,
+        inputs: {pull_request: String(pullRequest.number)},
+    });
+    return true;
 }
 
 async function addLabel({context, github}, label) {
@@ -280,6 +356,7 @@ const COMMANDS = Object.freeze({
     close: {parse: noArguments, execute: closePullRequest, requiresOpen: true},
     reopen: {parse: noArguments, execute: reopenPullRequest, requiresOpen: false},
     retest: {parse: noArguments, execute: retestPullRequest, requiresOpen: true},
+    classify: {parse: classifyArguments, execute: classifyPullRequest, requiresOpen: true},
 });
 
 async function run({context, github, core, allowedCommands}) {
