@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced.handler;
 
+import org.apache.shenyu.common.ai.AiPromptRequestFacts;
 import org.apache.shenyu.common.dto.convert.rule.AiModelRoutingPolicy;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiModelRequirements;
 import org.apache.shenyu.plugin.api.credential.PreparedOutboundCredential;
@@ -40,9 +41,9 @@ class AiModelTargetCredentialsDiscoveryTest {
                         "disabled", Map.of("disabled", 1),
                         "responses", Map.of("responses", 1))));
         AiModelGrants grants = new AiModelGrants();
-        AiModelRequirements chat = new AiModelRequirements("openai-chat", Set.of("TEXT_INPUT", "TEXT_OUTPUT"));
+        AiModelRequirements chat = AiModelRequirements.forText("openai-chat");
         AiModelRequirements streaming = new AiModelRequirements("openai-chat", Set.of("STREAMING"));
-        AiModelRequirements responses = new AiModelRequirements("openai-responses", Set.of("TEXT_INPUT", "TEXT_OUTPUT"));
+        AiModelRequirements responses = AiModelRequirements.forText("openai-responses");
         try (AiModelTargetCredentials credentials = new AiModelTargetCredentials(policy, grants.replace(policy), null)) {
             assertEquals(List.of(), credentials.modelAliases("tenant-a", chat));
             credentials.prepare("namespace-a", "selector-a", target -> new PreparedOutboundCredential(target, "secret"));
@@ -54,6 +55,22 @@ class AiModelTargetCredentialsDiscoveryTest {
             assertEquals(List.of(), credentials.modelAliases("tenant-a", chat));
             grants.replace(null);
             assertEquals(List.of(), credentials.modelAliases("tenant-a", responses));
+        }
+    }
+
+    @Test
+    void listsOnlyAliasesWithAtLeastOnePromptCompatibleTarget() {
+        AiModelRoutingPolicy policy = new AiModelRoutingPolicy(1,
+                Map.of("full", target("gpt-4o", true, Set.of("openai-chat")),
+                        "mini", target("gpt-4o-mini", true, Set.of("openai-chat"))),
+                Map.of("tenant-a", Map.of("assistant", Map.of("full", 1, "mini", 1), "quick", Map.of("mini", 1))));
+        AiPromptRequestFacts.Revision revision = new AiPromptRequestFacts.Revision("summary", "v1", "digest", "gpt", Map.of());
+        AiPromptRequestFacts prompt = new AiPromptRequestFacts("namespace-a", "tenant-a", revision, Set.of("gpt-4o"), 1);
+        AiModelRequirements chat = AiModelRequirements.forText("openai-chat");
+        try (AiModelTargetCredentials credentials = new AiModelTargetCredentials(policy, new AiModelGrants().replace(policy), null)) {
+            credentials.prepare("namespace-a", "selector-a", target -> new PreparedOutboundCredential(target, "secret"));
+            assertEquals(List.of("assistant", "quick"), credentials.modelAliases("tenant-a", chat));
+            assertEquals(List.of("assistant"), credentials.modelAliases("tenant-a", chat.forPrompt(prompt)));
         }
     }
 

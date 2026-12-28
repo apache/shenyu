@@ -73,6 +73,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import static org.springframework.http.HttpMethod.GET;
@@ -132,61 +133,70 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
     protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector, final RuleData rule) {
         return Mono.deferContextual(view -> {
             AiRequestObservation inherited = view.getOrDefault(AiRequestObservation.REACTOR_KEY, null);
-            Object callback = exchange.getAttribute(AgentRuntimeMetrics.KEY);
-            AiRequestObservation observation = Objects.nonNull(inherited) ? inherited
-                    : new AiRequestObservation(observer, AiObservationSupport.context(view, selector.getId(), rule.getId()),
-                            callback instanceof AgentRuntimeMetrics metrics ? metrics : AgentRuntimeMetrics.NOOP);
-            return executeRequest(exchange, selector, rule, observation)
-                    .doOnError(error -> observation.failure(AiObservationSupport.outcome(error)))
-                    .onErrorResume(error -> handleFailure(exchange.getResponse(), error))
-                    .doFinally(signal -> {
-                        if (Objects.isNull(inherited)) {
-                            HttpStatusCode status = exchange.getResponse().getStatusCode();
-                            observation.finish(signal, Objects.isNull(status) ? null : status.value());
-                        }
-                    }).contextWrite(context -> context.put(AiRequestObservation.REACTOR_KEY, observation)
-                            .put(AgentRequestContext.REACTOR_KEY, observation.getContext()));
-        });
-    }
-
-    private Mono<Void> executeRequest(final ServerWebExchange exchange, final SelectorData selector, final RuleData rule, final AiRequestObservation observation) {
-        return Mono.defer(() -> {
+            AgentRequestContext identity = Objects.nonNull(inherited) ? inherited.getContext() : AiObservationSupport.context(view, selector.getId(), rule.getId());
             final AiProxyHandle handle;
             try {
                 handle = aiProxyPluginHandler.resolveSelectorHandle(selector);
             } catch (IllegalArgumentException invalidConfig) {
                 exchange.getResponse().setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
+                return observeCall(exchange, identity, inherited, ignored -> exchange.getResponse().setComplete());
+            } catch (RuntimeException failure) {
+                return observeCall(exchange, identity, inherited, ignored -> Mono.error(failure));
+            }
+            if (Objects.nonNull(handle) && handle.isModelDiscoveryEnabled()
+                    && MODEL_DISCOVERY_PATH.equals(StringUtils.removeEnd(exchange.getRequest().getPath().pathWithinApplication().value(), "/"))) {
+                return withProxyKey(exchange, selector, handle, inherited, ignored -> modelDiscovery(exchange, handle, selector, identity, inherited))
+                        .onErrorResume(error -> handleFailure(exchange.getResponse(), error));
+            }
+            return observeCall(exchange, identity, inherited, observation -> executeRequest(exchange, selector, rule, handle, observation));
+        });
+    }
+
+    private Mono<Void> observeCall(final ServerWebExchange exchange, final AgentRequestContext identity, final AiRequestObservation inherited,
+                                   final Function<AiRequestObservation, Mono<Void>> call) {
+        Object callback = exchange.getAttribute(AgentRuntimeMetrics.KEY);
+        AiRequestObservation observation = Objects.nonNull(inherited) ? inherited
+                : new AiRequestObservation(observer, identity, callback instanceof AgentRuntimeMetrics metrics ? metrics : AgentRuntimeMetrics.NOOP);
+        return Mono.defer(() -> call.apply(observation))
+                .doOnError(error -> observation.failure(AiObservationSupport.outcome(error)))
+                .onErrorResume(error -> handleFailure(exchange.getResponse(), error))
+                .doFinally(signal -> {
+                    if (Objects.isNull(inherited)) {
+                        HttpStatusCode status = exchange.getResponse().getStatusCode();
+                        observation.finish(signal, Objects.isNull(status) ? null : status.value());
+                    }
+                }).contextWrite(context -> context.put(AiRequestObservation.REACTOR_KEY, observation)
+                        .put(AgentRequestContext.REACTOR_KEY, observation.getContext()));
+    }
+
+    private Mono<Void> withProxyKey(final ServerWebExchange exchange, final SelectorData selector, final AiProxyHandle handle,
+                                    final AiRequestObservation observation, final Function<String, Mono<Void>> admitted) {
+        return Mono.defer(() -> {
+            if (Objects.isNull(handle) || !"true".equalsIgnoreCase(handle.getProxyEnabled())) {
+                return admitted.apply(null);
+            }
+            String proxyKey = exchange.getRequest().getHeaders().getFirst(Constants.X_API_KEY);
+            ProxyApiKeyData mapping = StringUtils.isEmpty(proxyKey) ? null : AiProxyApiKeyCache.getInstance().getValidatedMapping(selector.getId(), proxyKey);
+            if (Objects.isNull(mapping) || Objects.isNull(mapping.getRealApiKey())) {
+                exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
                 return exchange.getResponse().setComplete();
             }
-            if (Objects.nonNull(handle) && handle.isPassthrough()) {
-                return forwardNative(exchange, handle, observation);
-            }
-            final String realApiKey;
-            if (Objects.nonNull(handle) && "true".equalsIgnoreCase(handle.getProxyEnabled())) {
-                String proxyKey = exchange.getRequest().getHeaders().getFirst(Constants.X_API_KEY);
-                ProxyApiKeyData mapping = Objects.isNull(proxyKey) || proxyKey.isEmpty() ? null
-                        : AiProxyApiKeyCache.getInstance().getValidatedMapping(selector.getId(), proxyKey);
-                realApiKey = Objects.isNull(mapping) ? null : mapping.getRealApiKey();
-                if (Objects.isNull(realApiKey)) {
-                    exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
-                    return exchange.getResponse().setComplete();
-                }
+            if (Objects.nonNull(observation)) {
                 observation.updateContext(observation.getContext().withApiKeyId(mapping.getId()));
-            } else {
-                realApiKey = null;
             }
+            return admitted.apply(mapping.getRealApiKey());
+        });
+    }
+
+    private Mono<Void> executeRequest(final ServerWebExchange exchange, final SelectorData selector, final RuleData rule,
+                                      final AiProxyHandle handle, final AiRequestObservation observation) {
+        if (Objects.nonNull(handle) && handle.isPassthrough()) {
+            return forwardNative(exchange, handle, observation);
+        }
+        return withProxyKey(exchange, selector, handle, observation, realApiKey -> {
             AiCommonConfig config = aiProxyConfigService.resolvePrimaryConfig(handle);
-            if (Objects.nonNull(handle) && handle.isModelDiscoveryEnabled()
-                    && MODEL_DISCOVERY_PATH.equals(exchange.getRequest().getPath().pathWithinApplication().value())) {
-                return modelDiscovery(exchange, handle, selector, observation.getContext(), config);
-            }
             if (Objects.nonNull(realApiKey)) {
                 config.setApiKey(realApiKey);
-                ProxyApiKeyData mapping = AiProxyApiKeyCache.getInstance()
-                        .getValidatedMapping(selector.getId(), exchange.getRequest().getHeaders().getFirst(Constants.X_API_KEY));
-                if (Objects.nonNull(mapping)) {
-                    observation.updateContext(observation.getContext().withApiKeyId(mapping.getId()));
-                }
             }
             Supplier<Mono<Void>> forward = () -> DataBufferUtils.join(exchange.getRequest().getBody(), MAX_REQUEST_BODY_SIZE_BYTES)
                     .map(buffer -> {
@@ -259,31 +269,35 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
     }
 
     private Mono<Void> modelDiscovery(final ServerWebExchange exchange, final AiProxyHandle handle,
-                                      final SelectorData selector, final AgentRequestContext identity, final AiCommonConfig config) {
+                                      final SelectorData selector, final AgentRequestContext identity, final AiRequestObservation inherited) {
         if (!GET.equals(exchange.getRequest().getMethod())) {
             exchange.getResponse().setStatusCode(HttpStatus.METHOD_NOT_ALLOWED);
             exchange.getResponse().getHeaders().setAllow(Set.of(GET));
             return exchange.getResponse().setComplete();
         }
+        AiCommonConfig config = aiProxyConfigService.resolvePrimaryConfig(handle);
         AiPromptRequestFacts prompt = promptFor(exchange, selector);
         AiExchangePlanner.validateRouting(config, identity, prompt);
         String protocol = StringUtils.defaultIfBlank(config.getProtocol(), AiProtocols.OPENAI_CHAT);
         checkClientProtocol(exchange, protocol);
-        AiModelRequirements requirements = AiModelRequirements.forText(protocol, Boolean.TRUE.equals(config.getStream())).forPrompt(prompt);
-        AiModelTargetCredentials snapshot = aiProxyPluginHandler.routing(selector, handle);
-        return Mono.using(snapshot::retain, admitted -> writeModelDiscovery(exchange.getResponse(), admitted.modelAliases(identity.getTenant(), requirements)),
+        AiModelRequirements requirements = AiModelRequirements.forText(protocol).forPrompt(prompt);
+        AiModelTargetCredentials snapshot = aiProxyPluginHandler.discoveryRouting(selector, handle, protocol);
+        return Mono.using(snapshot::retain, admitted -> writeModelDiscovery(exchange.getResponse(), admitted.modelAliases(identity.getTenant(), requirements), inherited),
                 AiModelTargetCredentials::release);
     }
 
-    private Mono<Void> writeModelDiscovery(final ServerHttpResponse response, final List<String> aliases) {
+    private Mono<Void> writeModelDiscovery(final ServerHttpResponse response, final List<String> aliases, final AiRequestObservation inherited) {
         ObjectNode list = JsonNodeFactory.instance.objectNode().put("object", "list");
         ArrayNode data = list.putArray("data");
         aliases.forEach(alias -> data.addObject().put("id", alias).put("object", "model").put("created", 0).put("owned_by", "shenyu"));
         response.setStatusCode(HttpStatus.OK);
         response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
         response.getHeaders().setCacheControl("no-store");
-        return response.writeWith(Mono.fromSupplier(() -> response.bufferFactory().wrap(list.toString().getBytes(StandardCharsets.UTF_8)))
-                .doOnDiscard(DataBuffer.class, DataBufferUtils::release));
+        Mono<DataBuffer> body = Mono.fromSupplier(() -> response.bufferFactory().wrap(list.toString().getBytes(StandardCharsets.UTF_8)));
+        if (Objects.nonNull(inherited)) {
+            body = body.doOnNext(ignored -> inherited.downstreamFlushed());
+        }
+        return response.writeWith(body.doOnDiscard(DataBuffer.class, DataBufferUtils::release));
     }
 
     private Mono<Void> forwardNative(final ServerWebExchange exchange, final AiProxyHandle handle, final AiRequestObservation observation) {

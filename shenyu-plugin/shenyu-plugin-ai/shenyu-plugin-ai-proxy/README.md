@@ -739,7 +739,7 @@ body patches and caller-supplied fallback configuration are incompatible with th
 ### Model discovery
 
 Set `"modelDiscoveryEnabled": true` alongside `modelRouting` on a converted selector
-and match `GET /v1/models` with the same selector and authentication rules as chat.
+and match `GET /v1/models` or `GET /v1/models/` with the same selector and authentication rules as chat.
 Discovery is off by default. The caller needs a verified tenant and subject.
 For the example above, `team-a` can discover `chat` while a suitable target is available.
 
@@ -748,10 +748,16 @@ For the example above, `team-a` can discover `chat` while a suitable target is a
 ```
 
 The gateway lists aliases in sorted order using the selector protocol (OpenAI chat
-by default), text capabilities, prompt restrictions, available credentials and
-current cooldowns. It sends no provider request and preserves the routing order.
-A caller with no eligible aliases receives an empty `data` array. Responses use
-`Cache-Control: no-store`.
+by default), `TEXT_INPUT` and `TEXT_OUTPUT` capabilities, prompt restrictions,
+available credentials and current cooldowns. The list is independent of the selector's
+`stream` default. Chat checks `STREAMING` when the effective request uses streaming.
+An unregistered protocol returns `503`. A caller with no eligible aliases receives
+an empty `data` array. List responses use `Cache-Control: no-store`.
+
+Discovery preserves the routing order and skips provider calls and AI Proxy's LLM
+metrics. If Agent Gateway already classified the route as LLM traffic, its own
+request metrics include discovery. Evaluation sampling skips all events with
+zero model attempts.
 
 ### Target availability and policy updates
 

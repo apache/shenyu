@@ -662,6 +662,7 @@ public class AiProxyHandle {
         AiProxyHandle that = (AiProxyHandle) o;
         return Objects.equals(provider, that.provider)
                 && modelDiscoveryEnabled == that.modelDiscoveryEnabled
+                && Objects.equals(modelRouting, that.modelRouting)
                 && Objects.equals(mode, that.mode)
                 && Objects.equals(stripPrefix, that.stripPrefix)
                 && Objects.equals(baseUrl, that.baseUrl)
@@ -682,8 +683,8 @@ public class AiProxyHandle {
 
     @Override
     public int hashCode() {
-        return Objects.hash(provider, mode, stripPrefix, baseUrl, apiKey, credentialRef, credentialVersion, model, temperature, maxTokens, stream, fallbackConfig,
-                requestBodyOverrides, requestBodyForceOverride, dynamicFallbackEnabled, fallbackTargets, proxyEnabled);
+        return Objects.hash(provider, modelDiscoveryEnabled, modelRouting, mode, stripPrefix, baseUrl, apiKey, credentialRef, credentialVersion,
+                model, temperature, maxTokens, stream, fallbackConfig, dynamicFallbackEnabled, fallbackTargets, requestBodyOverrides, requestBodyForceOverride, proxyEnabled);
     }
 
     @Override

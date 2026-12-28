@@ -74,9 +74,23 @@ final class AiProxyHandleTest {
         assertFalse(legacy.isModelDiscoveryEnabled());
         assertTrue(enabled.isModelDiscoveryEnabled());
         assertNotEquals(legacy, enabled);
+        assertNotEquals(legacy.hashCode(), enabled.hashCode());
         assertThrows(IllegalArgumentException.class, () -> AiProxyHandle.fromSelectorHandle("{\"modelDiscoveryEnabled\":true}"));
         assertThrows(IllegalArgumentException.class, () -> AiProxyHandle.fromSelectorHandle(
                 "{" + policy + ",\"mode\":\"passthrough\",\"baseUrl\":\"https://vendor.example\",\"modelDiscoveryEnabled\":true}"));
+    }
+
+    @Test
+    void equalityAndHashCodeIncludeTheRoutingPolicy() {
+        String source = "{\"modelRouting\":{\"revision\":1,\"targets\":{},\"tenants\":{}}}";
+        AiProxyHandle first = AiProxyHandle.fromSelectorHandle(source);
+        AiProxyHandle second = AiProxyHandle.fromSelectorHandle(source);
+        assertEquals(first, second);
+        assertEquals(first.hashCode(), second.hashCode());
+
+        second.setModelRouting(new AiModelRoutingPolicy(2, Map.of(), Map.of()));
+        assertNotEquals(first, second);
+        assertNotEquals(first.hashCode(), second.hashCode());
     }
 
     @Test
