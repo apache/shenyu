@@ -154,9 +154,7 @@ public final class PluginInventoryCollector implements SectionCollector {
             Map<String, Object> root = buildPayload(enabledLegacy, legacyInventory, installed, installedInventory, executionPath);
             String redactedJson = redactor.redactJson(GsonUtils.getInstance().toJson(root));
             byte[] payload = redactedJson.getBytes(StandardCharsets.UTF_8);
-            if (linked && version != retirement.version()) {
-                retirement.stripReferences(legacyInventory);
-                retirement.stripReferences(installedInventory);
+            if (stripInvalidReferences(linked, version, legacyInventory, installedInventory)) {
                 linked = false;
                 continue;
             }
@@ -177,6 +175,17 @@ public final class PluginInventoryCollector implements SectionCollector {
                         "inventory byte budget too small");
             }
         }
+    }
+
+    private boolean stripInvalidReferences(final boolean linked, final long version,
+                                           final List<Map<String, Object>> legacyInventory,
+                                           final List<Map<String, Object>> installedInventory) {
+        if (!linked || version == retirement.version()) {
+            return false;
+        }
+        retirement.stripReferences(legacyInventory);
+        retirement.stripReferences(installedInventory);
+        return true;
     }
 
     private List<ShenyuPlugin> resolveInstalled(final List<ShenyuPlugin> enabledLegacy) {
