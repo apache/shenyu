@@ -84,17 +84,20 @@ public class CookieValueParameterProcessorTest {
     }
 
     @Test
-    public void omitsAbsentOptionalCookieWithoutChangingOtherCookies() {
+    public void processArgumentOmitsAbsentOptionalCookieTest() {
         final CookieValue cookie = localeCookie(false, ValueConstants.DEFAULT_NONE);
-        headers.put(HttpHeaders.COOKIE, Collections.singletonList("session=one"));
 
+        assertTrue(processor.processArgument(request, cookie, null));
+        assertTrue(headers.isEmpty());
+
+        headers.put(HttpHeaders.COOKIE, Collections.singletonList("session=one"));
         assertTrue(processor.processArgument(request, cookie, null));
         assertEquals(Collections.singletonList("session=one"), headers.get(HttpHeaders.COOKIE));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"null", "", "en"})
-    public void preservesExplicitOptionalCookieValues(final String value) {
+    public void processArgumentPreservesExplicitOptionalCookieValuesTest(final String value) {
         final CookieValue cookie = localeCookie(false, ValueConstants.DEFAULT_NONE);
 
         processor.processArgument(request, cookie, value);
@@ -102,7 +105,7 @@ public class CookieValueParameterProcessorTest {
     }
 
     @Test
-    public void omitsAbsentCookieWithDefaultValue() {
+    public void processArgumentOmitsAbsentCookieWithDefaultValueTest() {
         final CookieValue cookie = localeCookie(true, "en");
 
         assertTrue(processor.processArgument(request, cookie, null));
@@ -110,10 +113,11 @@ public class CookieValueParameterProcessorTest {
     }
 
     @Test
-    public void preservesNullForRequiredCookieWithoutDefault() {
+    public void processArgumentNullForRequiredCookieWithoutDefaultTest() {
         final CookieValue cookie = localeCookie(true, ValueConstants.DEFAULT_NONE);
 
         processor.processArgument(request, cookie, null);
+        // This documents legacy SDK behavior for required cookies, outside the scope of #9448 item 10.
         assertEquals(Collections.singletonList("locale=null"), headers.get(HttpHeaders.COOKIE));
     }
 
