@@ -456,7 +456,8 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
             }
             return JSON.createObjectNode();
         }
-        String contentType = header(response, CONTENT_TYPE_HEADER).split(";")[0].trim();
+        String contentType = RemoteMcpHttpSupport.parseMediaType(
+                response.headers().getOrDefault(CONTENT_TYPE_HEADER.toLowerCase(Locale.ROOT), List.of()));
         ObjectNode envelope = RemoteMcpHttpSupport.decodeEnvelope(response.body(), contentType, false);
         validateEnvelope(envelope, id);
         synchronized (sessionLock) {
