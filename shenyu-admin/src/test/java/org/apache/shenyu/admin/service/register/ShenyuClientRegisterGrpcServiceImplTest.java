@@ -18,28 +18,41 @@
 package org.apache.shenyu.admin.service.register;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.model.entity.MetaDataDO;
 import org.apache.shenyu.admin.model.entity.SelectorDO;
+import org.apache.shenyu.admin.service.DiscoveryUpstreamService;
+import org.apache.shenyu.admin.service.SelectorService;
+import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.service.impl.MetaDataServiceImpl;
+import org.apache.shenyu.admin.utils.CommonUpstreamUtils;
+import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.selector.GrpcUpstream;
 import org.apache.shenyu.common.dto.convert.selector.TarsUpstream;
+import org.apache.shenyu.common.enums.ConfigGroupEnum;
+import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.common.utils.PluginNameAdapter;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
 import org.apache.shenyu.register.common.dto.URIRegisterDTO;
 import org.apache.shenyu.register.common.enums.EventType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
@@ -52,6 +65,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
     
@@ -226,5 +240,83 @@ public final class ShenyuClientRegisterGrpcServiceImplTest {
 
         verify(service, never()).cancelPendingRegistration(any(), any(), any());
         verify(service).executeRegistrationTransaction(any());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testOfflineRemovesUpstreamFromSelectorHandle() {
+        final String namespace = "namespace";
+        final String selectorName = "selector";
+        final String pluginName = PluginNameAdapter.rpcTypeAdapter(shenyuClientRegisterGrpcService.rpcType());
+        final GrpcUpstream removed = CommonUpstreamUtils.buildDefaultGrpcUpstream("localhost", 8090, namespace);
+        final GrpcUpstream kept = CommonUpstreamUtils.buildDefaultGrpcUpstream("localhost", 8091, namespace);
+        final SelectorDO selectorDO = new SelectorDO();
+        selectorDO.setId("selector-id");
+        selectorDO.setSelectorName(selectorName);
+        selectorDO.setNamespaceId(namespace);
+        selectorDO.setHandle(GsonUtils.getInstance().toJson(List.of(removed, kept)));
+        final SelectorData selectorData = new SelectorData();
+        selectorData.setId("selector-id");
+        selectorData.setName(selectorName);
+        final SelectorService selectorService = mock(SelectorService.class);
+        when(selectorService.findByNameAndPluginNameAndNamespaceIdForUpdate(selectorName, pluginName, namespace)).thenReturn(selectorDO);
+        when(selectorService.buildByNameAndPluginNameAndNamespaceId(selectorName, pluginName, namespace)).thenReturn(selectorData);
+        final DiscoveryUpstreamService discoveryUpstreamService = mock(DiscoveryUpstreamService.class);
+        when(discoveryUpstreamService.findBySelectorId("selector-id")).thenReturn(Collections.emptyList());
+        final ApplicationEventPublisher eventPublisher = mock(ApplicationEventPublisher.class);
+        ReflectionTestUtils.setField(shenyuClientRegisterGrpcService, "selectorService", selectorService);
+        ReflectionTestUtils.setField(shenyuClientRegisterGrpcService, "discoveryUpstreamService", discoveryUpstreamService);
+        ReflectionTestUtils.setField(shenyuClientRegisterGrpcService, "eventPublisher", eventPublisher);
+        ReflectionTestUtils.setField(shenyuClientRegisterGrpcService, "registrationFencingGuard", mock(RegistrationFencingGuard.class));
+        final List<URIRegisterDTO> offlineList = List.of(URIRegisterDTO.builder()
+                .host("localhost").port(8090).namespaceId(namespace).build());
+
+        shenyuClientRegisterGrpcService.offlineWithoutFallback(selectorName, offlineList, namespace);
+
+        final List<GrpcUpstream> remaining = GsonUtils.getInstance().fromCurrentList(selectorDO.getHandle(), GrpcUpstream.class);
+        assertEquals(1, remaining.size());
+        assertEquals(kept.getUpstreamUrl(), remaining.get(0).getUpstreamUrl());
+        verify(selectorService).updateSelectiveForRegistration(selectorDO);
+        verify(discoveryUpstreamService).deleteBySelectorIdAndUrl("selector-id", removed.getUpstreamUrl());
+        final ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher, times(2)).publishEvent(eventCaptor.capture());
+        final DataChangedEvent selectorEvent = eventCaptor.getAllValues().stream()
+                .filter(event -> ConfigGroupEnum.SELECTOR == event.getGroupKey()).findFirst().orElseThrow();
+        assertEquals(DataEventTypeEnum.UPDATE, ReflectionTestUtils.invokeMethod(selectorEvent, "getEventType"));
+        final List<SelectorData> selectorDataList = (List<SelectorData>) selectorEvent.getSource();
+        assertEquals(1, selectorDataList.size());
+        assertEquals(selectorDO.getHandle(), selectorDataList.get(0).getHandle());
+        assertTrue(eventCaptor.getAllValues().stream().anyMatch(event -> ConfigGroupEnum.DISCOVER_UPSTREAM == event.getGroupKey()));
+    }
+
+    @Test
+    public void testOfflineUnknownAddressKeepsSelectorHandle() {
+        final String namespace = "namespace";
+        final String selectorName = "selector";
+        final String pluginName = PluginNameAdapter.rpcTypeAdapter(shenyuClientRegisterGrpcService.rpcType());
+        final GrpcUpstream first = CommonUpstreamUtils.buildDefaultGrpcUpstream("localhost", 8090, namespace);
+        final GrpcUpstream second = CommonUpstreamUtils.buildDefaultGrpcUpstream("localhost", 8091, namespace);
+        final SelectorDO selectorDO = new SelectorDO();
+        selectorDO.setId("selector-id");
+        selectorDO.setSelectorName(selectorName);
+        selectorDO.setNamespaceId(namespace);
+        final String originalHandle = GsonUtils.getInstance().toJson(List.of(first, second));
+        selectorDO.setHandle(originalHandle);
+        final SelectorService selectorService = mock(SelectorService.class);
+        when(selectorService.findByNameAndPluginNameAndNamespaceIdForUpdate(selectorName, pluginName, namespace)).thenReturn(selectorDO);
+        when(selectorService.buildByNameAndPluginNameAndNamespaceId(selectorName, pluginName, namespace)).thenReturn(new SelectorData());
+        final DiscoveryUpstreamService discoveryUpstreamService = mock(DiscoveryUpstreamService.class);
+        when(discoveryUpstreamService.findBySelectorId("selector-id")).thenReturn(Collections.emptyList());
+        ReflectionTestUtils.setField(shenyuClientRegisterGrpcService, "selectorService", selectorService);
+        ReflectionTestUtils.setField(shenyuClientRegisterGrpcService, "discoveryUpstreamService", discoveryUpstreamService);
+        ReflectionTestUtils.setField(shenyuClientRegisterGrpcService, "eventPublisher", mock(ApplicationEventPublisher.class));
+        ReflectionTestUtils.setField(shenyuClientRegisterGrpcService, "registrationFencingGuard", mock(RegistrationFencingGuard.class));
+
+        shenyuClientRegisterGrpcService.offlineWithoutFallback(selectorName, List.of(URIRegisterDTO.builder()
+                .host("localhost").port(8099).namespaceId(namespace).build()), namespace);
+
+        final List<GrpcUpstream> remaining = GsonUtils.getInstance().fromCurrentList(selectorDO.getHandle(), GrpcUpstream.class);
+        assertEquals(2, remaining.size());
+        assertEquals(originalHandle, selectorDO.getHandle());
     }
 }

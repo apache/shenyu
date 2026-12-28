@@ -33,6 +33,7 @@ import org.apache.shenyu.admin.service.SelectorService;
 import org.apache.shenyu.admin.utils.CommonUpstreamUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
+import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.impl.WebSocketRuleHandle;
 import org.apache.shenyu.common.dto.convert.selector.WebSocketUpstream;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
@@ -130,6 +131,7 @@ public class ShenyuClientRegisterWebSocketServiceImpl extends AbstractContextPat
                 .filter(dto -> Objects.nonNull(dto.getPort()) && StringUtils.isNotBlank(dto.getHost()))
                 .collect(Collectors.toList());
         if (CollectionUtils.isNotEmpty(validOfflineUrl)) {
+            removeOfflineUpstreamsFromHandle(selectorDO, selectorName, pluginName, namespaceId, validOfflineUrl);
             for (URIRegisterDTO offlineUrl : validOfflineUrl) {
                 WebSocketUpstream webSocketUpstream = CommonUpstreamUtils.buildWebSocketUpstream(offlineUrl.getProtocol(), offlineUrl.getHost(), offlineUrl.getPort(), offlineUrl.getNamespaceId());
                 removeDiscoveryUpstream(selectorDO.getId(), webSocketUpstream.getUrl());
@@ -138,6 +140,25 @@ public class ShenyuClientRegisterWebSocketServiceImpl extends AbstractContextPat
             getEventPublisher().publishEvent(new DataChangedEvent(ConfigGroupEnum.DISCOVER_UPSTREAM, DataEventTypeEnum.UPDATE, Collections.singletonList(discoverySyncData)));
         }
         return Constants.SUCCESS;
+    }
+
+    private void removeOfflineUpstreamsFromHandle(final SelectorDO selectorDO, final String selectorName, final String pluginName,
+                                                  final String namespaceId, final List<URIRegisterDTO> offlineList) {
+        List<WebSocketUpstream> needToRemove = offlineList.stream()
+                .map(dto -> CommonUpstreamUtils.buildWebSocketUpstream(dto.getProtocol(), dto.getHost(), dto.getPort(), dto.getNamespaceId()))
+                .collect(Collectors.toList());
+        List<WebSocketUpstream> existList = GsonUtils.getInstance().fromCurrentList(selectorDO.getHandle(), WebSocketUpstream.class);
+        if (CollectionUtils.isEmpty(existList)) {
+            return;
+        }
+        existList.removeIf(existing -> needToRemove.stream().anyMatch(removed -> sameUpstreamIdentity(existing, removed)));
+        final String handler = GsonUtils.getInstance().toJson(existList);
+        selectorDO.setHandle(handler);
+        SelectorService selectorService = getSelectorService();
+        SelectorData selectorData = selectorService.buildByNameAndPluginNameAndNamespaceId(selectorName, pluginName, namespaceId);
+        selectorData.setHandle(handler);
+        selectorService.updateSelectiveForRegistration(selectorDO);
+        getEventPublisher().publishEvent(new DataChangedEvent(ConfigGroupEnum.SELECTOR, DataEventTypeEnum.UPDATE, Collections.singletonList(selectorData)));
     }
 
 }
