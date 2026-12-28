@@ -93,7 +93,10 @@ public final class RuleApplicationTracker {
     }
 
     /**
-     * Application status visible to operators.
+     * Result observed for one rule update and gateway session.
+     * A FAILED update may already have changed the local rule cache and does not imply rollback.
+     * A disconnected session can remain UNKNOWN for this update even after the gateway
+     * reconnects and successfully resynchronizes its rules.
      */
     public enum State {
         PENDING, APPLIED, FAILED, UNKNOWN, UNSUPPORTED
