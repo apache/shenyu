@@ -22,14 +22,21 @@ import org.apache.shenyu.plugin.api.context.ShenyuContextDecorator;
 import org.apache.shenyu.plugin.base.handler.DiscoveryUpstreamDataHandler;
 import org.apache.shenyu.plugin.base.handler.MetaDataHandler;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
+import org.apache.shenyu.plugin.base.lifecycle.ResourceRetirementSource;
 import org.apache.shenyu.plugin.grpc.GrpcPlugin;
+import org.apache.shenyu.plugin.grpc.cache.GrpcRetirement;
 import org.apache.shenyu.plugin.grpc.context.GrpcShenyuContextDecorator;
 import org.apache.shenyu.plugin.grpc.handler.GrpcDiscoveryUpstreamDataHandler;
 import org.apache.shenyu.plugin.grpc.handler.GrpcMetaDataHandler;
 import org.apache.shenyu.plugin.grpc.handler.GrpcPluginDataHandler;
+import org.springframework.beans.factory.ListableBeanFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
+
+import java.util.Objects;
 
 /**
  * The type grpc plugin configuration.
@@ -38,6 +45,34 @@ import org.springframework.context.annotation.Configuration;
 @ConditionalOnProperty(value = {"shenyu.plugins.grpc.enabled"}, havingValue = "true", matchIfMissing = true)
 public class GrpcPluginConfiguration {
 
+    private final GrpcRetirement retirement;
+
+    public GrpcPluginConfiguration() {
+        retirement = null;
+    }
+
+    @Autowired
+    public GrpcPluginConfiguration(final ListableBeanFactory factory, final Environment environment) {
+        if (!"true".equalsIgnoreCase(environment.getProperty("shenyu.diagnostics.enabled"))) {
+            retirement = null;
+            return;
+        }
+        Class<ResourceRetirementSource.References> type = ResourceRetirementSource.References.class;
+        String[] names = factory.getBeanNamesForType(type, true, false);
+        retirement = names.length == 1 ? new GrpcRetirement(factory.getBean(names[0], type)) : null;
+    }
+
+    /**
+     * Expose the optional resource owner to the gateway diagnostics.
+     *
+     * @return context-local observations
+     */
+    @Bean
+    @ConditionalOnProperty(name = "shenyu.diagnostics.enabled", havingValue = "true")
+    public GrpcRetirement grpcRetirement() {
+        return retirement;
+    }
+
     /**
      * grpc plugin.
      *
@@ -45,7 +80,11 @@ public class GrpcPluginConfiguration {
      */
     @Bean
     public ShenyuPlugin grpcPlugin() {
-        return new GrpcPlugin();
+        GrpcPlugin plugin = new GrpcPlugin(retirement);
+        if (Objects.nonNull(retirement)) {
+            retirement.bind(plugin);
+        }
+        return plugin;
     }
 
     /**
@@ -55,7 +94,7 @@ public class GrpcPluginConfiguration {
      */
     @Bean
     public PluginDataHandler grpcPluginDataHandler() {
-        return new GrpcPluginDataHandler();
+        return new GrpcPluginDataHandler(retirement);
     }
 
     /**
@@ -65,7 +104,7 @@ public class GrpcPluginConfiguration {
      */
     @Bean
     public DiscoveryUpstreamDataHandler grpcDiscoveryUpstreamDataHandler() {
-        return new GrpcDiscoveryUpstreamDataHandler();
+        return new GrpcDiscoveryUpstreamDataHandler(retirement);
     }
 
 

@@ -19,7 +19,9 @@ package org.apache.shenyu.web.diagnostics;
 
 import org.apache.shenyu.common.config.ssl.TlsCertificateCatalog;
 import org.apache.shenyu.plugin.base.cache.DivideEligibilityEvidence;
+import org.apache.shenyu.plugin.base.lifecycle.ResourceRetirementSource;
 import org.apache.shenyu.web.handler.ShenyuWebHandler;
+import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -27,6 +29,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Wires the opt-in gateway diagnostic bundle facility.
@@ -43,11 +46,30 @@ public class DiagnosticsConfiguration {
     /**
      * Creates the optional recorder.
      *
+     * @param redactor shared digest policy
      * @return diagnostics owned by this gateway context
      */
     @Bean
-    public ConfigLifecycleEvidence configLifecycleEvidence() {
-        return new ConfigLifecycleEvidence();
+    public ConfigLifecycleEvidence configLifecycleEvidence(final DiagnosticRedactor redactor) {
+        return new ConfigLifecycleEvidence(redactor);
+    }
+
+    /**
+     * Assemble the optional resource source without loading a transport.
+     *
+     * @param factory local gateway beans
+     * @param evidence current boot identity
+     * @param redactor shared redaction policy
+     * @return resource collector
+     */
+    @Bean
+    ResourceRetirementCollector resourceRetirementCollector(final ListableBeanFactory factory,
+                                                            final ConfigLifecycleEvidence evidence, final DiagnosticRedactor redactor) {
+        Class<ResourceRetirementSource> type = ResourceRetirementSource.class;
+        String[] names = factory.getBeanNamesForType(type, true, false);
+        Object candidate = names.length == 1 ? factory.getBean(names[0]) : null;
+        ResourceRetirementSource source = candidate instanceof ResourceRetirementSource local ? local : null;
+        return new ResourceRetirementCollector(source, evidence, redactor, names.length > 0 && Objects.isNull(source));
     }
 
     /**
@@ -77,13 +99,15 @@ public class DiagnosticsConfiguration {
      * @param webHandler            the gateway web handler
      * @param redactor              the shared redaction policy
      * @param executionPathProvider optional execution path diagnostic provider
+     * @param retirement resource evidence
      * @return the plugin inventory collector
      */
     @Bean
     public PluginInventoryCollector pluginInventoryCollector(final ShenyuWebHandler webHandler,
                                                              final DiagnosticRedactor redactor,
-                                                             final ObjectProvider<ExecutionPathDiagnosticsProvider> executionPathProvider) {
-        return new PluginInventoryCollector(webHandler, redactor, executionPathProvider.getIfAvailable());
+                                                             final ObjectProvider<ExecutionPathDiagnosticsProvider> executionPathProvider,
+                                                             final ResourceRetirementCollector retirement) {
+        return new PluginInventoryCollector(webHandler, redactor, executionPathProvider.getIfAvailable(), retirement);
     }
 
     /**
@@ -96,6 +120,7 @@ public class DiagnosticsConfiguration {
      * @param certificateCatalog       optional TLS certificate catalog
      * @param lifecycleEvidence        the recorder for this application context
      * @param writer                   the archive writer
+     * @param retirement resource evidence
      * @return the bundle service
      */
     @Bean
@@ -105,14 +130,16 @@ public class DiagnosticsConfiguration {
                                                            final ObjectProvider<DivideEligibilityEvidence> evidence,
                                                            final ObjectProvider<TlsCertificateCatalog> certificateCatalog,
                                                            final ConfigLifecycleEvidence lifecycleEvidence,
-                                                           final DiagnosticBundleWriter writer) {
+                                                           final DiagnosticBundleWriter writer,
+                                                           final ResourceRetirementCollector retirement) {
         List<SectionCollector> collectors = List.of(
                 new RuntimeInfoCollector(),
                 pluginInventoryCollector,
-                new EffectiveConfigDigestCollector(redactor),
+                new EffectiveConfigDigestCollector(redactor, retirement),
                 new DivideEligibilityCollector(evidence.getIfAvailable()),
                 new TlsCertificateCollector(certificateCatalog.getIfAvailable()),
-                new ConfigLifecycleCollector(lifecycleEvidence, redactor));
+                new ConfigLifecycleCollector(lifecycleEvidence, redactor),
+                retirement);
         return new DiagnosticBundleService(collectors, properties, writer);
     }
 }

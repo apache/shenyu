@@ -85,6 +85,8 @@ public final class PluginInventoryCollector implements SectionCollector {
 
     private final ShenyuWebHandler webHandler;
 
+    private final ResourceRetirementCollector retirement;
+
     private final DiagnosticRedactor redactor;
 
     private final ExecutionPathDiagnosticsProvider executionPathProvider;
@@ -109,6 +111,12 @@ public final class PluginInventoryCollector implements SectionCollector {
     public PluginInventoryCollector(final ShenyuWebHandler webHandler,
                                     final DiagnosticRedactor redactor,
                                     final ExecutionPathDiagnosticsProvider executionPathProvider) {
+        this(webHandler, redactor, executionPathProvider, null);
+    }
+
+    PluginInventoryCollector(final ShenyuWebHandler webHandler, final DiagnosticRedactor redactor,
+                             final ExecutionPathDiagnosticsProvider executionPathProvider, final ResourceRetirementCollector retirement) {
+        this.retirement = retirement;
         this.webHandler = Objects.requireNonNull(webHandler, "webHandler must not be null");
         this.redactor = Objects.isNull(redactor) ? new DiagnosticRedactor() : redactor;
         this.executionPathProvider = executionPathProvider;
@@ -126,6 +134,8 @@ public final class PluginInventoryCollector implements SectionCollector {
         if (budget.shouldStop()) {
             return DiagnosticSection.of(NAME, SectionStatus.SKIPPED, observedAt, 0L, "budget exhausted before start");
         }
+        final long version = Objects.isNull(retirement) ? 0 : retirement.version();
+        boolean linked = Objects.nonNull(retirement);
         List<ShenyuPlugin> enabledLegacy = safeList(webHandler.getPlugins());
         List<ShenyuPlugin> installed = resolveInstalled(enabledLegacy);
         Set<String> enabledNames = enabledLegacy.stream()
@@ -144,6 +154,12 @@ public final class PluginInventoryCollector implements SectionCollector {
             Map<String, Object> root = buildPayload(enabledLegacy, legacyInventory, installed, installedInventory, executionPath);
             String redactedJson = redactor.redactJson(GsonUtils.getInstance().toJson(root));
             byte[] payload = redactedJson.getBytes(StandardCharsets.UTF_8);
+            if (linked && version != retirement.version()) {
+                retirement.stripReferences(legacyInventory);
+                retirement.stripReferences(installedInventory);
+                linked = false;
+                continue;
+            }
             if (payload.length <= budget.maxBytes()) {
                 if (!complete) {
                     return DiagnosticSection.truncated(NAME, observedAt, elapsedMs(startNanos), payload,
@@ -298,6 +314,9 @@ public final class PluginInventoryCollector implements SectionCollector {
 
     private Map<String, Object> describe(final ShenyuPlugin plugin) {
         Map<String, Object> entry = new LinkedHashMap<>();
+        if (Objects.nonNull(retirement)) {
+            retirement.identify(plugin, entry);
+        }
         String named = resolveName(plugin);
         String implementation = plugin.getClass().getName();
         entry.put("name", sanitizeBounded(named, MAX_PLUGIN_NAME_LENGTH));

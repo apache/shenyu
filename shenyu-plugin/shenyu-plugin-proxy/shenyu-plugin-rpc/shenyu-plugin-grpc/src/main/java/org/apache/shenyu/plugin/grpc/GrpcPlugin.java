@@ -38,6 +38,7 @@ import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.grpc.cache.ApplicationConfigCache;
 import org.apache.shenyu.plugin.grpc.cache.GrpcClientCache;
 import org.apache.shenyu.plugin.grpc.cache.GrpcExtInfo;
+import org.apache.shenyu.plugin.grpc.cache.GrpcRetirement;
 import org.apache.shenyu.plugin.grpc.client.ShenyuGrpcClient;
 import org.apache.shenyu.plugin.grpc.context.GrpcConstants;
 import org.apache.shenyu.plugin.grpc.proto.ShenyuGrpcResponse;
@@ -63,6 +64,16 @@ public class GrpcPlugin extends AbstractShenyuPlugin {
     public static final Context.Key<Map<String, String>> RPC_CONTEXT_KEY = Context.key("shenyuRpcContext");
 
     private static final Logger LOG = LoggerFactory.getLogger(GrpcPlugin.class);
+
+    private final GrpcRetirement retirement;
+
+    public GrpcPlugin() {
+        this(null);
+    }
+
+    public GrpcPlugin(final GrpcRetirement retirement) {
+        this.retirement = retirement;
+    }
     
     @Override
     protected String getRawPath(final ServerWebExchange exchange) {
@@ -94,7 +105,8 @@ public class GrpcPlugin extends AbstractShenyuPlugin {
 
     private Mono<Void> invoke(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector,
                               final RuleData rule, final MetaData metaData) {
-        ShenyuGrpcClient client = GrpcClientCache.getGrpcClient(selector.getId());
+        ShenyuGrpcClient client = Objects.isNull(retirement) ? GrpcClientCache.getGrpcClient(selector.getId())
+                : GrpcClientCache.getGrpcClient(selector, retirement);
         if (Objects.isNull(client)) {
             exchange.getResponse().setStatusCode(HttpStatus.INTERNAL_SERVER_ERROR);
             Object error = ShenyuResultWrap.error(exchange, ShenyuResultEnum.GRPC_CLIENT_NULL);

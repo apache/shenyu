@@ -48,7 +48,7 @@ public abstract class AbstractDiscoveryUpstreamDataHandler<T> implements Discove
         } else {
             submitUpstreamData(selectorId, grayUpstreamList);
         }
-        afterSubmitUpstreamData(selectorId);
+        afterSubmitUpstreamData(selectorId, discoverySyncData);
     }
 
     @Override
@@ -66,6 +66,16 @@ public abstract class AbstractDiscoveryUpstreamDataHandler<T> implements Discove
     protected abstract void submitUpstreamData(String selectorId, List<T> upstreamList);
 
     protected abstract void removeUpstreamData(String selectorId);
+
+    /**
+     * Preserve the original callback scope for handlers that observe publication.
+     *
+     * @param selectorId selector identifier
+     * @param data original discovery update
+     */
+    protected void afterSubmitUpstreamData(final String selectorId, final DiscoverySyncData data) {
+        afterSubmitUpstreamData(selectorId);
+    }
 
     protected void afterSubmitUpstreamData(final String selectorId) {
     }

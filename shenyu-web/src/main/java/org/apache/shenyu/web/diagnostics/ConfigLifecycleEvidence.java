@@ -24,6 +24,7 @@ import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
+import org.apache.shenyu.plugin.base.lifecycle.ResourceRetirementSource;
 import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder;
 
 import javax.crypto.Mac;
@@ -46,7 +47,9 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.concurrent.atomic.LongAdder;
 
 /** Per-context bounded evidence. No DTO, exception or application future is retained. */
-public final class ConfigLifecycleEvidence implements ConfigLifecycleRecorder, AutoCloseable {
+public final class ConfigLifecycleEvidence implements ConfigLifecycleRecorder, ResourceRetirementSource.References, AutoCloseable {
+
+    private static final String REF_KEY = "ref";
 
     private static final String REF_REASON = "refReason";
 
@@ -64,9 +67,13 @@ public final class ConfigLifecycleEvidence implements ConfigLifecycleRecorder, A
 
     private static final int MAX_LABEL = 64;
 
+    private static final int MAX_HANDLE = 65536;
+
     private static final int MAX_ID = 256;
 
     private static final String ALGORITHM = "HmacSHA256";
+
+    private final DiagnosticRedactor redactor;
 
     private final long started = System.currentTimeMillis();
 
@@ -101,12 +108,40 @@ public final class ConfigLifecycleEvidence implements ConfigLifecycleRecorder, A
     private volatile boolean closed;
 
     public ConfigLifecycleEvidence() {
+        this(new DiagnosticRedactor());
+    }
+
+    ConfigLifecycleEvidence(final DiagnosticRedactor redactor) {
+        this.redactor = redactor;
         counts.put("PLUGIN", new Counts());
         counts.put("SELECTOR", new Counts());
         counts.put("RULE", new Counts());
         byte[] bytes = new byte[KEY_BYTES];
         new SecureRandom().nextBytes(bytes);
         key = new SecretKeySpec(bytes, ALGORITHM);
+    }
+
+    String bootId() {
+        return boot;
+    }
+
+    @Override
+    public String selectorRef(final String namespace, final String plugin, final String id) {
+        if (closed || Objects.isNull(namespace) || namespace.isBlank()) {
+            return null;
+        }
+        Map<String, Object> entry = new LinkedHashMap<>();
+        try {
+            reference(new String[]{ConfigGroupEnum.SELECTOR.name(), namespace, plugin, null, id}, id, entry, REF_KEY);
+            return (String) entry.get(REF_KEY);
+        } catch (GeneralSecurityException ignored) {
+            return null;
+        }
+    }
+
+    @Override
+    public String handleDigest(final String handle) {
+        return Objects.nonNull(handle) && handle.length() <= MAX_HANDLE ? redactor.digest(handle) : "";
     }
 
     @Override
@@ -270,7 +305,7 @@ public final class ConfigLifecycleEvidence implements ConfigLifecycleRecorder, A
         }
         String parent = data instanceof RuleData rule ? rule.getSelectorId() : null;
         String[] parts = {kind, data.getNamespaceId(), plugin, parent, data.getId()};
-        reference(parts, data.getId(), entry, "ref");
+        reference(parts, data.getId(), entry, REF_KEY);
     }
 
     private void reference(final String[] parts, final String id, final Map<String, Object> entry, final String field) throws GeneralSecurityException {

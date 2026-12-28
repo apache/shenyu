@@ -26,6 +26,7 @@ import org.apache.shenyu.plugin.base.handler.AbstractDiscoveryUpstreamDataHandle
 import org.apache.shenyu.plugin.base.utils.UpstreamProps;
 import org.apache.shenyu.plugin.grpc.cache.ApplicationConfigCache;
 import org.apache.shenyu.plugin.grpc.cache.GrpcClientCache;
+import org.apache.shenyu.plugin.grpc.cache.GrpcRetirement;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.util.ObjectUtils;
@@ -43,6 +44,16 @@ import java.util.stream.Collectors;
 public class GrpcDiscoveryUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHandler<GrpcUpstream> {
 
     private static final Logger LOG = LoggerFactory.getLogger(GrpcDiscoveryUpstreamDataHandler.class);
+
+    private final GrpcRetirement retirement;
+
+    public GrpcDiscoveryUpstreamDataHandler() {
+        this(null);
+    }
+
+    public GrpcDiscoveryUpstreamDataHandler(final GrpcRetirement retirement) {
+        this.retirement = retirement;
+    }
 
     @Override
     public void handlerDiscoveryUpstreamData(final DiscoverySyncData discoverySyncData) {
@@ -83,6 +94,15 @@ public class GrpcDiscoveryUpstreamDataHandler extends AbstractDiscoveryUpstreamD
     @Override
     protected void submitUpstreamData(final String selectorId, final List<GrpcUpstream> upstreamList) {
         ApplicationConfigCache.getInstance().handlerUpstream(selectorId, upstreamList);
+    }
+
+    @Override
+    protected void afterSubmitUpstreamData(final String selectorId, final DiscoverySyncData data) {
+        if (Objects.isNull(retirement)) {
+            afterSubmitUpstreamData(selectorId);
+        } else if (!ObjectUtils.isEmpty(ApplicationConfigCache.getInstance().getGrpcUpstreamListCache(selectorId))) {
+            retirement.initialize(selectorId, data.getNamespaceId());
+        }
     }
 
     @Override
