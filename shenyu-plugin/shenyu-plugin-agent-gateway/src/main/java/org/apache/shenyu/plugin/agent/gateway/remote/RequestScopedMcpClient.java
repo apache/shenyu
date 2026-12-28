@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.agent.gateway.remote;
 
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.modelcontextprotocol.common.McpTransportContext;
@@ -237,9 +238,16 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
     public Mono<McpSchema.ListToolsResult> listTools(final String cursor) {
         return ready().then(
             Mono.defer(() ->
-                request("tools/list", Objects.isNull(cursor) ? Map.of() : Map.of("cursor", cursor), false).map(result ->
-                    JSON.convertValue(result, McpSchema.ListToolsResult.class)
-                )
+                request("tools/list", Objects.isNull(cursor) ? Map.of() : Map.of("cursor", cursor), false).map(result -> {
+                    JsonNode tools = result.path("tools");
+                    if (!tools.isArray() || result.has("nextCursor") && !result.path("nextCursor").isTextual()) {
+                        throw new IllegalArgumentException("Invalid upstream tool page");
+                    }
+                    for (JsonNode tool : tools) {
+                        RemoteMcpHttpSupport.validateRawToolMetadata(tool);
+                    }
+                    return JSON.convertValue(result, McpSchema.ListToolsResult.class);
+                })
             )
         );
     }
