@@ -25,19 +25,23 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Test that the logging configurations leave the shutdown to Spring Boot, which stops logging after the application.
+ * This reads the configurations only. It does not start or stop an application, so it does not cover that order.
  */
 class LoggingShutdownTest {
 
     @TempDir
     private Path logHome;
 
+    // the logback.xml files of Admin, shenyu-bootstrap and their distributions, a new one belongs here too
     @ParameterizedTest
     @ValueSource(strings = {
         "shenyu-admin/src/main/resources",
@@ -48,12 +52,14 @@ class LoggingShutdownTest {
         "shenyu-dist/shenyu-bootstrap-dist/src/main/resources"
     })
     void testLogbackDoesNotStopItselfDuringTheShutdown(final String directory) throws JoranException {
+        Path file = Path.of("..", directory, "logback.xml");
+        assertTrue(Files.isRegularFile(file), () -> "No logging configuration at " + file.toAbsolutePath().normalize());
         LoggerContext context = new LoggerContext();
         context.putProperty("log.home", logHome.toString());
         JoranConfigurator configurator = new JoranConfigurator();
         configurator.setContext(context);
         try {
-            configurator.doConfigure(Path.of("..", directory, "logback.xml").toFile());
+            configurator.doConfigure(file.toFile());
 
             assertNotNull(context.getLogger("ROOT").iteratorForAppenders().next());
             assertNull(context.getObject(CoreConstants.SHUTDOWN_HOOK_THREAD));

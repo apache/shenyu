@@ -122,6 +122,11 @@ for the admin so that the shutdown hooks can finish before the runtime sends
 `SIGKILL`. The default `docker stop` grace period is 10 seconds and is too short
 for a busy gateway.
 
+Spring Boot stops Logback after it has closed the application, so the log covers
+the whole shutdown. If you set `logging.register-shutdown-hook=false`, nothing
+stops Logback: the shipped `logback.xml` files have no hook of their own, so the
+asynchronous appenders are not flushed and the last lines can be lost.
+
 ### 2.4 JVM option overrides
 
 | Image | Environment variable | Default (unchanged from previous releases) |
@@ -595,8 +600,9 @@ The smoke test checks the following:
 * both images: UID `10001`, a read-only root filesystem while `/tmp` stays
   writable, and `BOOT_JVM`/`ADMIN_JVM` applied (the stub app writes to `/tmp`
   explicitly; the real-dist run exercises the real entrypoint and JVM);
-* `SIGTERM` reaches the JVM, the shutdown hook completes, and the process exits
-  with `0`/`143` instead of being killed with `137`;
+* `SIGTERM` reaches the JVM, the shutdown hook completes (the real-dist run waits
+  for `Graceful shutdown complete` in the log), and the process exits with
+  `0`/`143` instead of being killed with `137`;
 * real-dist mode additionally waits for `/actuator/health` = `UP` and for Docker
   to report the image `HEALTHCHECK` as `healthy`, so a broken healthcheck cannot
   ship silently;
