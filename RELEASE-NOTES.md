@@ -2,7 +2,6 @@
 
 ### Spring Boot 4.2 upgrade
 
-- Apollo Java 2.6.0 includes the [Spring Boot 4.2 bootstrap fix](https://github.com/apolloconfig/apollo-java/pull/152).
 - The Elasticsearch logging plugin now uses Elasticsearch Java API Client
   9.5.7 with the REST 5 transport. If you use this plugin, upgrade your
   Elasticsearch server to a compatible 9.x version before upgrading ShenYu.
@@ -29,6 +28,13 @@
   actions for overlapping routes in staging. A different selector can expose a
   different rule set. Set the same value on all gateway replicas and restart
   them to apply the change.
+
+### Removed Modules
+
+- The Apollo registry, sync data and admin listener artifacts leave the reactor
+  (#7599). The `apollo` type, stored keys and `ApolloPathConstants` compatibility
+  shim are retained, and the replacement artifacts ship from the
+  shenyu-plugin-store. See [the migration guide](docs/plugin-store-apollo.md).
 
 ### Behavior Changes
 

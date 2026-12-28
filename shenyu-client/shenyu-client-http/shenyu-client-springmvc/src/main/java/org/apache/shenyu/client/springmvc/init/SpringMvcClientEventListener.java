@@ -65,6 +65,7 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
 
     private static final Logger LOG = LoggerFactory.getLogger(SpringMvcClientEventListener.class);
 
+    private static final String PLACEHOLDER_PREFIX = "${";
 
     private final Boolean isFull;
 
@@ -98,7 +99,7 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
         RequestMapping requestMapping = AnnotatedElementUtils.findMergedAnnotation(method, RequestMapping.class);
         String produce = requestMapping.produces().length == 0 ? ShenyuClientConstants.MEDIA_TYPE_ALL_VALUE : String.join(",", requestMapping.produces());
         String consume = requestMapping.consumes().length == 0 ? ShenyuClientConstants.MEDIA_TYPE_ALL_VALUE : String.join(",", requestMapping.consumes());
-        String[] values = requestMapping.value();
+        String[] values = Arrays.stream(requestMapping.value()).map(this::resolvePlaceholders).toArray(String[]::new);
         ApiHttpMethodEnum[] apiHttpMethodEnums = HttpApiDocRegistrar.resolveHttpMethods(requestMapping).toArray(new ApiHttpMethodEnum[0]);
         String version = "v0.01";
         return Sextet.with(values, consume, produce, apiHttpMethodEnums, RpcTypeEnum.HTTP, version);
@@ -185,7 +186,7 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
     protected List<String> buildApiSuperPaths(final Class<?> clazz, @Nullable final ShenyuSpringMvcClient beanShenyuClient) {
         final String rootPath = buildRootPath();
         RequestMapping mapping = AnnotatedElementUtils.findMergedAnnotation(clazz, RequestMapping.class);
-        List<String> paths = SpringMvcPaths.resolve(beanShenyuClient, mapping);
+        List<String> paths = SpringMvcPaths.resolve(beanShenyuClient, mapping, this::resolvePlaceholders);
         if (!paths.isEmpty()) {
             return paths.stream().map(path -> formatPath(String.format("%s/%s", rootPath, path))).collect(Collectors.toList());
         }
@@ -267,7 +268,7 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
 
     private List<String> resolvePaths(final Method method, final String superPath, @Nullable final ShenyuSpringMvcClient client) {
         final String contextPath = getContextPath();
-        final List<String> nativePaths = SpringMvcPaths.resolve(client, AnnotatedElementUtils.findMergedAnnotation(method, RequestMapping.class));
+        final List<String> nativePaths = SpringMvcPaths.resolve(client, AnnotatedElementUtils.findMergedAnnotation(method, RequestMapping.class), this::resolvePlaceholders);
         if (!nativePaths.isEmpty()) {
             return joinAll(contextPath, superPath, nativePaths);
         }
@@ -278,6 +279,19 @@ public class SpringMvcClientEventListener extends AbstractContextRefreshedEventL
         return paths.stream()
                 .map(path -> pathJoin(contextPath, superPath, path))
                 .collect(Collectors.toList());
+    }
+
+    private String resolvePlaceholders(final String path) {
+        // Spring MVC maps the resolved path, so the gateway has to register that one too
+        if (!path.contains(PLACEHOLDER_PREFIX)) {
+            return path;
+        }
+        try {
+            return env.resolveRequiredPlaceholders(path);
+        } catch (IllegalArgumentException e) {
+            LOG.warn("The path '{}' is registered with an unresolved placeholder and will not match any request: {}", path, e.getMessage());
+            return env.resolvePlaceholders(path);
+        }
     }
 
     private String formatPath(final String path) {
