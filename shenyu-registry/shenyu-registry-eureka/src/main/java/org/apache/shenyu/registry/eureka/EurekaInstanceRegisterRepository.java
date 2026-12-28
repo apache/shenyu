@@ -50,9 +50,9 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -67,7 +67,11 @@ public class EurekaInstanceRegisterRepository implements ShenyuInstanceRegisterR
 
     private static final Logger LOGGER = LoggerFactory.getLogger(EurekaInstanceRegisterRepository.class);
 
-    private static final String HTTP = "http://";
+    private static final Set<String> HTTP_SCHEMES = Set.of("", "http", "https");
+
+    private static final Set<String> WEB_SOCKET_SCHEMES = Set.of("ws", "wss");
+
+    private static final Set<String> PLAIN_SCHEMES = Set.of("http", "ws");
 
     private EurekaClient eurekaClient;
 
@@ -233,24 +237,51 @@ public class EurekaInstanceRegisterRepository implements ShenyuInstanceRegisterR
     }
 
     /**
-     * An instance is reached through its secure port if that port is enabled. Its metadata may ask for plain
-     * HTTP instead, which needs the other port to be enabled as well.
+     * Decides which port of an instance is used. The port number, the protocol and the URI all follow from it.
+     * It is the enabled port. If both are enabled, it is the secure one, unless the metadata names a plain protocol.
      */
     private boolean isSecure(final InstanceInfo instance) {
         return instance.isPortEnabled(InstanceInfo.PortType.SECURE)
-                && !(instance.isPortEnabled(InstanceInfo.PortType.UNSECURE) && HTTP.equalsIgnoreCase(instance.getMetadata().get("protocol")));
+                && !(instance.isPortEnabled(InstanceInfo.PortType.UNSECURE) && PLAIN_SCHEMES.contains(metadataScheme(instance)));
     }
 
     private int portOf(final InstanceInfo instance) {
-        return isSecure(instance) ? instance.getSecurePort() : instance.getPort();
+        boolean secure = isSecure(instance);
+        int port = secure ? instance.getSecurePort() : instance.getPort();
+        if (port > 0) {
+            return port;
+        }
+        return secure ? 443 : 80;
+    }
+
+    /**
+     * The metadata chooses between HTTP and WebSocket, but it cannot name the protocol of a disabled port.
+     * Any other protocol is passed on as it is.
+     */
+    private String protocolOf(final InstanceInfo instance) {
+        String scheme = metadataScheme(instance);
+        if (HTTP_SCHEMES.contains(scheme)) {
+            return isSecure(instance) ? "https://" : "http://";
+        }
+        if (WEB_SOCKET_SCHEMES.contains(scheme)) {
+            return isSecure(instance) ? "wss://" : "ws://";
+        }
+        return instance.getMetadata().get("protocol");
+    }
+
+    /**
+     * The scheme of the protocol in the metadata, which may be written with or without "://", or an empty string.
+     */
+    private String metadataScheme(final InstanceInfo instance) {
+        String protocol = Objects.toString(instance.getMetadata().get("protocol"), "").trim().toLowerCase(Locale.ROOT);
+        return protocol.endsWith("://") ? protocol.substring(0, protocol.length() - 3) : protocol;
     }
 
     private String buildUpstreamJsonFromInstance(final InstanceInfo instanceInfo) {
         JsonObject upstreamJson = new JsonObject();
         upstreamJson.addProperty("url", addressOf(instanceInfo));
         upstreamJson.addProperty("weight", instanceInfo.getMetadata().get("weight"));
-        String scheme = isSecure(instanceInfo) ? "https://" : HTTP;
-        upstreamJson.addProperty("protocol", Optional.ofNullable(instanceInfo.getMetadata().get("protocol")).orElse(scheme));
+        upstreamJson.addProperty("protocol", protocolOf(instanceInfo));
         upstreamJson.addProperty("props", instanceInfo.getMetadata().get("props"));
         if (instanceInfo.getStatus() == InstanceInfo.InstanceStatus.UP) {
             upstreamJson.addProperty("status", 0);
@@ -270,14 +301,7 @@ public class EurekaInstanceRegisterRepository implements ShenyuInstanceRegisterR
     }
 
     private URI getURI(final InstanceInfo instance) {
-        boolean secure = isSecure(instance);
-        String scheme = secure ? "https" : "http";
-        int port = portOf(instance);
-        if (port <= 0) {
-            port = secure ? 443 : 80;
-        }
-        String uri = String.format("%s://%s:%s", scheme, instance.getIPAddr(), port);
-        return URI.create(uri);
+        return URI.create((isSecure(instance) ? "https://" : "http://") + addressOf(instance));
     }
 
     @Override
