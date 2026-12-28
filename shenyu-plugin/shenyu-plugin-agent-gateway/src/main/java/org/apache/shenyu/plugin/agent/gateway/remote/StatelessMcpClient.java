@@ -216,7 +216,7 @@ final class StatelessMcpClient implements RemoteMcpEndpoint {
         if (response.statusCode() < HttpURLConnection.HTTP_OK || response.statusCode() >= HttpURLConnection.HTTP_MULT_CHOICE) {
             throw new IllegalStateException("Upstream HTTP " + response.statusCode());
         }
-        String contentType = response.headers().firstValue("Content-Type").orElse("").split(";", 2)[0].trim();
+        String contentType = RemoteMcpHttpSupport.parseMediaType(response.headers().allValues("Content-Type"));
         ObjectNode envelope = RemoteMcpHttpSupport.decodeEnvelope(response.body(), contentType, true);
         if (!"2.0".equals(envelope.path("jsonrpc").textValue()) || !id.equals(envelope.path(REQUEST_ID).textValue()) || envelope.has(METHOD)) {
             throw new IllegalArgumentException("Invalid upstream response envelope");
