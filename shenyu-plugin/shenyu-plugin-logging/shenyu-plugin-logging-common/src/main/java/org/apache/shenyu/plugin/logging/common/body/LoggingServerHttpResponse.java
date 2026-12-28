@@ -18,7 +18,9 @@
 package org.apache.shenyu.plugin.logging.common.body;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.common.utils.DateUtils;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
@@ -53,6 +55,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
@@ -220,6 +223,7 @@ public class LoggingServerHttpResponse<L extends ShenyuRequestLog> extends Serve
         }
         logInfo.setResponseHeader(() -> LogCollectUtils.getHeaders(getHeaders(), maskedHeaders));
         logInfo.setTraceId(getTraceId());
+        logInfo.setRequestId(getRequestId());
         return Objects.requireNonNull(exchange.getAttribute(Constants.CONTEXT));
     }
 
@@ -230,9 +234,12 @@ public class LoggingServerHttpResponse<L extends ShenyuRequestLog> extends Serve
      * @param writer        bodyWriter
      */
     private void logResponse(final ShenyuContext shenyuContext, final BodyWriter writer) {
-        String contentLength = getHeaders().getFirst(HttpHeaders.CONTENT_LENGTH);
-        if (StringUtils.isNotBlank(contentLength)) {
-            logInfo.setResponseContentLength((int) Math.min(Long.parseLong(contentLength), Integer.MAX_VALUE));
+        final List<String> lengths = getHeaders().getOrEmpty(HttpHeaders.CONTENT_LENGTH);
+        final String value = lengths.size() == 1 ? lengths.get(0) : null;
+        // Only a single unsigned decimal length is usable. A parse error in doFinally would drop the access log.
+        final long contentLength = StringUtils.containsOnly(value, "0123456789") ? NumberUtils.toLong(value, -1L) : -1L;
+        if (contentLength >= 0) {
+            logInfo.setResponseContentLength((int) Math.min(contentLength, Integer.MAX_VALUE));
         } else if (Objects.nonNull(writer)) {
             logInfo.setResponseContentLength(writer.size());
         }
@@ -299,6 +306,17 @@ public class LoggingServerHttpResponse<L extends ShenyuRequestLog> extends Serve
     }
 
     /**
+     * Read the AI request id installed by the AI request id plugin. This is read at response time
+     * because access-logging plugins may run before the ingress plugin in the sorted chain.
+     *
+     * @return AI request id, or null when the request is not matched by the plugin
+     */
+    private String getRequestId() {
+        Object value = exchange.getAttributes().get(AgentRequestContext.EXCHANGE_ATTRIBUTE);
+        return value instanceof AgentRequestContext context ? context.getRequestId() : null;
+    }
+
+    /**
      * collect access error.
      *
      * @param throwable Exception occurred.
@@ -311,6 +329,7 @@ public class LoggingServerHttpResponse<L extends ShenyuRequestLog> extends Serve
         final int statusCode = httpStatus.value();
         logInfo.setStatus(statusCode);
         logInfo.setTraceId(getTraceId());
+        logInfo.setRequestId(getRequestId());
         final HttpStatus resolvedStatus = HttpStatus.resolve(statusCode);
         final String reasonPhrase = Objects.isNull(resolvedStatus)
                 ? String.valueOf(statusCode)

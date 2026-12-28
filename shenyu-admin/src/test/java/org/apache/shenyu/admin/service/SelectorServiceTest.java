@@ -42,6 +42,7 @@ import org.apache.shenyu.admin.model.entity.DiscoveryDO;
 import org.apache.shenyu.admin.model.entity.DiscoveryHandlerDO;
 import org.apache.shenyu.admin.model.entity.PluginDO;
 import org.apache.shenyu.admin.model.entity.RuleDO;
+import org.apache.shenyu.admin.model.entity.SelectorConditionDO;
 import org.apache.shenyu.admin.model.entity.SelectorDO;
 import org.apache.shenyu.admin.model.page.CommonPager;
 import org.apache.shenyu.admin.model.page.PageParameter;
@@ -63,6 +64,8 @@ import org.apache.shiro.authz.UnauthorizedException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -222,6 +225,48 @@ public final class SelectorServiceTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "false,header,=,X-Tenant,''",
+        "true,header,=,X-Tenant,''",
+        "false,query,=,'',legacy",
+        "true,query,=,'',legacy",
+        "false,customSource,=,key,North West",
+        "true,customSource,=,key,North West",
+        "false,header,customOperator,X-Route,Team/A",
+        "true,header,customOperator,X-Route,Team/A"
+    })
+    public void testGlobalImportPreservesLegacyConditions(final boolean strict, final String source, final String operator,
+                                                         final String name, final String value) {
+        SelectorDTO selector = buildSelectorDTO("123");
+        selector.setType(SelectorTypeEnum.CUSTOM_FLOW.getCode());
+        SelectorConditionDTO input = new SelectorConditionDTO();
+        input.setParamType(source);
+        input.setOperator(operator);
+        input.setParamName(name);
+        input.setParamValue(value);
+        selector.setSelectorConditions(Collections.singletonList(input));
+        given(selectorMapper.insertSelective(any())).willReturn(1);
+        given(pluginMapper.selectById("789")).willReturn(buildPluginDO());
+        boolean previous = MatchingConditionEnforcement.isStrictValidation();
+        try {
+            MatchingConditionEnforcement.setStrictValidation(strict);
+            ConfigImportResult result = selectorService.importData(Collections.singletonList(selector));
+            assertEquals(1, result.getSuccessCount());
+        } finally {
+            MatchingConditionEnforcement.setStrictValidation(previous);
+        }
+
+        ArgumentCaptor<SelectorConditionDO> saved = ArgumentCaptor.forClass(SelectorConditionDO.class);
+        verify(selectorConditionMapper).insertSelective(saved.capture());
+        SelectorConditionDO condition = saved.getValue();
+        assertEquals("123", condition.getSelectorId());
+        assertEquals(source, condition.getParamType());
+        assertEquals(operator, condition.getOperator());
+        assertEquals(name, condition.getParamName());
+        assertEquals(value, condition.getParamValue());
+    }
+
     @Test
     public void testUpdateRejectsChangingSelectorPlugin() {
         publishEvent();
@@ -241,6 +286,53 @@ public final class SelectorServiceTest {
         ShenyuAdminException exception = assertThrows(ShenyuAdminException.class, () -> selectorService.createOrUpdate(selectorDTO));
         assertEquals("the updated selector is not found", exception.getMessage());
         verify(selectorMapper, never()).updateSelective(any());
+    }
+
+    @Test
+    public void testCreateAcceptsAFullFlowSelectorWithoutConditions() {
+        publishEvent();
+        SelectorDTO selectorDTO = buildSelectorDTO("");
+        selectorDTO.setSelectorConditions(null);
+        given(selectorMapper.insertSelective(any())).willReturn(1);
+        try (MockedStatic<JwtUtils> mocked = mockStatic(JwtUtils.class)) {
+            mocked.when(JwtUtils::getUserInfo)
+                    .thenAnswer((Answer<UserInfo>) invocation -> UserInfo.builder().userId("1").userName("admin").build());
+            assertThat(selectorService.create(selectorDTO), greaterThan(0));
+        }
+        verify(selectorConditionMapper, never()).insertSelective(any());
+    }
+
+    @Test
+    public void testUpdateAcceptsAFullFlowSelectorWithoutConditions() {
+        publishEvent();
+        SelectorDTO selectorDTO = buildSelectorDTO("456");
+        selectorDTO.setSelectorConditions(null);
+        given(selectorMapper.selectById("456")).willReturn(buildSelectorDO());
+        given(selectorMapper.updateSelective(any())).willReturn(1);
+        assertThat(selectorService.update(selectorDTO), greaterThan(0));
+        verify(selectorConditionMapper, never()).insertSelective(any());
+    }
+
+    @Test
+    public void testCustomFlowSelectorWithoutConditionsIsStillRejected() {
+        SelectorDTO selectorDTO = buildSelectorDTO("");
+        selectorDTO.setSelectorConditions(null);
+        selectorDTO.setType(SelectorTypeEnum.CUSTOM_FLOW.getCode());
+        assertThrows(ShenyuAdminException.class, () -> selectorService.createOrUpdate(selectorDTO));
+        verify(selectorMapper, never()).insertSelective(any());
+    }
+
+    @Test
+    public void testImportAcceptsAFullFlowSelectorWithoutConditions() {
+        SelectorDTO selector = buildSelectorDTO("123");
+        selector.setSelectorConditions(null);
+        selector.setMatchRestful(null);
+        selector.setMatchMode(null);
+        given(selectorMapper.insertSelective(any())).willReturn(1);
+        given(pluginMapper.selectById("789")).willReturn(buildPluginDO());
+        ConfigImportResult result = selectorService.importData(Collections.singletonList(selector));
+        assertEquals(1, result.getSuccessCount());
+        verify(selectorConditionMapper, never()).insertSelective(any());
     }
 
     @Test
@@ -494,6 +586,29 @@ public final class SelectorServiceTest {
     }
 
     @Test
+    public void testImportRequiresMatchingFieldsForCustomFlow() {
+        SelectorDTO selector = buildSelectorDTO("123");
+        selector.setType(SelectorTypeEnum.CUSTOM_FLOW.getCode());
+        selector.setMatchRestful(null);
+        assertThrows(ShenyuAdminException.class, () -> selectorService.importData(Collections.singletonList(selector)));
+
+        selector.setMatchRestful(false);
+        selector.setSelectorConditions(null);
+        assertThrows(ShenyuAdminException.class, () -> selectorService.importData(Collections.singletonList(selector)));
+        verify(selectorMapper, never()).insertSelective(any());
+    }
+
+    @Test
+    public void testImportRejectsInvalidSelectorBeforeWrite() {
+        SelectorDTO invalid = new SelectorDTO();
+        invalid.setName("invalid-selector");
+
+        assertThrows(ShenyuAdminException.class, () -> selectorService.importData(Collections.singletonList(invalid)));
+
+        verify(selectorMapper, never()).insertSelective(any());
+    }
+
+    @Test
     public void testGlobalImportPublishesOneEventPerNamespace() {
         SelectorDTO first = buildSelectorDTO("first");
         first.setNamespaceId("namespace-a");
@@ -631,6 +746,7 @@ public final class SelectorServiceTest {
         selectorDTO.setMatchMode(1);
         selectorDTO.setContinued(true);
         selectorDTO.setSort(1);
+        selectorDTO.setMatchRestful(false);
         selectorDTO.setLogged(true);
         SelectorConditionDTO selectorConditionDTO1 = new SelectorConditionDTO();
         selectorConditionDTO1.setId("111");

@@ -256,7 +256,7 @@ public abstract class AbstractContextRefreshedEventListener<T, A extends Annotat
         String[] value0 = sextet.getValue0();
         List<ApiDocRegisterDTO> list = Lists.newArrayList();
         for (String rawPath : superPaths) {
-            String superPath = rawPath.contains("*") ? rawPath.substring(0, rawPath.lastIndexOf("/")) : rawPath;
+            String superPath = dropWildcardSegment(rawPath);
             for (String value : value0) {
                 String apiPath = pathJoin(contextPath, superPath, value);
                 ApiHttpMethodEnum[] value3 = sextet.getValue3();
@@ -285,6 +285,21 @@ public abstract class AbstractContextRefreshedEventListener<T, A extends Annotat
             }
         }
         return list;
+    }
+
+    /**
+     * Removes the wildcard segment from the path of a class, so that the path of the method joins the part before it.
+     * A path that is a wildcard only, as {@code **}, has no separator, and nothing is left of it.
+     *
+     * @param path the path of the class
+     * @return the path without its wildcard segment, or an empty string when the path is a wildcard only
+     */
+    private String dropWildcardSegment(final String path) {
+        if (!path.contains("*")) {
+            return path;
+        }
+        int separator = path.lastIndexOf(PATH_SEPARATOR);
+        return separator < 0 ? "" : path.substring(0, separator);
     }
 
     private String buildExtJson(final Method method) {

@@ -19,9 +19,12 @@ package org.apache.shenyu.web.controller;
 
 import com.google.common.collect.Lists;
 import com.google.common.reflect.TypeToken;
+import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.config.ShenyuConfig.RuleMatchCache;
 import org.apache.shenyu.common.config.ShenyuConfig.SelectorMatchCache;
 import org.apache.shenyu.common.dto.ConditionData;
+import org.apache.shenyu.common.dto.DiscoverySyncData;
+import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -45,7 +48,9 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
+import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
@@ -54,11 +59,13 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -68,6 +75,8 @@ import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 
@@ -77,6 +86,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 public final class LocalPluginControllerTest {
+
+    private static final long UPSTREAM_TIMESTAMP = 1_700_000_000_000L;
 
     private PluginDataSubscriber subscriber;
 
@@ -123,11 +134,10 @@ public final class LocalPluginControllerTest {
     @Test
     public void testSaveOrUpdate() throws Exception {
         final String testPluginName = "testSavePluginName";
-        final MockHttpServletResponse response = this.mockMvc.perform(MockMvcRequestBuilders.post("/shenyu/plugin/saveOrUpdate")
+        final MvcResult update = this.mockMvc.perform(MockMvcRequestBuilders.post("/shenyu/plugin/saveOrUpdate")
                 .content(GsonUtils.getGson().toJson(createTestCleanPlugin(testPluginName)))
-                .contentType(MediaType.APPLICATION_JSON))
-                .andReturn()
-                .getResponse();
+                .contentType(MediaType.APPLICATION_JSON)).andReturn();
+        final MockHttpServletResponse response = this.mockMvc.perform(MockMvcRequestBuilders.asyncDispatch(update)).andReturn().getResponse();
         assertThat(response.getStatus()).isEqualTo(HttpStatus.OK.value());
         assertThat(baseDataCache.obtainPluginData(testPluginName)).isNotNull();
         assertThat(baseDataCache.obtainPluginData(testPluginName).getName()).isEqualTo(testPluginName);
@@ -162,6 +172,21 @@ public final class LocalPluginControllerTest {
                 .getResponse();
         assertThat(response.getStatus()).isEqualTo(HttpStatus.OK.value());
         assertThat(baseDataCache.obtainPluginData(testPluginName)).isNull();
+    }
+
+    @Test
+    void localRemovalUsesTheConfiguredNamespaceAndOnlyTheRequestedScope() throws Exception {
+        PluginDataSubscriber changes = mock(PluginDataSubscriber.class);
+        ShenyuConfig config = new ShenyuConfig();
+        config.setNamespace("local");
+        MockMvc local = MockMvcBuilders.standaloneSetup(
+                new LocalPluginController(changes, mock(DiscoveryUpstreamDataSubscriber.class), config)).build();
+        local.perform(MockMvcRequestBuilders.get("/shenyu/cleanPlugin").param("name", "cache")).andExpect(status().isOk());
+        local.perform(MockMvcRequestBuilders.get("/shenyu/plugin/delete").param("name", "cache")).andExpect(status().isOk());
+        verify(changes, times(2)).removePluginResources("local", "cache");
+        local.perform(MockMvcRequestBuilders.get("/shenyu/cleanAll")).andExpect(status().isOk());
+        local.perform(MockMvcRequestBuilders.get("/shenyu/plugin/deleteAll")).andExpect(status().isOk());
+        verify(changes, times(2)).reconcilePluginResources("local", Collections.emptyList());
     }
 
     @Test
@@ -332,6 +357,48 @@ public final class LocalPluginControllerTest {
                 .andReturn()
                 .getAsyncResult();
         assertThat(resultErr).isEqualTo("Error: please add pluginName!");
+    }
+
+    @Test
+    public void testSaveSelectorReportsAnUpstreamWithoutTimestampAtTheCurrentTime() throws Exception {
+        DiscoveryUpstreamDataSubscriber discoveryUpstreamDataSubscriber = mock(DiscoveryUpstreamDataSubscriber.class);
+        long before = System.currentTimeMillis();
+
+        saveSelectorWithUpstream(discoveryUpstreamDataSubscriber, DivideUpstream.builder().upstreamUrl("127.0.0.1:8089").weight(50).build());
+
+        DiscoveryUpstreamData upstreamData = reportedUpstream(discoveryUpstreamDataSubscriber);
+        assertThat(upstreamData.getDateCreated().getTime()).isBetween(before, System.currentTimeMillis());
+        assertThat(upstreamData.getDateUpdated().getTime()).isBetween(before, System.currentTimeMillis());
+    }
+
+    @Test
+    public void testSaveSelectorReportsAnUpstreamWithItsOwnTimestamp() throws Exception {
+        DiscoveryUpstreamDataSubscriber discoveryUpstreamDataSubscriber = mock(DiscoveryUpstreamDataSubscriber.class);
+
+        saveSelectorWithUpstream(discoveryUpstreamDataSubscriber,
+                DivideUpstream.builder().upstreamUrl("127.0.0.1:8089").weight(50).timestamp(UPSTREAM_TIMESTAMP).build());
+
+        DiscoveryUpstreamData upstreamData = reportedUpstream(discoveryUpstreamDataSubscriber);
+        assertThat(upstreamData.getDateCreated()).isEqualTo(new Timestamp(UPSTREAM_TIMESTAMP));
+        assertThat(upstreamData.getDateUpdated()).isEqualTo(new Timestamp(UPSTREAM_TIMESTAMP));
+    }
+
+    private void saveSelectorWithUpstream(final DiscoveryUpstreamDataSubscriber discoveryUpstreamDataSubscriber,
+                                          final DivideUpstream upstream) throws Exception {
+        SelectorData selectorData = new SelectorData();
+        selectorData.setPluginName("testSaveSelectorUpstreamTime");
+        selectorData.setHandle(GsonUtils.getInstance().toJson(Collections.singletonList(upstream)));
+        MockMvcBuilders.standaloneSetup(new LocalPluginController(subscriber, discoveryUpstreamDataSubscriber)).build()
+                .perform(MockMvcRequestBuilders.post("/shenyu/plugin/selector/saveOrUpdate")
+                        .content(GsonUtils.getGson().toJson(selectorData))
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk());
+    }
+
+    private DiscoveryUpstreamData reportedUpstream(final DiscoveryUpstreamDataSubscriber discoveryUpstreamDataSubscriber) {
+        ArgumentCaptor<DiscoverySyncData> captor = ArgumentCaptor.forClass(DiscoverySyncData.class);
+        Mockito.verify(discoveryUpstreamDataSubscriber).onSubscribe(captor.capture());
+        return captor.getValue().getUpstreamDataList().get(0);
     }
 
     @Test

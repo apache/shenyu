@@ -42,9 +42,24 @@ public final class Resilience4JBuilder {
      *
      * @param ruleData the ruleData
      * @return Resilience4JConf
+     * @deprecated use {@link #build(String, Resilience4JHandle)} with the cached handle: the default rule of a non-continued selector carries no handle JSON
      */
+    @Deprecated
     public static Resilience4JConf build(final RuleData ruleData) {
         Resilience4JHandle handle = GsonUtils.getGson().fromJson(ruleData.getHandle(), Resilience4JHandle.class);
+        return build(CacheKeyUtils.INST.getKey(ruleData), handle);
+    }
+
+    /**
+     * build.
+     *
+     * <p>Normalizes the given handle in place with {@link Resilience4JHandle#checkData}, so a cached handle shared between requests is updated; the handle must not be null.
+     *
+     * @param id the rule cache key, used as the registry id
+     * @param handle the cached rule handle, which may be the default handle of a non-continued selector
+     * @return Resilience4JConf
+     */
+    public static Resilience4JConf build(final String id, final Resilience4JHandle handle) {
         handle.checkData(handle);
         CircuitBreakerConfig circuitBreakerConfig = null;
         if (handle.getCircuitEnable() == 1) {
@@ -65,6 +80,6 @@ public final class Resilience4JBuilder {
                 .limitForPeriod(handle.getLimitForPeriod())
                 .timeoutDuration(Duration.ofMillis(handle.getTimeoutDurationRate()))
                 .limitRefreshPeriod(Duration.ofMillis(handle.getLimitRefreshPeriod())).build();
-        return new Resilience4JConf(CacheKeyUtils.INST.getKey(ruleData), handle.getFallbackUri(), rateLimiterConfig, timeLimiterConfig, circuitBreakerConfig);
+        return new Resilience4JConf(id, handle.getFallbackUri(), rateLimiterConfig, timeLimiterConfig, circuitBreakerConfig);
     }
 }

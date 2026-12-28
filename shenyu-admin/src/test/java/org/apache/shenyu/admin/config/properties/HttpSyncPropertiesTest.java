@@ -42,6 +42,7 @@ public final class HttpSyncPropertiesTest extends AbstractConfigurationTest {
         HttpSyncProperties httpSyncProperties = getContext().getBean(HttpSyncProperties.class);
         httpSyncProperties.setNotifyBatchSize(0);
         assertThat(httpSyncProperties.isEnabled(), comparesEqualTo(true));
+        Assertions.assertFalse(httpSyncProperties.isCompactDiscoveryPayload());
         Assertions.assertEquals(httpSyncProperties.getNotifyBatchSize(), 0);
         assertThat(httpSyncProperties.getRefreshInterval(), comparesEqualTo(Duration.ofMinutes(5)));
         Assertions.assertEquals(Duration.ZERO, httpSyncProperties.getCacheRebuildWindow());
@@ -51,8 +52,10 @@ public final class HttpSyncPropertiesTest extends AbstractConfigurationTest {
 
     @Test
     public void testSpecified() {
-        load(HttpSyncPropertiesConfiguration.class, "shenyu.sync.http.enabled=false", "shenyu.sync.http.refreshInterval=1m");
+        load(HttpSyncPropertiesConfiguration.class, "shenyu.sync.http.enabled=false", "shenyu.sync.http.refreshInterval=1m",
+                "shenyu.sync.http.compact-discovery-payload=true");
         HttpSyncProperties httpSyncProperties = getContext().getBean(HttpSyncProperties.class);
+        Assertions.assertTrue(httpSyncProperties.isCompactDiscoveryPayload());
         assertThat(httpSyncProperties.isEnabled(), comparesEqualTo(false));
         assertThat(httpSyncProperties.getRefreshInterval(), comparesEqualTo(Duration.ofMinutes(1)));
     }

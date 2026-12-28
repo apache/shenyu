@@ -25,6 +25,7 @@ import org.springframework.web.server.ServerWebExchange;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 /**
  * SSE Event Formatter.
@@ -32,12 +33,14 @@ import java.util.Objects;
  * specification.
  */
 public final class SseEventFormatter {
-    
+
     private static final Logger LOG = LoggerFactory.getLogger(SseEventFormatter.class);
-    
+
+    private static final Pattern LINE_BREAK_PATTERN = Pattern.compile("\\r\\n|\\r|\\n");
+
     private SseEventFormatter() {
     }
-    
+
     /**
      * Format SSE event according to the Server-Sent Events specification.
      *
@@ -47,36 +50,36 @@ public final class SseEventFormatter {
      */
     public static DataBuffer formatEvent(final ServerSentEvent<?> event, final ServerWebExchange exchange) {
         StringBuilder sseData = new StringBuilder();
-        
+
         // Add event type if present
         if (Objects.nonNull(event.event())) {
-            sseData.append("event: ").append(event.event()).append("\n");
+            sseData.append("event: ").append(event.event()).append('\n');
         }
-        
+
         // Add event data if present
         if (Objects.nonNull(event.data())) {
-            sseData.append("data: ").append(event.data()).append("\n");
+            appendPrefixedLines(sseData, "data: ", String.valueOf(event.data()));
         }
-        
+
         // Add event ID if present
         if (Objects.nonNull(event.id())) {
-            sseData.append("id: ").append(event.id()).append("\n");
+            sseData.append("id: ").append(event.id()).append('\n');
         }
-        
+
         // Add retry interval if present
         if (Objects.nonNull(event.retry())) {
-            sseData.append("retry: ").append(event.retry()).append("\n");
+            sseData.append("retry: ").append(event.retry().toMillis()).append('\n');
         }
-        
+
         // End of event
-        sseData.append("\n");
-        
+        sseData.append('\n');
+
         String formattedEvent = sseData.toString();
         LOG.debug("Formatted SSE event: {}", formattedEvent.trim());
-        
+
         return exchange.getResponse().bufferFactory().wrap(formattedEvent.getBytes(StandardCharsets.UTF_8));
     }
-    
+
     /**
      * Format SSE comment.
      *
@@ -85,8 +88,17 @@ public final class SseEventFormatter {
      * @return the formatted comment as a DataBuffer
      */
     public static DataBuffer formatComment(final String comment, final ServerWebExchange exchange) {
-        String formattedComment = ": " + comment + "\n\n";
+        StringBuilder sseComment = new StringBuilder();
+        appendPrefixedLines(sseComment, ": ", String.valueOf(comment));
+        sseComment.append('\n');
+        String formattedComment = sseComment.toString();
         LOG.debug("Formatted SSE comment: {}", formattedComment.trim());
         return exchange.getResponse().bufferFactory().wrap(formattedComment.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void appendPrefixedLines(final StringBuilder builder, final String prefix, final String text) {
+        for (String line : LINE_BREAK_PATTERN.split(text, -1)) {
+            builder.append(prefix).append(line).append('\n');
+        }
     }
 }

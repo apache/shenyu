@@ -55,20 +55,19 @@ final class DingTalkRobotAlertNotifyStrategy extends AbstractAlertNotifyHandler 
             String webHookUrl = DING_TALK_WEB_HOOK_URL + receiver.getAccessToken();
             ResponseEntity<CommonRobotNotifyResp> responseEntity = getRestTemplate().postForEntity(webHookUrl,
                     httpEntity, CommonRobotNotifyResp.class);
-            if (responseEntity.getStatusCode() == HttpStatus.OK) {
-                Objects.requireNonNull(responseEntity.getBody());
-                if (responseEntity.getBody().getErrCode() == 0) {
-                    log.debug("Send dingTalk webHook: {} Success", webHookUrl);
-                } else {
-                    log.warn("Send dingTalk webHook: {} Failed: {}", webHookUrl, responseEntity.getBody().getErrMsg());
-                    throw new AlertNoticeException(responseEntity.getBody().getErrMsg());
-                }
-            } else {
-                log.warn("Send dingTalk webHook: {} Failed: {}", webHookUrl, responseEntity.getBody());
-                throw new AlertNoticeException("Http StatusCode " + responseEntity.getStatusCode());
+            if (responseEntity.getStatusCode() != HttpStatus.OK) {
+                throw new IllegalStateException("Http StatusCode " + responseEntity.getStatusCode());
             }
+            final CommonRobotNotifyResp body = responseEntity.getBody();
+            if (Objects.isNull(body) || Objects.isNull(body.getErrCode())) {
+                throw new IllegalStateException("Malformed DingTalk webhook response: missing errcode");
+            }
+            if (body.getErrCode() != 0) {
+                throw new IllegalStateException("DingTalk errcode " + body.getErrCode() + ": " + body.getErrMsg());
+            }
+            log.debug("Sent DingTalk webhook successfully");
         } catch (Exception e) {
-            throw new AlertNoticeException("[DingTalk Notify Error] " + e.getMessage());
+            throw new AlertNoticeException("[DingTalk Notify Error] " + e.getMessage(), e);
         }
     }
     

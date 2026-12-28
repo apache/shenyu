@@ -19,7 +19,14 @@ package org.apache.shenyu.common.dto;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -27,10 +34,131 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AgentGatewayAggregationConfigTest {
 
+    private static final String SERVER_FIELDS = "\"name\":\"orders\",\"endpoint\":\"https://192.0.2.10:443/mcp\","
+            + "\"credentialRef\":\"service/orders\",\"credentialVersion\":\"v1\"";
+
     @ParameterizedTest
     @ValueSource(strings = {"", "{}", "{\"aggregation\":{\"revision\":\"v1\",\"servers\":[]}}"})
     void emptyConfigurationIsExplicitLocalOnly(final String source) {
         assertTrue(AgentGatewayAggregationConfig.parsePluginConfig(source).servers().isEmpty());
+        assertEquals(1, AgentGatewayAggregationConfig.parsePluginConfig(source).refreshConcurrency());
+        assertEquals(AgentGatewayRefreshPolicy.defaults(), AgentGatewayAggregationConfig.parsePluginConfig(source).refreshPolicy());
+    }
+
+    @Test
+    void nullConfigurationUsesSerialRefresh() {
+        assertEquals(1, AgentGatewayAggregationConfig.parsePluginConfig(null).refreshConcurrency());
+    }
+
+    @Test
+    void existingConstructorUsesSerialRefresh() {
+        assertEquals(1, new AgentGatewayAggregationConfig("v1", List.of()).refreshConcurrency());
+        assertEquals(AgentGatewayRefreshPolicy.defaults(), new AgentGatewayAggregationConfig("v1", List.of()).refreshPolicy());
+        assertEquals(AgentGatewayRefreshPolicy.defaults(), new AgentGatewayAggregationConfig("v1", List.of(), 2).refreshPolicy());
+    }
+
+    @ParameterizedTest
+    @EnumSource(AgentGatewayAggregationConfig.ProtocolProfile.class)
+    void readsExplicitRefreshPolicyTogetherWithConcurrencyAndProfile(final AgentGatewayAggregationConfig.ProtocolProfile profile) {
+        String source = "{\"aggregation\":{\"revision\":\"v1\",\"servers\":[{" + SERVER_FIELDS
+                + ",\"protocolProfile\":\"" + profile.id() + "\"}],\"refreshConcurrency\":2,\"refreshPolicy\":{"
+                + "\"refreshIntervalMs\":120000,\"initialBackoffMs\":2000,\"maxBackoffMs\":16000,\"maxRetries\":4}}}";
+        AgentGatewayAggregationConfig config = AgentGatewayAggregationConfig.parsePluginConfig(source);
+        assertEquals(profile, config.servers().get(0).protocolProfile());
+        assertEquals(2, config.refreshConcurrency());
+        assertEquals(new AgentGatewayRefreshPolicy(Duration.ofSeconds(120), Duration.ofSeconds(2), Duration.ofSeconds(16), 4), config.refreshPolicy());
+    }
+
+    @Test
+    void constructorRejectsMissingPolicy() {
+        assertThrows(IllegalArgumentException.class, () -> new AgentGatewayAggregationConfig("v1", List.of(), 1, null));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"null", "[]", "{}", "true", "\"SECRET\"",
+        "{\"refreshIntervalMs\":60000,\"initialBackoffMs\":1000,\"maxBackoffMs\":30000}",
+        "{\"refreshIntervalMs\":60000,\"initialBackoffMs\":1000,\"maxBackoffMs\":30000,\"maxRetries\":3,\"unknown\":\"SECRET\"}",
+        "{\"refreshIntervalMs\":60000,\"initialBackoffMs\":1000,\"maxBackoffMs\":30000,\"maxRetries\":3,\"maxRetries\":4}"})
+    void rejectsMalformedRefreshPolicyWithoutLeakingInput(final String policy) {
+        String source = "{\"aggregation\":{\"revision\":\"v1\",\"servers\":[],\"refreshPolicy\":" + policy + "}}";
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> AgentGatewayAggregationConfig.parsePluginConfig(source));
+        assertTrue(!error.toString().contains("SECRET"));
+        assertEquals(null, error.getCause());
+    }
+
+    @ParameterizedTest
+    @MethodSource("invalidPolicyValues")
+    void rejectsInvalidPolicyNumbers(final String field, final String value) {
+        String policy = "{\"refreshIntervalMs\":60000,\"initialBackoffMs\":1000,\"maxBackoffMs\":30000,\"maxRetries\":3}";
+        String changed = policy.replaceAll("\"" + field + "\":\\d+", "\"" + field + "\":" + value);
+        String source = "{\"aggregation\":{\"revision\":\"v1\",\"servers\":[],\"refreshPolicy\":" + changed + "}}";
+        assertThrows(IllegalArgumentException.class, () -> AgentGatewayAggregationConfig.parsePluginConfig(source));
+    }
+
+    private static Stream<Arguments> invalidPolicyValues() {
+        return Stream.of("refreshIntervalMs", "initialBackoffMs", "maxBackoffMs", "maxRetries")
+                .flatMap(field -> Stream.of("null", "\"2\"", "1.5", "2.0", "true", "[]", "{}", "4294967297", "-1")
+                        .map(value -> Arguments.of(field, value)));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{\"refreshIntervalMs\":4999,\"initialBackoffMs\":1000,\"maxBackoffMs\":2000,\"maxRetries\":3}",
+        "{\"refreshIntervalMs\":3600001,\"initialBackoffMs\":1000,\"maxBackoffMs\":30000,\"maxRetries\":3}",
+        "{\"refreshIntervalMs\":60000,\"initialBackoffMs\":999,\"maxBackoffMs\":30000,\"maxRetries\":3}",
+        "{\"refreshIntervalMs\":60000,\"initialBackoffMs\":2000,\"maxBackoffMs\":1000,\"maxRetries\":3}",
+        "{\"refreshIntervalMs\":60000,\"initialBackoffMs\":1000,\"maxBackoffMs\":60001,\"maxRetries\":3}",
+        "{\"refreshIntervalMs\":60000,\"initialBackoffMs\":1000,\"maxBackoffMs\":30000,\"maxRetries\":9}"})
+    void parserEnforcesPolicyTimingAndRetryBounds(final String policy) {
+        String source = "{\"aggregation\":{\"revision\":\"v1\",\"servers\":[],\"refreshPolicy\":" + policy + "}}";
+        assertThrows(IllegalArgumentException.class, () -> AgentGatewayAggregationConfig.parsePluginConfig(source));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2, 8})
+    void readsExplicitRefreshConcurrency(final int concurrency) {
+        String source = "{\"aggregation\":{\"revision\":\"v1\",\"servers\":[],\"refreshConcurrency\":" + concurrency + "}}";
+        AgentGatewayAggregationConfig config = AgentGatewayAggregationConfig.parsePluginConfig(source);
+        assertEquals(concurrency, config.refreshConcurrency());
+        assertEquals("v1", config.revision());
+        assertTrue(config.servers().isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "9", "-1", "null", "\"2\"", "1.5", "2.0", "true", "[]", "{}", "4294967297", "999999999999999999999999"})
+    void rejectsInvalidRefreshConcurrency(final String value) {
+        String source = "{\"aggregation\":{\"revision\":\"v1\",\"servers\":[],\"refreshConcurrency\":" + value + "}}";
+        assertThrows(IllegalArgumentException.class, () -> AgentGatewayAggregationConfig.parsePluginConfig(source));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "{\"aggregation\":{\"revision\":\"v1\",\"refreshConcurrency\":2}}",
+        "{\"aggregation\":{\"servers\":[],\"refreshConcurrency\":2}}",
+        "{\"aggregation\":{\"revision\":\"v1\",\"servers\":[],\"refreshConcurreny\":2}}",
+        "{\"aggregation\":{\"revision\":\"v1\",\"servers\":[],\"refreshConcurrency\":2,\"unknown\":1}}",
+        "{\"aggregation\":{\"revision\":\"v1\",\"servers\":[],\"refreshConcurrency\":2,\"refreshConcurrency\":3}}"})
+    void optionalConcurrencyDoesNotRelaxOtherFieldChecks(final String source) {
+        assertThrows(IllegalArgumentException.class, () -> AgentGatewayAggregationConfig.parsePluginConfig(source));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2, 8})
+    void constructorAcceptsRefreshConcurrencyWithinBounds(final int concurrency) {
+        AgentGatewayAggregationConfig config = new AgentGatewayAggregationConfig("v1", List.of(), concurrency);
+        assertEquals(concurrency, config.refreshConcurrency());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {Integer.MIN_VALUE, -1, 0, 9, Integer.MAX_VALUE})
+    void constructorRejectsRefreshConcurrencyOutsideBounds(final int concurrency) {
+        assertThrows(IllegalArgumentException.class, () -> new AgentGatewayAggregationConfig("v1", List.of(), concurrency));
+    }
+
+    @Test
+    void acceptsControlledHttpsHostnameEndpointShape() {
+        String server = "{\"name\":\"orders\",\"endpoint\":\"https://example.com:443/mcp\",\"credentialRef\":\"service/orders\",\"credentialVersion\":\"v1\"}";
+        assertEquals("https://example.com:443/mcp", AgentGatewayAggregationConfig.parsePluginConfig(wrap(server)).servers().get(0).endpoint().toString());
     }
 
     @ParameterizedTest
@@ -47,19 +175,26 @@ class AgentGatewayAggregationConfigTest {
 
     @Test
     void freezesServerReferencesAndAcceptsHttpsSyntax() {
-        String server = "{\"name\":\"orders\",\"endpoint\":\"https://192.0.2.10:443/mcp\",\"credentialRef\":\"service/orders\",\"credentialVersion\":\"v1\"}";
+        String server = "{" + SERVER_FIELDS + "}";
         AgentGatewayAggregationConfig config = AgentGatewayAggregationConfig.parsePluginConfig(wrap(server));
-        assertEquals("orders", config.servers().get(0).name());
+        AgentGatewayAggregationConfig.Server parsed = config.servers().get(0);
+        assertEquals("orders", parsed.name());
+        assertEquals(AgentGatewayAggregationConfig.ProtocolProfile.LEGACY_2025_06_18, parsed.protocolProfile());
+        assertEquals(parsed, new AgentGatewayAggregationConfig.Server(parsed.name(), parsed.endpoint(), parsed.credentialRef(), parsed.credentialVersion()));
         assertThrows(UnsupportedOperationException.class, () -> config.servers().clear());
         assertThrows(IllegalArgumentException.class, () -> AgentGatewayAggregationConfig.parsePluginConfig(wrap(server + "," + server)));
     }
 
     @Test
-    void parsesOptionalStrictAdmissionConfiguration() {
-        String source = "{\"aggregation\":{\"revision\":\"v1\",\"servers\":[]},"
+    void parsesRefreshAndAdmissionConfigurationTogether() {
+        String source = "{\"aggregation\":{\"revision\":\"v1\",\"servers\":[],\"refreshConcurrency\":2,\"refreshPolicy\":{\"refreshIntervalMs\":30000,"
+                + "\"initialBackoffMs\":1000,\"maxBackoffMs\":8000,\"maxRetries\":2}},"
                 + "\"admission\":{\"globalInFlight\":1,\"globalQueued\":2,\"localInFlight\":3,"
                 + "\"localQueued\":4,\"remoteInFlight\":5,\"remoteQueued\":6}}";
-        AgentGatewayAdmissionConfig admission = AgentGatewayAggregationConfig.parsePluginConfig(source).admission();
+        AgentGatewayAggregationConfig config = AgentGatewayAggregationConfig.parsePluginConfig(source);
+        assertEquals(2, config.refreshConcurrency());
+        assertEquals(30000, config.refreshPolicy().refreshInterval().toMillis());
+        AgentGatewayAdmissionConfig admission = config.admission();
         assertEquals(1, admission.globalInFlight());
         assertEquals(2, admission.globalQueued());
         assertEquals(3, admission.localInFlight());
@@ -84,9 +219,23 @@ class AgentGatewayAggregationConfigTest {
     }
 
     @ParameterizedTest
+    @EnumSource(AgentGatewayAggregationConfig.ProtocolProfile.class)
+    void acceptsExplicitProfile(final AgentGatewayAggregationConfig.ProtocolProfile profile) {
+        String source = wrap("{" + SERVER_FIELDS + ",\"protocolProfile\":\"" + profile.id() + "\"}");
+        assertEquals(profile, AgentGatewayAggregationConfig.parsePluginConfig(source).servers().get(0).protocolProfile());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"null", "\"\"", "\" \"", "\"unknown\"", "\" native-2026-07-28\"", "42", "{}", "[]", "false"})
+    void rejectsInvalidExplicitProfile(final String value) {
+        String source = wrap("{" + SERVER_FIELDS + ",\"protocolProfile\":" + value + "}");
+        assertThrows(IllegalArgumentException.class, () -> AgentGatewayAggregationConfig.parsePluginConfig(source));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"http://user:pass@127.0.0.1:8080/mcp", "http://127.0.0.1/mcp", "http://127.0.0.1:8080/a/../mcp",
         "http://127.0.0.1:8080/mcp?key=SECRET", "http://127.0.0.1:8080/mcp#SECRET", "http://127.0.0.1:8080/%2e/mcp",
-        "https://example.com:443/mcp", "http://192.0.2.10:8080/mcp", "https://0.0.0.0:443/mcp", "https://255.255.255.255:443/mcp"})
+        "http://example.com:443/mcp", "http://192.0.2.10:8080/mcp", "https://0.0.0.0:443/mcp", "https://255.255.255.255:443/mcp"})
     void rejectsAmbiguousEndpoints(final String endpoint) {
         String server = "{\"name\":\"orders\",\"endpoint\":\"" + endpoint + "\",\"credentialRef\":\"service/orders\",\"credentialVersion\":\"v1\"}";
         assertThrows(IllegalArgumentException.class, () -> AgentGatewayAggregationConfig.parsePluginConfig(wrap(server)));

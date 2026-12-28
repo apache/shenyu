@@ -26,6 +26,7 @@ import java.util.EnumSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * Declared provider capabilities and behavior for each native protocol.
@@ -142,37 +143,60 @@ public record AiProviderCapabilities(Map<String, AiProviderProtocolBinding> prot
      * @param payload final provider payload
      */
     public void validatePayload(final JsonNode payload) {
+        inspectPayloadFeatures(payload, this::require);
+    }
+
+    /**
+     * Identify features shared by model routing and final provider validation.
+     *
+     * @param payload effective request payload
+     * @param required consumer of requested features
+     */
+    public static void inspectPayloadFeatures(final JsonNode payload, final Consumer<Feature> required) {
         if (nonempty(payload.get("tools")) || nonempty(payload.get("functions"))) {
-            require(Feature.TOOL_CALLING);
+            required.accept(Feature.TOOL_CALLING);
         }
-        for (String field : new String[] {"tool_choice", "function_call"}) {
-            JsonNode choice = payload.get(field);
-            if (Objects.nonNull(choice) && !choice.isNull() && !(choice.isTextual() && "none".equals(choice.asText()))) {
-                require(Feature.TOOL_CALLING);
-            }
+        inspectToolChoice(payload, required);
+        inspectCustomTools(payload.path("tools"), required);
+        String format = payload.path("response_format").path("type").asText();
+        if ("json_object".equals(format)) {
+            required.accept(Feature.JSON_MODE);
+        } else if ("json_schema".equals(format)) {
+            required.accept(Feature.JSON_SCHEMA);
         }
-        JsonNode tools = payload.get("tools");
-        if (Objects.nonNull(tools) && tools.isArray()) {
-            for (JsonNode tool : tools) {
-                if ("custom".equals(tool.path("type").asText())) {
-                    require(Feature.CUSTOM_TOOLS);
+        if (payload.path("stream_options").path("include_usage").asBoolean()) {
+            required.accept(Feature.STREAM_USAGE);
+        }
+        if (requestsAudioOutput(payload.path("modalities"))) {
+            required.accept(Feature.AUDIO_OUTPUT);
+        }
+    }
+
+    private static boolean requestsAudioOutput(final JsonNode modalities) {
+        if (modalities.isArray()) {
+            for (JsonNode modality : modalities) {
+                if ("audio".equals(modality.asText())) {
+                    return true;
                 }
             }
         }
-        String format = payload.path("response_format").path("type").asText();
-        if ("json_object".equals(format)) {
-            require(Feature.JSON_MODE);
-        } else if ("json_schema".equals(format)) {
-            require(Feature.JSON_SCHEMA);
+        return false;
+    }
+
+    private static void inspectToolChoice(final JsonNode payload, final Consumer<Feature> required) {
+        for (String field : new String[] {"tool_choice", "function_call"}) {
+            JsonNode choice = payload.get(field);
+            if (Objects.nonNull(choice) && !choice.isNull() && !(choice.isTextual() && "none".equals(choice.asText()))) {
+                required.accept(Feature.TOOL_CALLING);
+            }
         }
-        if (payload.path("stream_options").path("include_usage").asBoolean()) {
-            require(Feature.STREAM_USAGE);
-        }
-        JsonNode modalities = payload.get("modalities");
-        if (Objects.nonNull(modalities) && modalities.isArray()) {
-            for (JsonNode modality : modalities) {
-                if ("audio".equals(modality.asText())) {
-                    require(Feature.AUDIO_OUTPUT);
+    }
+
+    private static void inspectCustomTools(final JsonNode tools, final Consumer<Feature> required) {
+        if (tools.isArray()) {
+            for (JsonNode tool : tools) {
+                if ("custom".equals(tool.path("type").asText())) {
+                    required.accept(Feature.CUSTOM_TOOLS);
                 }
             }
         }
@@ -188,7 +212,7 @@ public record AiProviderCapabilities(Map<String, AiProviderProtocolBinding> prot
         return operations.contains(operation) && replaySafety.contains(ReplaySafety.SAFE);
     }
 
-    private boolean nonempty(final JsonNode node) {
+    private static boolean nonempty(final JsonNode node) {
         return Objects.nonNull(node) && !node.isNull() && !node.isEmpty();
     }
 

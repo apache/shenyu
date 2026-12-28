@@ -18,6 +18,7 @@
 package org.apache.shenyu.sdk.spring.annotation;
 
 import java.lang.reflect.Method;
+import java.net.URI;
 import java.util.HashMap;
 import org.apache.shenyu.sdk.core.ShenyuRequest;
 import org.apache.shenyu.sdk.core.common.RequestTemplate;
@@ -66,6 +67,18 @@ public final class ParameterProcessorUrlCompositionTest {
         this.pathVariableProcessor.processArgument(request, annotation(PathVariable.class), "one");
 
         assertEquals(BASE_URL + "/orders/one?expand=all", request.getUrl());
+    }
+
+    @Test
+    public void pathVariableWithReservedCharactersProducesValidUriWithRequestParam() {
+        final ShenyuRequest request = newRequest("/orders/{id}");
+
+        this.pathVariableProcessor.processArgument(request, annotation(PathVariable.class), "a b?x#y");
+        this.requestParamProcessor.processArgument(request, annotation(RequestParam.class), "all");
+
+        final URI uri = URI.create(request.getUrl());
+        assertEquals("/orders/a%20b%3Fx%23y", uri.getRawPath());
+        assertEquals("expand=all", uri.getRawQuery());
     }
 
     private <T extends java.lang.annotation.Annotation> T annotation(final Class<T> annotationType) {

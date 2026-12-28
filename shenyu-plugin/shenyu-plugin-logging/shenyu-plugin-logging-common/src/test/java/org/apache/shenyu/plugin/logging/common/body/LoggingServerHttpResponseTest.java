@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.logging.common.body;
 
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.plugin.api.RemoteAddressResolver;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
@@ -43,6 +44,7 @@ import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.test.StepVerifier;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -141,6 +143,41 @@ public class LoggingServerHttpResponseTest {
     }
 
     @Test
+    public void testDuplicateLengthsUseMeasuredBodySize() {
+        loggingServerHttpResponse.setExchange(exchange);
+        loggingServerHttpResponse.getHeaders().add(HttpHeaders.CONTENT_LENGTH, "10");
+        loggingServerHttpResponse.getHeaders().add(HttpHeaders.CONTENT_LENGTH, "20");
+        loggingServerHttpResponse.writeWith(Mono.just(exchange.getResponse().bufferFactory().wrap(new byte[] {1, 2}))).block();
+
+        Mockito.verify(logCollector).collect(requestInfo);
+        Assertions.assertEquals(2, requestInfo.getResponseContentLength());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"12x", "-", "10, 20", "-1", "+10", "9223372036854775808"})
+    public void testInvalidLengthStillLogsMeasuredBodySize(final String contentLength) {
+        loggingServerHttpResponse.setExchange(exchange);
+        loggingServerHttpResponse.getHeaders().set(HttpHeaders.CONTENT_LENGTH, contentLength);
+        final byte[] body = "hello".getBytes(StandardCharsets.UTF_8);
+        loggingServerHttpResponse.writeWith(Mono.just(exchange.getResponse().bufferFactory().wrap(body))).block();
+
+        Mockito.verify(logCollector).collect(requestInfo);
+        Assertions.assertEquals(body.length, requestInfo.getResponseContentLength());
+        Assertions.assertEquals("hello", requestInfo.getResponseBody());
+    }
+
+    @Test
+    public void testInvalidLengthStillLogsFlushedResponseWithoutBodySize() {
+        loggingServerHttpResponse.setExchange(exchange);
+        loggingServerHttpResponse.getHeaders().set(HttpHeaders.CONTENT_LENGTH, "12x");
+        loggingServerHttpResponse.writeAndFlushWith(Flux.just(Mono.just(exchange.getResponse().bufferFactory().wrap(new byte[] {1})))).block();
+
+        Mockito.verify(logCollector).collect(requestInfo);
+        Assertions.assertNull(requestInfo.getResponseContentLength());
+        Assertions.assertNull(requestInfo.getResponseBody());
+    }
+
+    @Test
     public void testFailedFlushDoesNotCollectASuccessLog() {
         loggingServerHttpResponse.setExchange(exchange);
         Assertions.assertThrows(IllegalStateException.class, () -> loggingServerHttpResponse.writeAndFlushWith(
@@ -164,6 +201,29 @@ public class LoggingServerHttpResponseTest {
         method.setAccessible(true);
         String traceId = (String) method.invoke(loggingServerHttpResponse);
         Assertions.assertEquals(traceId, "shenyu-agent-trace-id");
+    }
+
+    @Test
+    public void testGetRequestId() throws Exception {
+        loggingServerHttpResponse.setExchange(exchange);
+        exchange.getAttributes().put(AgentRequestContext.EXCHANGE_ATTRIBUTE,
+                new AgentRequestContext("shenyu-ai-request-id", "llm", "selector", "rule"));
+        Method method = loggingServerHttpResponse.getClass().getDeclaredMethod("getRequestId");
+        method.setAccessible(true);
+        Assertions.assertEquals("shenyu-ai-request-id", method.invoke(loggingServerHttpResponse));
+    }
+
+    @Test
+    public void testResponseLogCarriesRequestId() {
+        exchange.getAttributes().put(AgentRequestContext.EXCHANGE_ATTRIBUTE,
+                new AgentRequestContext("shenyu-ai-request-id", "llm", "selector", "rule"));
+        loggingServerHttpResponse.setExchange(exchange);
+
+        StepVerifier.create(loggingServerHttpResponse.writeWith(Flux.just(
+                        exchange.getResponse().bufferFactory().wrap("ok".getBytes(StandardCharsets.UTF_8)))))
+                .verifyComplete();
+
+        Assertions.assertEquals("shenyu-ai-request-id", requestInfo.getRequestId());
     }
 
     @Test

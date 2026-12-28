@@ -20,6 +20,9 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.shenyu.common.audit.AgentInvocationAuditBridge;
+import org.apache.shenyu.common.audit.AgentInvocationAuditEvent;
+import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
@@ -55,6 +58,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -74,7 +78,7 @@ class AiProxyEngineOrchestrationTest {
     private static final String BODY = "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"unknown\":42}";
 
     @Test
-    void convertsResponsesAfterRetryAndFallbackWithoutSharingStreamState() {
+    void convertsResponsesAfterRetryAndFallbackWithoutSharingStreamState() throws Exception {
         List<AiUpstreamRequest> requests = new ArrayList<>();
         AiCommonConfig fallback = config(false, "fallback");
         fallback.setProvider("DeepSeek");
@@ -87,16 +91,47 @@ class AiProxyEngineOrchestrationTest {
         AiCommonConfig primary = config(false, "main");
         primary.setProtocol(OpenAiResponses.NAME);
         List<String> received = new ArrayList<>();
-        StepVerifier.create(engine.execute("{\"input\":\"hi\",\"stream\":true}", primary, Optional.of(fallback),
+        String requestBody = "{\"input\":\"hi\",\"stream\":true,\"fallbackConfig\":{\"target\":\"backup\"}}";
+        JsonNode payload = new ObjectMapper().readTree(requestBody);
+        StepVerifier.create(engine.execute(requestBody, payload, primary, Optional.of(fallback),
                 response -> consume(response, received))).verifyComplete();
         assertEquals(3, requests.size());
+        assertEquals("backup", payload.at("/fallbackConfig/target").asText());
         assertArrayEquals(requests.get(0).getBody(), requests.get(1).getBody());
         String body = new String(requests.get(2).getBody(), StandardCharsets.UTF_8);
+        assertFalse(body.contains("fallbackConfig"));
         assertTrue(body.contains("\"model\":\"fallback\""));
         assertTrue(body.contains("\"max_tokens\":23"));
         assertFalse(body.contains("max_completion_tokens"));
         assertEquals(1, received.stream().filter(event -> event.startsWith("event: response.created\n")).count());
         assertEquals(1, received.stream().filter(event -> event.startsWith("event: response.completed\n")).count());
+    }
+
+    @Test
+    void fallbackUsesTheParsedPayloadSnapshotFromSubscription() throws Exception {
+        final ObjectMapper mapper = new ObjectMapper();
+        JsonNode payload = mapper.readTree(BODY);
+        List<AiUpstreamRequest> requests = new ArrayList<>();
+        AiProxyEngine engine = engine(request -> {
+            requests.add(request);
+            if (requests.size() == 1) {
+                ((ObjectNode) payload.at("/messages/0")).put("content", "changed");
+                return Mono.just(response(503, Flux.just(bytes("busy"))));
+            }
+            return Mono.just(response(200, Flux.just(bytes("ok"))));
+        }, new AiProxyRetryProperties(0, 0, Duration.ZERO));
+
+        StepVerifier.create(engine.execute(BODY, payload, config(false, "main"), Optional.of(config(false, "fallback")),
+                response -> response.getBody().then())).verifyComplete();
+
+        assertEquals(2, requests.size());
+        JsonNode primary = mapper.readTree(requests.get(0).getBody());
+        JsonNode fallback = mapper.readTree(requests.get(1).getBody());
+        assertEquals("main", primary.get("model").asText());
+        assertEquals("fallback", fallback.get("model").asText());
+        assertEquals("hi", primary.at("/messages/0/content").asText());
+        assertEquals(primary.get("messages"), fallback.get("messages"));
+        assertEquals("changed", payload.at("/messages/0/content").asText());
     }
 
     @Test
@@ -225,6 +260,38 @@ class AiProxyEngineOrchestrationTest {
     }
 
     @Test
+    void retryDelayedPastTheSharedDeadlineDoesNotStartUpstream() {
+        AtomicInteger calls = new AtomicInteger();
+        List<AiProxyAttemptEvent> events = new ArrayList<>();
+        Duration backoff = Duration.ofMillis(25);
+        Duration requestDeadline = Duration.ofMillis(500);
+        AiProxyEngine engine = engine(request -> calls.incrementAndGet() == 1
+                        ? Mono.just(response(503, Flux.just(bytes("busy"))))
+                        : Mono.just(response(200, Flux.just(bytes("ok")))),
+                retryProperties(backoff, requestDeadline), events::add);
+
+        StepVerifier.withVirtualTime(() -> engine.execute(BODY, config(false, "main"), Optional.empty(),
+                        response -> response.getBody().then()))
+                .expectSubscription()
+                .then(() -> {
+                    assertEquals(AiProxyAttemptEvent.Reason.RETRY_STATUS, events.get(0).reason());
+                    // Hold the virtual backoff timer while the engine's monotonic deadline elapses.
+                    long queuedAt = System.nanoTime();
+                    await().pollInterval(Duration.ofMillis(25)).atMost(requestDeadline.plusSeconds(1))
+                            .until(() -> System.nanoTime() - queuedAt >= requestDeadline.toNanos());
+                })
+                .thenAwait(backoff)
+                .expectErrorSatisfies(error -> assertEquals("AI proxy request deadline exceeded before attempt",
+                        assertInstanceOf(AiProxyException.class, error).getMessage()))
+                .verify(Duration.ofSeconds(8));
+        assertEquals(1, calls.get());
+        String invocationId = events.get(0).invocationId();
+        assertEquals(List.of(
+                new AiProxyAttemptEvent(invocationId, 0, AiProxyAttemptEvent.Phase.PRIMARY, AiProxyAttemptEvent.Reason.RETRY_STATUS, null),
+                new AiProxyAttemptEvent(invocationId, 0, AiProxyAttemptEvent.Phase.PRIMARY, AiProxyAttemptEvent.Reason.REQUEST_DEADLINE_EXCEEDED, null)), events);
+    }
+
+    @Test
     void excessiveRetryAfterDoesNotRetryEarlierThanTheUpstreamHint() {
         AtomicInteger calls = new AtomicInteger();
         AiProxyEngine engine = engine(request -> {
@@ -296,6 +363,62 @@ class AiProxyEngineOrchestrationTest {
                 new AiProxyAttemptEvent(invocationId, 0, AiProxyAttemptEvent.Phase.PRIMARY,
                         AiProxyAttemptEvent.Reason.RETRY_STATUS, Duration.ofSeconds(1)),
                 new AiProxyAttemptEvent(invocationId, 1, AiProxyAttemptEvent.Phase.PRIMARY,
+                        AiProxyAttemptEvent.Reason.COMPLETED, null)), events);
+    }
+
+    @Test
+    void attemptEventsReuseTheInstalledLogicalRequestId() {
+        List<AiProxyAttemptEvent> events = new ArrayList<>();
+        AiProxyEngine engine = AiProxyEngine.builder(new AiProxyProtocolFactory(List.of(new OpenAiChat())),
+                        new AiProxyProviderFactory(List.of(new OpenAi(), new OpenAiCompatible("DeepSeek"))),
+                        protocolRouteResolver(), request -> Mono.just(response(200, Flux.just(bytes("ok")))))
+                .retryProperties(retryProperties(Duration.ZERO, Duration.ofMinutes(1)))
+                .attemptListener(events::add)
+                .build();
+        AgentRequestContext context = new AgentRequestContext("gateway-request-id", "llm", "selector", "rule");
+
+        StepVerifier.create(engine.execute(BODY, config(false, "main"), Optional.empty(),
+                                response -> response.getBody().then())
+                        .contextWrite(view -> view.put(AgentRequestContext.REACTOR_KEY, context)))
+                .verifyComplete();
+
+        assertFalse(events.isEmpty());
+        assertTrue(events.stream().allMatch(event -> "gateway-request-id".equals(event.invocationId())));
+    }
+
+    @Test
+    void installedRequestIdSurvivesRetryAndFallbackWithDistinctAttemptIndexes() {
+        List<AiProxyAttemptEvent> events = new ArrayList<>();
+        AiProxyRetryProperties properties = retryProperties(Duration.ZERO, Duration.ofMinutes(1));
+        properties.setMaxRetries(1);
+        AtomicInteger primaryCalls = new AtomicInteger();
+        AiProxyEngine engine = AiProxyEngine.builder(new AiProxyProtocolFactory(List.of(new OpenAiChat())),
+                        new AiProxyProviderFactory(List.of(new OpenAi(), new OpenAiCompatible("DeepSeek"))),
+                        protocolRouteResolver(), request -> {
+                            String body = new String(request.getBody(), StandardCharsets.UTF_8);
+                            if (body.contains("\"model\":\"fallback\"")) {
+                                return Mono.just(response(200, Flux.just(bytes("ok"))));
+                            }
+                            primaryCalls.incrementAndGet();
+                            return Mono.just(response(429, Flux.just(bytes("busy"))));
+                        })
+                .retryProperties(properties)
+                .attemptListener(events::add)
+                .build();
+        AgentRequestContext context = new AgentRequestContext("gateway-request-id", "llm", "selector", "rule");
+
+        StepVerifier.create(engine.execute(BODY, config(false, "main"), Optional.of(config(false, "fallback")),
+                                response -> response.getBody().then())
+                        .contextWrite(view -> view.put(AgentRequestContext.REACTOR_KEY, context)))
+                .verifyComplete();
+
+        assertEquals(2, primaryCalls.get());
+        assertEquals(List.of(
+                new AiProxyAttemptEvent("gateway-request-id", 0, AiProxyAttemptEvent.Phase.PRIMARY,
+                        AiProxyAttemptEvent.Reason.RETRY_STATUS, null),
+                new AiProxyAttemptEvent("gateway-request-id", 1, AiProxyAttemptEvent.Phase.PRIMARY,
+                        AiProxyAttemptEvent.Reason.FALLBACK_STATUS, null),
+                new AiProxyAttemptEvent("gateway-request-id", 2, AiProxyAttemptEvent.Phase.FALLBACK,
                         AiProxyAttemptEvent.Reason.COMPLETED, null)), events);
     }
 
@@ -677,6 +800,22 @@ class AiProxyEngineOrchestrationTest {
     }
 
     @Test
+    void unresolvedProtocolFailsBeforeUpstream() {
+        AtomicInteger calls = new AtomicInteger();
+        AiProxyEngine engine = engine(request -> {
+            calls.incrementAndGet();
+            return Mono.just(response(200, Flux.just(bytes("ok"))));
+        });
+        AiCommonConfig config = config(false, "main");
+        config.setProtocol("");
+        StepVerifier.create(engine.execute(BODY, config, Optional.empty(), response -> response.getBody().then()))
+                .expectErrorMatches(error -> error instanceof AiProxyException exception
+                        && exception.getKind() == AiProxyException.Kind.REQUEST)
+                .verify();
+        assertEquals(0, calls.get());
+    }
+
+    @Test
     void providerResponseAdapterAndProtocolConvertTheResponseInOrder() {
         List<String> conversions = new ArrayList<>();
         AtomicBoolean supported = new AtomicBoolean(true);
@@ -827,6 +966,79 @@ class AiProxyEngineOrchestrationTest {
                 .thenCancel().verify(Duration.ofSeconds(10));
         assertEquals(3, calls.get());
         await().atMost(Duration.ofSeconds(5)).untilTrue(cancelled);
+    }
+
+    @Test
+    void sharedAuditCountsTheRetriesThatActuallyStarted() {
+        List<AgentInvocationAuditEvent> audits = new CopyOnWriteArrayList<>();
+        AtomicInteger primaryCalls = new AtomicInteger();
+        AtomicInteger fallbackCalls = new AtomicInteger();
+        AiProxyEngine engine = AiProxyEngine.builder(new AiProxyProtocolFactory(List.of(new OpenAiChat())),
+                new AiProxyProviderFactory(List.of(new OpenAi(), new OpenAiCompatible("DeepSeek"))),
+                protocolRouteResolver(), request -> {
+                    String requestBody = new String(request.getBody(), StandardCharsets.UTF_8);
+                    if (requestBody.contains("\"model\":\"fallback\"")) {
+                        fallbackCalls.incrementAndGet();
+                        return Mono.just(response(200, Flux.just(bytes("fallback response"))));
+                    }
+                    primaryCalls.incrementAndGet();
+                    return Mono.just(response(503, Flux.just(bytes("busy"))));
+                })
+                .retryProperties(retryProperties(Duration.ZERO, Duration.ofMinutes(1)))
+                .observer(AgentInvocationAuditBridge.ai(null, audits::add))
+                .build();
+
+        StepVerifier.create(engine.execute(BODY, config(false, "main"), Optional.of(config(false, "fallback")),
+                response -> response.getBody().then())).verifyComplete();
+
+        assertEquals(4, primaryCalls.get());
+        assertEquals(1, fallbackCalls.get());
+        // The logical audit record is delivered after the call settles, so wait for it.
+        await().atMost(Duration.ofSeconds(5)).until(() -> audits.stream()
+                .anyMatch(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL));
+        AgentInvocationAuditEvent logical = audits.stream()
+                .filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL)
+                .findFirst().orElseThrow();
+        // The primary, three retries and the fallback ran: three of them are retries.
+        assertEquals(Optional.of(3), logical.getRetryCount());
+    }
+
+    @Test
+    void sharedAuditCountsNoRetryWhenTheBackoffIsCancelledBeforeItStarts() {
+        List<AgentInvocationAuditEvent> audits = new CopyOnWriteArrayList<>();
+        List<AiProxyAttemptEvent> decisions = new CopyOnWriteArrayList<>();
+        AtomicInteger calls = new AtomicInteger();
+        AiProxyEngine engine = AiProxyEngine.builder(new AiProxyProtocolFactory(List.of(new OpenAiChat())),
+                new AiProxyProviderFactory(List.of(new OpenAi(), new OpenAiCompatible("DeepSeek"))),
+                protocolRouteResolver(), request -> {
+                    calls.incrementAndGet();
+                    return Mono.just(response(503, Flux.just(bytes("busy"))));
+                })
+                .retryProperties(retryProperties(Duration.ofSeconds(1), Duration.ofMinutes(1)))
+                .observer(AgentInvocationAuditBridge.ai(null, audits::add))
+                .attemptListener(decisions::add)
+                .build();
+
+        // Virtual time does not advance through the one second backoff, so the retry
+        // cannot start before cancellation.
+        StepVerifier.withVirtualTime(() -> engine.execute(BODY, config(false, "main"), Optional.empty(),
+                        response -> response.getBody().then()))
+                .expectSubscription()
+                .then(() -> {
+                    // Wait for the retry decision before cancelling.
+                    await().atMost(Duration.ofSeconds(5)).until(() -> decisions.stream()
+                            .anyMatch(event -> event.reason() == AiProxyAttemptEvent.Reason.RETRY_STATUS));
+                })
+                .thenCancel()
+                .verify(Duration.ofSeconds(10));
+
+        await().atMost(Duration.ofSeconds(5)).until(() -> audits.stream()
+                .anyMatch(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL));
+        assertEquals(1, calls.get());
+        AgentInvocationAuditEvent logical = audits.stream()
+                .filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL)
+                .findFirst().orElseThrow();
+        assertEquals(Optional.of(0), logical.getRetryCount());
     }
 
     private AiProxyEngine engine(final AiProxyTransport transport) {

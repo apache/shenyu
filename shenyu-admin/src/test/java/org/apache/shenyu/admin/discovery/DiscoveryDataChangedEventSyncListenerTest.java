@@ -36,6 +36,8 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
@@ -55,6 +57,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -310,6 +313,33 @@ public class DiscoveryDataChangedEventSyncListenerTest {
         ArgumentCaptor<DiscoveryUpstreamDO> discoveryUpstreamCaptor = ArgumentCaptor.forClass(DiscoveryUpstreamDO.class);
         verify(discoveryUpstreamMapper).insert(discoveryUpstreamCaptor.capture());
         Assertions.assertEquals(namespaceId, discoveryUpstreamCaptor.getValue().getNamespaceId());
+    }
+
+    @Test
+    @ResourceLock(Resources.LOCALE)
+    public void testAddedUpstreamKeepsTheSchemeOfAnUpperCasePluginNameUnderTurkishLocale() {
+        final DiscoveryUpstreamData discoveryUpstreamData = new DiscoveryUpstreamData();
+        discoveryUpstreamData.setUrl("127.0.0.1:8080");
+        when(keyValueParser.parseValue(anyString())).thenReturn(Collections.singletonList(discoveryUpstreamData));
+        when(contextInfo.getNamespaceId()).thenReturn(SYS_DEFAULT_NAMESPACE_ID);
+        when(contextInfo.getPluginName()).thenReturn("DIVIDE");
+        when(contextInfo.getSelectorId()).thenReturn("selector-1");
+        when(contextInfo.getDiscoveryHandlerId()).thenReturn("discoveryHandlerId");
+        final Locale original = Locale.getDefault();
+        final Locale display = Locale.getDefault(Locale.Category.DISPLAY);
+        final Locale format = Locale.getDefault(Locale.Category.FORMAT);
+        try {
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+
+            discoveryDataChangedEventSyncListener.onChange(new DiscoveryDataChangedEvent("key", "value", DiscoveryDataChangedEvent.Event.ADDED));
+        } finally {
+            Locale.setDefault(original);
+            Locale.setDefault(Locale.Category.DISPLAY, display);
+            Locale.setDefault(Locale.Category.FORMAT, format);
+        }
+        ArgumentCaptor<DiscoveryUpstreamDO> discoveryUpstreamCaptor = ArgumentCaptor.forClass(DiscoveryUpstreamDO.class);
+        verify(discoveryUpstreamMapper).insert(discoveryUpstreamCaptor.capture());
+        Assertions.assertEquals("http://", discoveryUpstreamCaptor.getValue().getProtocol());
     }
 
     @ParameterizedTest

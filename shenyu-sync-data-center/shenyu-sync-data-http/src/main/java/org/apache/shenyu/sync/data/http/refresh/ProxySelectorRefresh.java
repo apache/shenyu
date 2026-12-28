@@ -58,12 +58,6 @@ public class ProxySelectorRefresh extends AbstractDataRefresh<ProxySelectorData>
     }
 
     @Override
-    public synchronized Boolean refresh(final JsonObject data) {
-        // Version selection and the subscriber callbacks must complete in the same order.
-        return super.refresh(data);
-    }
-
-    @Override
     protected void refresh(final List<ProxySelectorData> data) {
         if (CollectionUtils.isEmpty(data)) {
             LOG.info("clear all ProxySelector data cache");

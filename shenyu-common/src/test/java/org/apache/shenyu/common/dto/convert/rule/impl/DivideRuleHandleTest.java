@@ -110,6 +110,18 @@ public class DivideRuleHandleTest {
     }
 
     @Test
+    public void testPartitionLabelsNeedOneConflictingSharedKey() {
+        CanaryConfig config = new CanaryConfig();
+        config.setCanaryLabels(Map.of("region", "east", "release", "canary"));
+        config.setStableLabels(Map.of("region", "east", "tier", "backend"));
+        // A single upstream can satisfy both selectors by carrying all three labels.
+        assertThrows(IllegalArgumentException.class, config::validatePartitionLabels);
+
+        config.setStableLabels(Map.of("region", "east", "release", "stable"));
+        assertDoesNotThrow(config::validatePartitionLabels);
+    }
+
+    @Test
     public void testPartitionLabelsMustBeMutuallyExclusive() {
         CanaryConfig config = new CanaryConfig();
         assertThrows(IllegalArgumentException.class, config::validatePartitionLabels);

@@ -23,6 +23,7 @@ import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.impl.ModifyResponseRuleHandle;
 import org.apache.shenyu.common.dto.convert.rule.impl.ParamMappingRuleHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
+import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
@@ -33,10 +34,14 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.reactivestreams.Publisher;
-import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.context.ApplicationContext;
+import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -51,17 +56,21 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.net.InetSocketAddress;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -257,23 +266,53 @@ public final class ModifyResponsePluginTest {
     }
 
     @Test
-    public void testWriteWithModifiesJsonBodyForNonJsonContentType() {
-        mockShenyuResult();
+    public void testWriteWithPreservesUntypedNonJsonBody() {
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        final byte[] body = "not-a-json-body".getBytes(StandardCharsets.UTF_8);
+        response.getHeaders().setContentLength(body.length);
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator = createAddBodyDecorator();
+
+        StepVerifier.create(decorator.writeWith(Mono.just(response.bufferFactory().wrap(body)))).verifyComplete();
+
+        assertFalse(response.getHeaders().containsKey(HttpHeaders.CONTENT_TYPE));
+        assertEquals(body.length, response.getHeaders().getContentLength());
+        StepVerifier.create(response.getBodyAsString()).expectNext("not-a-json-body").verifyComplete();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"application/json", "application/problem+json"})
+    public void testWriteWithRejectsInvalidDeclaredJson(final String contentType) {
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        response.getHeaders().setContentType(MediaType.parseMediaType(contentType));
+        final DataBuffer body = response.bufferFactory().wrap("not-a-json-body".getBytes(StandardCharsets.UTF_8));
+
+        StepVerifier.create(createAddBodyDecorator().writeWith(Mono.just(body))).expectError(ShenyuException.class).verify();
+    }
+
+    private ModifyResponsePlugin.ModifyResponseDecorator createAddBodyDecorator() {
         final ModifyResponseRuleHandle responseRuleHandle = new ModifyResponseRuleHandle();
         final ParamMappingRuleHandle.ParamMapInfo addBodyKey = new ParamMappingRuleHandle.ParamMapInfo();
         addBodyKey.setPath("$");
         addBodyKey.setKey("added");
         addBodyKey.setValue("true");
         responseRuleHandle.setAddBodyKeys(Collections.singletonList(addBodyKey));
-        final ModifyResponsePlugin.ModifyResponseDecorator decorator =
-                new ModifyResponsePlugin.ModifyResponseDecorator(exchange, responseRuleHandle);
+        return new ModifyResponsePlugin.ModifyResponseDecorator(exchange, responseRuleHandle);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testWriteWithModifiesJsonBodyForPlainOrAbsentContentType(final boolean plainText) {
+        mockShenyuResult();
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator = createAddBodyDecorator();
         final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
-        response.getHeaders().setContentType(MediaType.TEXT_PLAIN);
+        if (plainText) {
+            response.getHeaders().setContentType(MediaType.TEXT_PLAIN);
+        }
         final DataBuffer dataBuffer = response.bufferFactory().wrap("{\"value\":true}".getBytes(StandardCharsets.UTF_8));
 
         StepVerifier.create(decorator.writeWith(Mono.just(dataBuffer))).verifyComplete();
 
-        assertEquals(MediaType.TEXT_PLAIN, response.getHeaders().getContentType());
+        assertEquals(plainText ? MediaType.TEXT_PLAIN : MediaType.APPLICATION_JSON, response.getHeaders().getContentType());
         StepVerifier.create(response.getBodyAsString())
                 .expectNext("{\"value\":true,\"added\":\"true\"}")
                 .verifyComplete();
@@ -319,9 +358,200 @@ public final class ModifyResponsePluginTest {
         assertFalse(modifyResponsePlugin.skip(exchange));
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "text/plain;charset=ISO-8859-1      | ISO-8859-1 |                                  | ISO-8859-1",
+        "text/plain;charset=UTF-16LE        | UTF-16LE   |                                  | UTF-16LE",
+        "application/json;charset=ISO-8859-1 | ISO-8859-1 |                                  | ISO-8859-1",
+        "application/problem+json;charset=UTF-16LE | UTF-16LE |                              | UTF-16LE",
+        "application/json;charset=UTF-16    | UTF-16     |                                  | UTF-16",
+        "text/plain;charset=ISO-8859-1      | ISO-8859-1 | text/plain;charset=UTF-8         | UTF-8",
+        "application/json                  | UTF-8      | application/json;charset=UTF-16LE | UTF-16LE",
+        "                                  | UTF-8      | text/plain;charset=ISO-8859-1    | ISO-8859-1",
+        "text/plain;charset=unknown         | UTF-8      | text/plain;charset=UTF-16LE      | UTF-16LE",
+        "application/json;charset=          | UTF-8      | application/json;charset=UTF-8   | UTF-8",
+        "text/plain;charset=UTF-8           | UTF-8      | text/plain;charset=US-ASCII      | UTF-8",
+        "text/plain;charset=x-unknown       | UTF-8      |                                  | UTF-8",
+        "text/plain;charset=                | UTF-8      |                                  | UTF-8",
+        "text/plain                        | UTF-8      |                                  | UTF-8",
+        "                                  | UTF-8      |                                  | UTF-8"
+    })
+    void rewriteUsingOriginalAndEffectiveCharsets(final String upstream, final String inputCharset,
+                                                 final String replacement, final String outputCharset) {
+        final ModifyResponseRuleHandle handle = new ModifyResponseRuleHandle();
+        if (Objects.nonNull(replacement)) {
+            handle.setSetHeaders(Collections.singletonMap(HttpHeaders.CONTENT_TYPE, replacement));
+        }
+        verifyRewrite(handle, upstream, Charset.forName(inputCharset), Charset.forName(outputCharset));
+    }
+
+    @Test
+    void rewriteInUtf8WhenRuleRemovesContentType() {
+        final ModifyResponseRuleHandle handle = new ModifyResponseRuleHandle();
+        handle.setRemoveHeaderKeys(Collections.singleton("content-type"));
+        final MediaType type = MediaType.parseMediaType("text/plain;charset=ISO-8859-1");
+        exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, ResponseEntity.ok().contentType(type).body(Flux.empty()));
+        verifyRewrite(handle, type.toString(), StandardCharsets.ISO_8859_1, StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void useDefaultContentTypeWhenRuleRemovesAbsentHeader() {
+        mockShenyuResult();
+        final ModifyResponseRuleHandle handle = new ModifyResponseRuleHandle();
+        handle.setRemoveHeaderKeys(Collections.singleton(HttpHeaders.CONTENT_TYPE));
+        handle.setRemoveBodyKeys(Collections.singleton("$.remove"));
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator =
+                new ModifyResponsePlugin.ModifyResponseDecorator(exchange, handle);
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        final byte[] body = "{\"value\":\"café\",\"remove\":true}".getBytes(StandardCharsets.UTF_8);
+        response.getHeaders().setContentLength(body.length);
+
+        StepVerifier.create(decorator.writeWith(Mono.just(response.bufferFactory().wrap(body)))).verifyComplete();
+
+        final byte[] expected = "{\"value\":\"café\"}".getBytes(StandardCharsets.UTF_8);
+        assertEquals(MediaType.APPLICATION_JSON, response.getHeaders().getContentType());
+        assertEquals(expected.length, response.getHeaders().getContentLength());
+        verifyBytes(response, expected);
+    }
+
+    private void verifyRewrite(final ModifyResponseRuleHandle handle, final String upstream,
+                               final Charset inputCharset, final Charset outputCharset) {
+        mockShenyuResult();
+        handle.setRemoveBodyKeys(Collections.singleton("$.remove"));
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator =
+                new ModifyResponsePlugin.ModifyResponseDecorator(exchange, handle);
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        if (Objects.nonNull(upstream)) {
+            response.getHeaders().set(HttpHeaders.CONTENT_TYPE, upstream);
+        }
+        final byte[] body = "{\"value\":\"café\",\"remove\":true}".getBytes(inputCharset);
+        response.getHeaders().setContentLength(body.length);
+        StepVerifier.create(decorator.writeWith(Mono.just(response.bufferFactory().wrap(body)))).verifyComplete();
+
+        final byte[] expected = "{\"value\":\"café\"}".getBytes(outputCharset);
+        final MediaType type = response.getHeaders().getContentType();
+        if (Objects.nonNull(handle.getRemoveHeaderKeys()) && !handle.getRemoveHeaderKeys().isEmpty()) {
+            assertFalse(response.getHeaders().containsKey(HttpHeaders.CONTENT_TYPE));
+        } else {
+            assertEquals(outputCharset, Objects.requireNonNullElse(type.getCharset(), StandardCharsets.UTF_8));
+        }
+        assertEquals(expected.length, response.getHeaders().getContentLength());
+        verifyBytes(response, expected);
+    }
+
+    @Test
+    void rewriteAcrossBuffersKeepsByteArrayResultContract() {
+        final DefaultShenyuResult result = spy(new DefaultShenyuResult());
+        final ApplicationContext applicationContext = mock(ApplicationContext.class);
+        when(applicationContext.getBean(ShenyuResult.class)).thenReturn(result);
+        SpringBeanUtils.getInstance().setApplicationContext(applicationContext);
+        final ModifyResponseRuleHandle handle = new ModifyResponseRuleHandle();
+        handle.setRemoveBodyKeys(Collections.singleton("$.remove"));
+        handle.setSetHeaders(Collections.singletonMap(HttpHeaders.CONTENT_TYPE, "application/problem+json;charset=UTF-16LE"));
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator =
+                new ModifyResponsePlugin.ModifyResponseDecorator(exchange, handle);
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        final byte[] body = "{\"value\":\"é\",\"remove\":true}".getBytes(StandardCharsets.UTF_8);
+        final int split = "{\"value\":\"".length() + 1;
+        final Flux<DataBuffer> buffers = Flux.just(response.bufferFactory().wrap(Arrays.copyOfRange(body, 0, split)),
+                response.bufferFactory().wrap(Arrays.copyOfRange(body, split, body.length)));
+
+        StepVerifier.create(decorator.writeWith(buffers)).verifyComplete();
+
+        final byte[] expected = "{\"value\":\"é\"}".getBytes(StandardCharsets.UTF_16LE);
+        verify(result).format(exchange, expected);
+        verify(result).result(exchange, expected);
+        assertEquals("application/problem+json;charset=UTF-16LE", response.getHeaders().getFirst(HttpHeaders.CONTENT_TYPE));
+        assertEquals(expected.length, response.getHeaders().getContentLength());
+        verifyBytes(response, expected);
+    }
+
+    @Test
+    void rejectMalformedDeclaredJsonRatherThanSubstitutingCharacters() {
+        final ModifyResponseRuleHandle handle = new ModifyResponseRuleHandle();
+        handle.setRemoveBodyKeys(Collections.singleton("$.remove"));
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator =
+                new ModifyResponsePlugin.ModifyResponseDecorator(exchange, handle);
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        final byte[] malformed = "{\"value\":\"café\",\"remove\":true}".getBytes(StandardCharsets.ISO_8859_1);
+
+        StepVerifier.create(decorator.writeWith(Mono.just(response.bufferFactory().wrap(malformed))))
+                .expectError(ShenyuException.class).verify();
+    }
+
+    @Test
+    void passThroughUndecodableNonJsonWithoutReplacingBytes() {
+        final ModifyResponseRuleHandle handle = new ModifyResponseRuleHandle();
+        handle.setRemoveBodyKeys(Collections.singleton("$.remove"));
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator =
+                new ModifyResponsePlugin.ModifyResponseDecorator(exchange, handle);
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        response.getHeaders().setContentType(MediaType.TEXT_PLAIN);
+        final byte[] original = "{\"value\":\"café\",\"remove\":true}".getBytes(StandardCharsets.ISO_8859_1);
+
+        StepVerifier.create(decorator.writeWith(Mono.just(response.bufferFactory().wrap(original)))).verifyComplete();
+        verifyBytes(response, original);
+    }
+
+    @Test
+    void skipCharsetParsingWhenOnlyHeadersChange() {
+        final ModifyResponseRuleHandle handle = new ModifyResponseRuleHandle();
+        handle.setSetHeaders(Collections.singletonMap(HttpHeaders.CONTENT_TYPE, "application/octet-stream"));
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator =
+                new ModifyResponsePlugin.ModifyResponseDecorator(exchange, handle);
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        response.getHeaders().set(HttpHeaders.CONTENT_TYPE, "text/plain;charset=unknown");
+        final byte[] bytes = "café".getBytes(StandardCharsets.ISO_8859_1);
+
+        StepVerifier.create(decorator.writeWith(Mono.just(response.bufferFactory().wrap(bytes)))).verifyComplete();
+        assertEquals(MediaType.APPLICATION_OCTET_STREAM, response.getHeaders().getContentType());
+        verifyBytes(response, bytes);
+    }
+
+    private void verifyBytes(final MockServerHttpResponse response, final byte[] expected) {
+        StepVerifier.create(response.getBody()).assertNext(buffer -> {
+            final byte[] actual = new byte[buffer.readableByteCount()];
+            try {
+                buffer.read(actual);
+                assertArrayEquals(expected, actual);
+            } finally {
+                DataBufferUtils.release(buffer);
+            }
+        }).verifyComplete();
+    }
+
     private void mockShenyuResult() {
         ApplicationContext applicationContext = mock(ApplicationContext.class);
         when(applicationContext.getBean(ShenyuResult.class)).thenReturn(new DefaultShenyuResult());
         SpringBeanUtils.getInstance().setApplicationContext(applicationContext);
+    }
+
+    @Test
+    public void testWriteWithSkipsBodyRulesWhosePathIsMissing() {
+        mockShenyuResult();
+        final ModifyResponseRuleHandle responseRuleHandle = new ModifyResponseRuleHandle();
+        final ParamMappingRuleHandle.ParamMapInfo missing = new ParamMappingRuleHandle.ParamMapInfo();
+        missing.setPath("$");
+        missing.setKey("name");
+        missing.setValue("realName");
+        final ParamMappingRuleHandle.ParamMapInfo present = new ParamMappingRuleHandle.ParamMapInfo();
+        present.setPath("$");
+        present.setKey("value");
+        present.setValue("result");
+        responseRuleHandle.setReplaceBodyKeys(Arrays.asList(missing, present));
+        responseRuleHandle.setRemoveBodyKeys(Collections.singleton("$.user.password"));
+        final ModifyResponsePlugin.ModifyResponseDecorator decorator =
+                new ModifyResponsePlugin.ModifyResponseDecorator(exchange, responseRuleHandle);
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        final DataBuffer dataBuffer = response.bufferFactory().wrap("{\"value\":true}".getBytes(StandardCharsets.UTF_8));
+
+        StepVerifier.create(decorator.writeWith(Mono.just(dataBuffer))).verifyComplete();
+
+        StepVerifier.create(response.getBodyAsString())
+                .expectNext("{\"result\":true}")
+                .verifyComplete();
     }
 }

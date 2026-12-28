@@ -21,6 +21,7 @@ import io.prometheus.client.CollectorRegistry;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
+import org.apache.shenyu.common.governance.AgentGovernanceDecision;
 import org.apache.shenyu.common.metrics.AgentMcpCallObserver;
 import org.apache.shenyu.common.metrics.AgentRuntimeMetrics;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
@@ -35,9 +36,14 @@ import org.apache.shenyu.plugin.metrics.spi.MetricsRegister;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ServerWebExchange;
@@ -45,7 +51,10 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.net.InetSocketAddress;
+import java.util.List;
 import java.util.Locale;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 /**
  * The Test Case For MetricsPlugin.
@@ -118,6 +127,31 @@ public class MetricsPluginTest {
     }
 
     @Test
+    public void testResilience4jCallbackAcceptsRawStatusCode() {
+        MetricsRegister metricsRegister = Mockito.mock(MetricsRegister.class);
+        MetricsReporter.register(metricsRegister);
+        try {
+            Mockito.when(chain.execute(ArgumentMatchers.any())).thenReturn(Mono.empty());
+            ShenyuContext shenyuContext = Mockito.mock(ShenyuContext.class);
+            Mockito.lenient().when(shenyuContext.getRpcType()).thenReturn(RpcTypeEnum.HTTP.getName());
+            ServerWebExchange metricsExchange = createExchange("/api/user", shenyuContext);
+            StepVerifier.create(metricsPlugin.execute(metricsExchange, chain)).expectSubscription().verifyComplete();
+            Consumer<HttpStatusCode> callback = metricsExchange.getAttribute(Constants.METRICS_RESILIENCE4J);
+            Assertions.assertNotNull(callback);
+            // a raw upstream status must not fail the cast inside the stored callback
+            callback.accept(HttpStatusCode.valueOf(520));
+            callback.accept(HttpStatus.TOO_MANY_REQUESTS);
+            callback.accept(HttpStatus.INTERNAL_SERVER_ERROR);
+            Mockito.verify(metricsRegister, Mockito.times(1))
+                    .counterIncrement(LabelNames.RESILIENCE4J_REQUEST_RESTRICT_TOTAL, null, 1L);
+            Mockito.verify(metricsRegister, Mockito.times(1))
+                    .counterIncrement(LabelNames.RESILIENCE4J_REQUEST_CIRCUITBREAKER_TOTAL, null, 1L);
+        } finally {
+            MetricsReporter.clean();
+        }
+    }
+
+    @Test
     public void testMcpCallbackUsesOnlyBoundedOutcomes() {
         MetricsRegister metricsRegister = Mockito.mock(MetricsRegister.class);
         MetricsReporter.register(metricsRegister);
@@ -135,6 +169,39 @@ public class MetricsPluginTest {
         } finally {
             MetricsReporter.clean();
         }
+    }
+
+    @ParameterizedTest
+    @MethodSource("sentinelCallbackCases")
+    public void testSentinelCallbackCountsOnlyRestrictAndCircuitBreakerStatus(final HttpStatusCode status, final String expectedCounter) {
+        MetricsRegister metricsRegister = Mockito.mock(MetricsRegister.class);
+        MetricsReporter.register(metricsRegister);
+        try {
+            Mockito.when(chain.execute(ArgumentMatchers.any())).thenReturn(Mono.empty());
+            StepVerifier.create(metricsPlugin.execute(exchange, chain)).verifyComplete();
+            Consumer<HttpStatusCode> callback = exchange.getAttribute(Constants.METRICS_SENTINEL);
+            Assertions.assertNotNull(callback);
+            Assertions.assertDoesNotThrow(() -> callback.accept(status));
+            for (String counter : List.of(LabelNames.SENTINEL_REQUEST_RESTRICT_TOTAL, LabelNames.SENTINEL_REQUEST_CIRCUITBREAKER_TOTAL)) {
+                if (counter.equals(expectedCounter)) {
+                    Mockito.verify(metricsRegister).counterIncrement(counter, null, 1L);
+                } else {
+                    Mockito.verify(metricsRegister, Mockito.never())
+                            .counterIncrement(ArgumentMatchers.eq(counter), ArgumentMatchers.any(), ArgumentMatchers.anyLong());
+                }
+            }
+        } finally {
+            MetricsReporter.clean();
+        }
+    }
+
+    private static Stream<Arguments> sentinelCallbackCases() {
+        return Stream.of(
+                // Sentinel passes the raw response status: a code without an HttpStatus constant, or null when none was set.
+                Arguments.of(HttpStatusCode.valueOf(520), null),
+                Arguments.of(null, null),
+                Arguments.of(HttpStatus.INTERNAL_SERVER_ERROR, LabelNames.SENTINEL_REQUEST_CIRCUITBREAKER_TOTAL),
+                Arguments.of(HttpStatus.TOO_MANY_REQUESTS, LabelNames.SENTINEL_REQUEST_RESTRICT_TOTAL));
     }
 
     @Test
@@ -196,6 +263,13 @@ public class MetricsPluginTest {
                     new String[]{"state"}, new String[]{"unavailable"}));
             Assertions.assertEquals(1.0, CollectorRegistry.defaultRegistry.getSampleValue(LabelNames.AGENT_CATALOG_OBSERVATIONS_TOTAL,
                     new String[]{"state"}, new String[]{"available"}));
+            metrics.governanceDecision(AgentGovernanceDecision.builder(
+                            AgentGovernanceDecision.Consumer.MCP_QUOTA, AgentGovernanceDecision.Mode.SHADOW)
+                    .correlationId("request-private").result(AgentGovernanceDecision.Result.WOULD_DENY)
+                    .reason(AgentGovernanceDecision.Reason.MCP_INVOCATION_LIMIT).build());
+            Assertions.assertEquals(1.0, CollectorRegistry.defaultRegistry.getSampleValue(LabelNames.AGENT_GOVERNANCE_DECISIONS_TOTAL,
+                    new String[]{"consumer", "mode", "result", "reason"},
+                    new String[]{"mcp_quota", "shadow", "would_deny", "mcp_invocation_limit"}));
         } finally {
             MetricsReporter.clean();
             CollectorRegistry.defaultRegistry.clear();

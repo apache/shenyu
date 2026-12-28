@@ -27,9 +27,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.lang.reflect.Field;
 import java.util.List;
-import java.util.Map;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -62,15 +60,12 @@ public class WebSocketPluginDataHandlerTest {
     }
 
     @Test
-    public void testRemoveSelector() throws NoSuchFieldException, IllegalAccessException {
+    public void testRemoveSelector() {
         UpstreamCacheManager instance = UpstreamCacheManager.getInstance();
         instance.submit("1", upstreamList);
-        Field field = instance.getClass().getDeclaredField("UPSTREAM_MAP");
-        field.setAccessible(true);
-        Map<String, List<Upstream>> map = (Map<String, List<Upstream>>) field.get(instance);
-        Assertions.assertNotEquals(map.get("1"), null);
+        Assertions.assertEquals(upstreamList.size(), instance.findUpstreamListBySelectorId("1").size());
         webSocketPluginDataHandler.removeSelector(selectorData);
-        Assertions.assertNull(map.get("1"));
+        Assertions.assertNull(instance.findUpstreamListBySelectorId("1"));
     }
 
     @Test

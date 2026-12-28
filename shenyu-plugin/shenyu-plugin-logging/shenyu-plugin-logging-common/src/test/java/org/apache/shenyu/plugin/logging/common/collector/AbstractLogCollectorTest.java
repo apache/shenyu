@@ -24,6 +24,8 @@ import org.apache.shenyu.plugin.logging.common.entity.ShenyuRequestLog;
 import org.apache.shenyu.plugin.logging.desensitize.api.enums.DataDesensitizeEnum;
 import org.apache.shenyu.plugin.logging.desensitize.api.matcher.KeyWordMatch;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.lang.reflect.Field;
@@ -323,6 +325,17 @@ public class AbstractLogCollectorTest {
     }
 
     @Test
+    public void testDesensitizeMasksRequestId() {
+        ShenyuRequestLog log = new ShenyuRequestLog();
+        log.setRequestId("sensitive-request-id");
+        KeyWordMatch keyWordMatch = new KeyWordMatch(new HashSet<>(Collections.singletonList(GenericLoggingConstant.REQUEST_ID)));
+
+        collector.desensitize(log, keyWordMatch, DataDesensitizeEnum.CHARACTER_REPLACE.getDataDesensitizeAlg());
+
+        assertNotEquals("sensitive-request-id", log.getRequestId());
+    }
+
+    @Test
     public void testDesensitizePreservesPopulatedNumericFields() {
         ShenyuRequestLog log = new ShenyuRequestLog();
         log.setClientIp("192.168.1.1");
@@ -331,6 +344,27 @@ public class AbstractLogCollectorTest {
         log.setUpstreamResponseTime(15L);
         Set<String> keyWords = new HashSet<>(Collections.singletonList(GenericLoggingConstant.CLIENT_IP));
         collector.desensitize(log, new KeyWordMatch(keyWords), DataDesensitizeEnum.CHARACTER_REPLACE.getDataDesensitizeAlg());
+        assertEquals(1024, log.getResponseContentLength());
+        assertEquals(200, log.getStatus());
+        assertEquals(15L, log.getUpstreamResponseTime());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "status, dataMaskByMD5",
+        "status, dataMaskByCharReplace",
+        "responseContentLength, dataMaskByMD5",
+        "responseContentLength, dataMaskByCharReplace",
+        "upstreamResponseTime, dataMaskByMD5",
+        "upstreamResponseTime, dataMaskByCharReplace"
+    })
+    public void testDesensitizeKeepsNumericFieldNamedByKeyword(final String keyWord, final String algorithm) {
+        // a masked value is not a number, so a keyword that names a numeric field must not be parsed back
+        ShenyuRequestLog log = new ShenyuRequestLog();
+        log.setResponseContentLength(1024);
+        log.setStatus(200);
+        log.setUpstreamResponseTime(15L);
+        assertDoesNotThrow(() -> collector.desensitize(log, new KeyWordMatch(Set.of(keyWord)), algorithm));
         assertEquals(1024, log.getResponseContentLength());
         assertEquals(200, log.getStatus());
         assertEquals(15L, log.getUpstreamResponseTime());

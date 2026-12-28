@@ -18,14 +18,23 @@
 package org.apache.shenyu.common.utils;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.util.Set;
+import java.util.zip.ZipOutputStream;
 import java.lang.reflect.Field;
+import java.nio.charset.StandardCharsets;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedConstruction;
 import org.mockito.MockedStatic;
 import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.FieldNode;
@@ -34,6 +43,7 @@ import org.objectweb.asm.tree.MethodNode;
 import com.google.common.collect.Lists;
 
 import static org.junit.jupiter.api.Assertions.assertThrowsExactly;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.when;
@@ -75,6 +85,34 @@ public class JarDependencyUtilsTest {
             when(Type.getArgumentTypes(anyString())).thenReturn(new Type[] {Type.INT_TYPE});
             assertNotNull(JarDependencyUtils.getDependencyTree(null));
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"module-info.class", "META-INF/versions/9/module-info.class"})
+    public void testModuleDescriptorDoesNotPreventClassDependencyScanning(final String entryName) throws IOException {
+        ClassWriter descriptor = new ClassWriter(0);
+        descriptor.visit(Opcodes.V9, Opcodes.ACC_MODULE, "module-info", null, null, null);
+        descriptor.visitModule("example.plugin", 0, null).visitRequire("java.base", Opcodes.ACC_MANDATED, null);
+        descriptor.visitEnd();
+        ClassWriter plugin = new ClassWriter(0);
+        plugin.visit(Opcodes.V17, Opcodes.ACC_PUBLIC | Opcodes.ACC_ABSTRACT, "example/Plugin",
+                null, "java/lang/Object", new String[]{"org/apache/shenyu/plugin/api/ShenyuPlugin"});
+        plugin.visitEnd();
+
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream jar = new ZipOutputStream(bytes)) {
+            jar.putNextEntry(new ZipEntry("META-INF/MANIFEST.MF"));
+            jar.write("Manifest-Version: 1.0\r\nMulti-Release: true\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            jar.closeEntry();
+            jar.putNextEntry(new ZipEntry(entryName));
+            jar.write(descriptor.toByteArray());
+            jar.closeEntry();
+            jar.putNextEntry(new ZipEntry("example/Plugin.class"));
+            jar.write(plugin.toByteArray());
+            jar.closeEntry();
+        }
+
+        assertEquals(Set.of("org.apache.shenyu.plugin.api.ShenyuPlugin"), JarDependencyUtils.getDependencyTree(bytes.toByteArray()));
     }
 
     @Test

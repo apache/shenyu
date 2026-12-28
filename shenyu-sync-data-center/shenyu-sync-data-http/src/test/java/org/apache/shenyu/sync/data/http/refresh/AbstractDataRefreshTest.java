@@ -17,6 +17,9 @@
 
 package org.apache.shenyu.sync.data.http.refresh;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.google.gson.JsonObject;
 import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.dto.PluginData;
@@ -24,9 +27,11 @@ import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -84,17 +89,47 @@ public final class AbstractDataRefreshTest {
     }
 
     @Test
-    public void refreshShouldIgnoreNewerMd5WhenModifyTimeIsNotNewer() {
+    public void refreshShouldApplyNewMd5EvenWhenModifyTimeIsNotNewer() {
+        // #8445: both last-modify times come from the admin side; with several admin
+        // instances or an admin clock step a genuine update carries an older timestamp,
+        // so a differing md5 must apply
         StubDataRefresh dataRefresh = new StubDataRefresh();
         ConfigData<PluginData> original = config("md5-old", 200L);
         dataRefresh.parsed = original;
         assertTrue(dataRefresh.refresh(new JsonObject()));
 
         dataRefresh.refreshed = false;
-        dataRefresh.parsed = config("md5-new", 100L);
-        assertFalse(dataRefresh.refresh(new JsonObject()));
-        assertFalse(dataRefresh.refreshed);
-        assertSame(original, AbstractDataRefresh.GROUP_CACHE.get(GROUP));
+        final ConfigData<PluginData> latest = config("md5-new", 100L);
+        dataRefresh.parsed = latest;
+        assertTrue(dataRefresh.refresh(new JsonObject()));
+        assertTrue(dataRefresh.refreshed);
+        assertSame(latest, AbstractDataRefresh.GROUP_CACHE.get(GROUP));
+    }
+
+    @Test
+    public void refreshLogDoesNotExposeConfigurationData() {
+        StubDataRefresh dataRefresh = new StubDataRefresh();
+        dataRefresh.parsed = config("md5-old", 100L);
+        assertTrue(dataRefresh.refresh(new JsonObject()));
+
+        PluginData pluginData = PluginData.builder().name("plugin").config("{\"password\":\"fake-password\"}").build();
+        ConfigData<PluginData> latest = new ConfigData<>("md5-new", 200L, Collections.singletonList(pluginData));
+        dataRefresh.parsed = latest;
+
+        Logger logger = (Logger) LoggerFactory.getLogger(AbstractDataRefresh.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.setContext(logger.getLoggerContext());
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            assertTrue(dataRefresh.refresh(new JsonObject()));
+            String logs = appender.list.stream().map(ILoggingEvent::getFormattedMessage).collect(Collectors.joining("\n"));
+            assertFalse(logs.contains("fake-password"), "the refreshed ConfigData payload must not be logged");
+            assertTrue(logs.contains("md5-new"));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     @Test

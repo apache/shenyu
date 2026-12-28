@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.cache.cache;
 
+import org.apache.shenyu.plugin.cache.ICache;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 
@@ -27,6 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 /**
  * Coalesces concurrent cache misses for one key into a single upstream fill on this gateway instance.
@@ -39,8 +41,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * coalescing.</p>
  *
  * <p>Coordination is per gateway instance. Replicas may still fill the same key independently, and no
- * distributed lock is taken. Keys are exactly the response cache keys, so coalescing never widens cache
- * eligibility or merges responses that the cache would have kept apart.</p>
+ * distributed lock is taken. The same response cache key can be filling on two different backends
+ * during a configuration change. Each backend has its own followers within the same capacity limit.</p>
  */
 public final class ResponseSingleFlight {
 
@@ -56,7 +58,7 @@ public final class ResponseSingleFlight {
 
     private final long fillTimeoutMillis;
 
-    private final ConcurrentMap<String, Fill> fills = new ConcurrentHashMap<>();
+    private final ConcurrentMap<FillKey, Fill> fills = new ConcurrentHashMap<>();
 
     /**
      * Instantiates a coordinator.
@@ -92,6 +94,17 @@ public final class ResponseSingleFlight {
      * @return the owned fill, or empty when the key is already filling or this instance is at capacity
      */
     public Optional<Fill> lead(final String key) {
+        return lead(key, null);
+    }
+
+    /**
+     * Try to lead a fill on the backend that handled the lookup.
+     *
+     * @param key the response cache key
+     * @param cache the selected backend, or null for an unscoped fill
+     * @return a new fill if this backend and key are free and capacity permits
+     */
+    public Optional<Fill> lead(final String key, final ICache cache) {
         if (maxKeys <= 0) {
             return Optional.empty();
         }
@@ -103,8 +116,9 @@ public final class ResponseSingleFlight {
                 return Optional.empty();
             }
         }
-        final Fill candidate = new Fill(this, key, System.nanoTime());
-        final Fill existing = fills.putIfAbsent(key, candidate);
+        final FillKey fillKey = new FillKey(key, cache);
+        final Fill candidate = new Fill(this, fillKey, System.nanoTime());
+        final Fill existing = fills.putIfAbsent(fillKey, candidate);
         return Objects.isNull(existing) ? Optional.of(candidate) : Optional.empty();
     }
 
@@ -115,12 +129,26 @@ public final class ResponseSingleFlight {
      * @return a signal resolving to the reusable response packet, or empty when there is nothing to follow
      */
     public Optional<Mono<Optional<byte[]>>> follow(final String key) {
+        return follow(key, null);
+    }
+
+    /**
+     * Follow only a fill started on the same backend instance.
+     *
+     * @param key the response cache key
+     * @param cache the selected backend, or null for an unscoped fill
+     * @return the matching fill's signal if a waiter slot is available
+     */
+    public Optional<Mono<Optional<byte[]>>> follow(final String key, final ICache cache) {
+        if (maxKeys <= 0) {
+            return Optional.empty();
+        }
         // Sweep here as well as in lead(), so a fill whose leader vanished on an otherwise idle key is
         // released by time rather than waiting for the next request to reach the key limit.
         expireStale();
         // A fill that has already published stays visible until it is removed, so a request arriving in
         // that window still replays the packet instead of filling the key again.
-        final Fill fill = fills.get(key);
+        final Fill fill = fills.get(new FillKey(key, cache));
         if (Objects.isNull(fill)) {
             return Optional.empty();
         }
@@ -143,17 +171,73 @@ public final class ResponseSingleFlight {
      *
      * @param fill the owned fill
      * @param packet the encoded response, empty when the response cannot be reused
+     * @return true when this call claimed the fill with a packet that may be stored, false when the
+     *         packet is empty, the fill had already been released, or it had outlived the fill timeout
+     *         and its packet must no longer be stored
      */
-    public void complete(final Fill fill, final Optional<byte[]> packet) {
+    public boolean complete(final Fill fill, final Optional<byte[]> packet) {
+        return complete(fill, packet, Mono::empty);
+    }
+
+    /**
+     * Publish a reusable response packet and release the key, completing the cache write first.
+     *
+     * <p>The claim is atomic: only the first call takes effect, and a fill that outlived the fill
+     * timeout is expired, so {@code beforeNotify} does not run for it and its packet is not stored.
+     * Otherwise {@code beforeNotify} is subscribed after the claim and followers are notified only
+     * once it completes or fails. Waiting for completion, rather than merely starting the write,
+     * matters for asynchronous backends: a follower that cannot replay the packet, for example when
+     * it exceeds the sharing limit, fills the key itself and caches a fresher entry, and a leader
+     * store still in flight at that point could land afterwards and overwrite that entry. A failed
+     * store still notifies followers, so they can replay the packet or fill the key themselves.</p>
+     *
+     * @param fill the owned fill
+     * @param packet the encoded response, empty when the response cannot be reused
+     * @param beforeNotify subscribed once the fill is claimed; followers are notified after it terminates
+     * @return true when this call claimed the fill with a packet that may be stored, false when the
+     *         packet is empty, the fill had already been released, or it had outlived the fill timeout
+     *         and its packet must no longer be stored
+     */
+    public boolean complete(final Fill fill, final Optional<byte[]> packet, final Supplier<Mono<?>> beforeNotify) {
         if (!fill.finished.compareAndSet(false, true)) {
-            return;
+            return false;
         }
-        final Optional<byte[]> shared = maxResponseBytes <= 0
+        // A leader that outlived the fill timeout may have been superseded by a newer fill that already
+        // cached a fresher response, so its packet is dropped instead of rolling the entry back. The
+        // deadline is checked here as well as in expireStale(), which only runs when a later request
+        // reaches this coordinator.
+        final boolean expired = packet.isPresent()
+                && System.nanoTime() - fill.createdAtNanos > Duration.ofMillis(fillTimeoutMillis).toNanos();
+        final Optional<byte[]> shared = expired || maxResponseBytes <= 0
                 ? Optional.empty()
                 : packet.filter(bytes -> bytes.length <= maxResponseBytes);
-        // Publish before releasing the key so a request arriving in between still replays this fill.
-        fill.signal.tryEmitValue(shared);
-        fills.remove(fill.key, fill);
+        final AtomicBoolean notified = new AtomicBoolean();
+        final Runnable notify = () -> {
+            if (notified.compareAndSet(false, true)) {
+                // Publish before releasing the key so a request arriving in between still replays this fill.
+                fill.signal.tryEmitValue(shared);
+                fills.remove(fill.key, fill);
+            }
+        };
+        if (packet.isEmpty() || expired) {
+            notify.run();
+            return false;
+        }
+        try {
+            final Mono<?> pending = beforeNotify.get();
+            if (Objects.isNull(pending)) {
+                notify.run();
+                return false;
+            }
+            pending.doFinally(ignored -> notify.run())
+                    .subscribe(ignored -> { }, error -> { });
+        } catch (RuntimeException ex) {
+            // The store never started, so nothing may be stored: still notify followers so they can
+            // fill the key themselves, but report false as the javadoc promises.
+            notify.run();
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -176,6 +260,20 @@ public final class ResponseSingleFlight {
                 .forEach(this::release);
     }
 
+    // Cache providers may compare equal even when a refresh has replaced the instance.
+    private record FillKey(String key, ICache cache) {
+
+        @Override
+        public boolean equals(final Object other) {
+            return other instanceof FillKey that && cache == that.cache && key.equals(that.key);
+        }
+
+        @Override
+        public int hashCode() {
+            return key.hashCode() ^ System.identityHashCode(cache);
+        }
+    }
+
     /**
      * One upstream fill owned by a single request.
      */
@@ -183,7 +281,7 @@ public final class ResponseSingleFlight {
 
         private final ResponseSingleFlight owner;
 
-        private final String key;
+        private final FillKey key;
 
         private final long createdAtNanos;
 
@@ -193,7 +291,7 @@ public final class ResponseSingleFlight {
 
         private final AtomicBoolean finished = new AtomicBoolean();
 
-        private Fill(final ResponseSingleFlight owner, final String key, final long createdAtNanos) {
+        private Fill(final ResponseSingleFlight owner, final FillKey key, final long createdAtNanos) {
             this.owner = owner;
             this.key = key;
             this.createdAtNanos = createdAtNanos;
@@ -203,9 +301,23 @@ public final class ResponseSingleFlight {
          * Publish a reusable response packet and release the key.
          *
          * @param packet the encoded response, empty when the response cannot be reused
+         * @return true when the packet may be stored, false when the packet is empty or this fill was
+         *         already released or expired and a newer fill may have cached a fresher response
          */
-        public void complete(final Optional<byte[]> packet) {
-            owner.complete(this, packet);
+        public boolean complete(final Optional<byte[]> packet) {
+            return owner.complete(this, packet);
+        }
+
+        /**
+         * Publish a reusable response packet and release the key, completing the cache write first.
+         *
+         * @param packet the encoded response, empty when the response cannot be reused
+         * @param beforeNotify subscribed once the fill is claimed; followers are notified after it terminates
+         * @return true when the packet may be stored, false when the packet is empty or this fill was
+         *         already released or expired and a newer fill may have cached a fresher response
+         */
+        public boolean complete(final Optional<byte[]> packet, final Supplier<Mono<?>> beforeNotify) {
+            return owner.complete(this, packet, beforeNotify);
         }
 
         /**

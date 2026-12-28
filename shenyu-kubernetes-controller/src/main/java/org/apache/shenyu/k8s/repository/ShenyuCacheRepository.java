@@ -25,6 +25,7 @@ import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.selector.DivideUpstream;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
@@ -126,6 +127,15 @@ public class ShenyuCacheRepository {
      * @param selectorData SelectorData
      */
     public void saveOrUpdateSelectorData(final SelectorData selectorData) {
+        if (isRuleHandleSelector(selectorData.getPluginName())) {
+            if (selectorData.equals(findSelectorData(selectorData.getPluginName(), selectorData.getId()))) {
+                return;
+            }
+            subscriber.onSelectorSubscribe(selectorData);
+            LOG.info("Published {} selector {} for HTTPRoute coordinates {}", selectorData.getPluginName(),
+                    selectorData.getId(), selectorData.getName());
+            return;
+        }
         List<DiscoveryUpstreamData> upstreamDataList = new ArrayList<>(convert(selectorData.getPluginName(), selectorData.getHandle()));
         Set<String> newKeys = upstreamDataList.stream().map(ShenyuCacheRepository::upstreamKey).collect(Collectors.toSet());
         List<Upstream> cachedUpstreams = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId(selectorData.getId());
@@ -157,6 +167,11 @@ public class ShenyuCacheRepository {
             subscriber.onSelectorSubscribe(selectorData);
             LOG.info("Published divide selector {} for HTTPRoute coordinates {}", selectorData.getId(), selectorData.getName());
         }
+    }
+
+    /** Request and redirect selectors carry no upstream list; their rule handle is an object, not a DivideUpstream array. */
+    private static boolean isRuleHandleSelector(final String pluginName) {
+        return PluginEnum.REQUEST.getName().equals(pluginName) || PluginEnum.REDIRECT.getName().equals(pluginName);
     }
 
     /**
@@ -218,11 +233,22 @@ public class ShenyuCacheRepository {
             Properties properties = new Properties();
             properties.setProperty("warmup", String.valueOf(up.getWarmup()));
             properties.setProperty("upstreamHost", String.valueOf(up.getUpstreamHost()));
-            upstreamData.setDateUpdated(Optional.of(up.getTimestamp()).map(Timestamp::new).orElse(new Timestamp(System.currentTimeMillis())));
+            upstreamData.setDateUpdated(registeredAt(up));
             upstreamData.setProps(GsonUtils.getInstance().toJson(properties));
-            upstreamData.setDateCreated(Optional.of(up.getTimestamp()).map(Timestamp::new).orElse(new Timestamp(System.currentTimeMillis())));
+            upstreamData.setDateCreated(registeredAt(up));
             return upstreamData;
         }).collect(Collectors.toList());
+    }
+
+    /**
+     * The timestamp of an upstream is a primitive long, so an upstream without one, such as those built by
+     * {@code HttpRouteParser}, arrives with 0.
+     *
+     * @param upstream the upstream of the selector handle
+     * @return the time the upstream was registered, or the current time when it has none
+     */
+    private static Timestamp registeredAt(final DivideUpstream upstream) {
+        return upstream.getTimestamp() > 0 ? new Timestamp(upstream.getTimestamp()) : new Timestamp(System.currentTimeMillis());
     }
 
     /**

@@ -17,14 +17,18 @@
 
 package org.apache.shenyu.plugin.cryptor.strategy;
 
+import org.apache.shenyu.plugin.cryptor.handler.CryptorRuleHandler;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Base64;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -102,5 +106,65 @@ class CryptorStrategyFactorySpiTest {
         String invalidKey = "not!!!base64";
         CryptorStrategy strategy = CryptorStrategyFactory.newInstance("aes");
         assertThrows(Exception.class, () -> strategy.encrypt(invalidKey, "data"));
+    }
+
+    @Test
+    void matchShouldRoundTripEncryptAndDecryptIncludingMimeWrappedCiphertext() {
+        String plaintext = "factory-match-payload";
+        for (String strategyName : Arrays.asList("aes", "sm4")) {
+            CryptorRuleHandler handle = CryptorRuleHandler.newInstance();
+            handle.setStrategyName(strategyName);
+            handle.setWay(CryptorStrategyFactory.ENCRYPT);
+            handle.setEncryptKey(key());
+            handle.setDecryptKey(key());
+
+            String encrypted = CryptorStrategyFactory.match(handle, plaintext);
+            assertThat(encrypted, notNullValue());
+
+            handle.setWay(CryptorStrategyFactory.DECRYPT);
+            int midpoint = encrypted.length() / 2;
+            String mimeWrapped = encrypted.substring(0, midpoint) + "\r\n" + encrypted.substring(midpoint);
+            assertEquals(plaintext, CryptorStrategyFactory.match(handle, mimeWrapped));
+        }
+    }
+
+    @Test
+    void matchShouldReturnNullForUnknownWay() {
+        CryptorRuleHandler handle = CryptorRuleHandler.newInstance();
+        handle.setStrategyName("aes");
+        handle.setWay("sign");
+        handle.setEncryptKey(key());
+
+        assertNull(CryptorStrategyFactory.match(handle, "data"));
+    }
+
+    @Test
+    void matchShouldReturnNullOnMissingStrategyInvalidBase64OrWrongKey() {
+        CryptorRuleHandler unknownStrategy = CryptorRuleHandler.newInstance();
+        unknownStrategy.setStrategyName("nonexistent-strategy");
+        unknownStrategy.setWay(CryptorStrategyFactory.ENCRYPT);
+        unknownStrategy.setEncryptKey(key());
+        assertNull(CryptorStrategyFactory.match(unknownStrategy, "data"));
+
+        CryptorRuleHandler badKeyEncrypt = CryptorRuleHandler.newInstance();
+        badKeyEncrypt.setStrategyName("aes");
+        badKeyEncrypt.setWay(CryptorStrategyFactory.ENCRYPT);
+        badKeyEncrypt.setEncryptKey("not!!!base64");
+        assertNull(CryptorStrategyFactory.match(badKeyEncrypt, "data"));
+
+        CryptorRuleHandler invalidCipherDecrypt = CryptorRuleHandler.newInstance();
+        invalidCipherDecrypt.setStrategyName("aes");
+        invalidCipherDecrypt.setWay(CryptorStrategyFactory.DECRYPT);
+        invalidCipherDecrypt.setDecryptKey(key());
+        assertNull(CryptorStrategyFactory.match(invalidCipherDecrypt, "not!!!base64"));
+
+        CryptorRuleHandler wrongKeyDecrypt = CryptorRuleHandler.newInstance();
+        wrongKeyDecrypt.setStrategyName("aes");
+        wrongKeyDecrypt.setWay(CryptorStrategyFactory.ENCRYPT);
+        wrongKeyDecrypt.setEncryptKey(key());
+        String cipher = CryptorStrategyFactory.match(wrongKeyDecrypt, "secret");
+        wrongKeyDecrypt.setWay(CryptorStrategyFactory.DECRYPT);
+        wrongKeyDecrypt.setDecryptKey(base64("fedcba9876543210"));
+        assertNull(CryptorStrategyFactory.match(wrongKeyDecrypt, cipher));
     }
 }

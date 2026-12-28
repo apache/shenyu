@@ -17,24 +17,32 @@
 
 package org.apache.shenyu.integrated.test.http.combination;
 
+import org.apache.shenyu.integrated.test.http.helper.Await;
 import org.apache.shenyu.integratedtest.common.AbstractPluginDataInit;
 import org.apache.shenyu.integratedtest.common.helper.HttpHelper;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Future;
-
-import static org.junit.jupiter.api.Assertions.assertFalse;
 
 public final class MetricsPluginTest extends AbstractPluginDataInit {
 
     @Test
-    public void testPass() throws ExecutionException, InterruptedException {
+    public void testPass() {
         Map<String, Object> headers = new HashMap<>();
-        Future<String> resp = this.getService().submit(() -> HttpHelper.INSTANCE.getHttpService("http://localhost:9090/api/v1/targets", headers, String.class));
-        assertFalse(resp.get().contains("down"));
+        // Prometheus scrapes the gateway on an interval, so a target that was not scraped yet is
+        // reported as down. A fixed sleep assumes a machine that is fast enough, and fails on a
+        // loaded one.
+        Await.untilTrue(() -> {
+            try {
+                final String targets = HttpHelper.INSTANCE.getHttpService("http://localhost:9090/api/v1/targets", headers, String.class);
+                return !targets.contains("down");
+            } catch (IOException e) {
+                return false;
+            }
+        }, Duration.ofSeconds(120));
     }
 
 }

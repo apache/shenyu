@@ -390,6 +390,19 @@ public final class SignServiceVersionTwoTest {
         assertEquals(ret, VerifyResult.fail(Constants.SIGN_VALUE_IS_ERROR));
     }
 
+    @Test
+    public void unsupportedAlgorithmSign() {
+        // the algorithm is named by the token, which the caller writes: one the gateway cannot run fails the verification
+        for (String algorithm : new String[]{"RS256", null}) {
+            this.exchange = buildServerWebExchange("http://localhost/test-api/demo/test",
+                    buildParametersOfAlgorithm(algorithm), "anySignature");
+            this.exchange.getAttributes().put(Constants.CONTEXT, this.passed);
+
+            VerifyResult ret = this.signService.signatureVerify(this.exchange);
+            assertEquals(ret, VerifyResult.fail(Constants.SIGN_PARAMS_ERROR));
+        }
+    }
+
     private String buildSign(final String signKey, final String parameters, final URI url, final String body) {
 
         String data = parameters + UriUtils.getPathWithParams(url) + Optional.ofNullable(body).orElse("");
@@ -405,6 +418,16 @@ public final class SignServiceVersionTwoTest {
             map.put(Constants.APP_KEY, appKey);
         }
         map.put("alg", "MD5");
+        return Base64.getEncoder().encodeToString(JsonUtils.toJson(map).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private String buildParametersOfAlgorithm(final String algorithm) {
+        Map<String, String> map = new HashMap<>();
+        map.put(Constants.TIMESTAMP, String.valueOf(System.currentTimeMillis()));
+        map.put(Constants.APP_KEY, appKey);
+        if (Objects.nonNull(algorithm)) {
+            map.put("alg", algorithm);
+        }
         return Base64.getEncoder().encodeToString(JsonUtils.toJson(map).getBytes(StandardCharsets.UTF_8));
     }
 

@@ -53,6 +53,13 @@ public class ProxyGatewayDTO {
     private String httpMethod = "get";
 
     /**
+     * sign version of the target gateway: blank or "1.0.0" sends the legacy
+     * appKey/timestamp/sign/version headers, "2.0.0" sends the
+     * ShenYu-Authorization token the v2 extractor parses.
+     */
+    private String signVersion;
+
+    /**
      * getRequestUrl.
      *
      * @return request Url
@@ -157,5 +164,23 @@ public class ProxyGatewayDTO {
      */
     public void setHttpMethod(final String httpMethod) {
         this.httpMethod = httpMethod;
+    }
+
+    /**
+     * getSignVersion.
+     *
+     * @return signVersion
+     */
+    public String getSignVersion() {
+        return signVersion;
+    }
+
+    /**
+     * setSignVersion.
+     *
+     * @param signVersion signVersion
+     */
+    public void setSignVersion(final String signVersion) {
+        this.signVersion = signVersion;
     }
 }

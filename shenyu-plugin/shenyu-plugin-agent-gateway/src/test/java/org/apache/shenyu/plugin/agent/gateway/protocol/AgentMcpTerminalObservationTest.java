@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.plugin.agent.gateway.protocol;
 
+import com.fasterxml.jackson.databind.node.IntNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.apache.shenyu.common.audit.AgentInvocationAuditBridge;
@@ -30,6 +32,7 @@ import org.apache.shenyu.common.metrics.AgentMcpCallObserver.Outcome;
 import org.apache.shenyu.common.metrics.AgentMcpTerminalEvent;
 import org.apache.shenyu.common.metrics.AgentMcpTerminalObserver;
 import org.apache.shenyu.common.metrics.AgentRuntimeMetrics;
+import org.apache.shenyu.plugin.agent.gateway.delegation.AgentIdentityDelegationException;
 import org.apache.shenyu.plugin.agent.gateway.AgentTrafficContext;
 import org.apache.shenyu.plugin.agent.gateway.security.AgentMcpIdentity;
 import org.apache.shenyu.plugin.agent.gateway.security.AgentMcpSecurityResolver;
@@ -575,6 +578,54 @@ class AgentMcpTerminalObservationTest {
     }
 
     @Test
+    void delegationRejectionReportsOnlyBoundedRuntimeMetricsAndReason() {
+        AgentRuntimeMetrics metrics = mock(AgentRuntimeMetrics.class);
+        var exchange = exchange("tools/call");
+        exchange.getAttributes().put(AgentRuntimeMetrics.KEY, metrics);
+        var failure = new AgentIdentityDelegationException(AgentIdentityDelegationException.Reason.KEY_UNAVAILABLE);
+        var handler = handler(Mono.error(failure), ignored -> Mono.just(new AgentMcpIdentity("private-tenant", "private-subject", Set.of("read"), Set.of())), null);
+        StepVerifier.create(handler.handle(exchange, config("json", 30000), traffic, 1)).verifyComplete();
+        assertEquals(424, exchange.getResponse().getStatusCode().value());
+        String wire = exchange.getResponse().getBodyAsString().block();
+        assertFalse(wire.contains("private-"));
+        assertTrue(wire.contains("KEY_UNAVAILABLE"));
+        verify(metrics).finished(org.mockito.ArgumentMatchers.eq(AgentRuntimeMetrics.Traffic.MCP),
+                org.mockito.ArgumentMatchers.eq(AgentRuntimeMetrics.Outcome.REJECTED), org.mockito.ArgumentMatchers.eq(AgentRuntimeMetrics.Reason.IDENTITY_DELEGATION),
+                org.mockito.ArgumentMatchers.anyLong());
+    }
+
+    @Test
+    void delegationDeadlineUsesTheExistingHttpToolTimeoutEnvelope() {
+        var failure = new AgentIdentityDelegationException(AgentIdentityDelegationException.Reason.DEADLINE_EXCEEDED);
+        var exchange = exchange("tools/call");
+        StepVerifier.create(handler(Mono.error(failure), identity(), null).handle(exchange, config("json", 30000), traffic, 1)).verifyComplete();
+        assertEquals(504, exchange.getResponse().getStatusCode().value());
+        String wire = exchange.getResponse().getBodyAsString().block();
+        assertTrue(wire.contains("-32025"));
+        assertTrue(wire.contains("HTTP tool deadline exceeded"));
+    }
+
+    @Test
+    void handlerDeadlineCancelsPendingDelegationAndRetainsTheRpcEnvelope() {
+        AgentGatewayMcpConfig settings = AgentGatewayMcpConfig.parse(JsonParser.parseString("""
+                {"timeoutMs":100,"allowedTools":["read"],"httpTools":{"read":{"description":"read","inputSchema":{"type":"object","properties":{}},
+                 "identityDelegation":{"credentialRef":"key","credentialVersion":"v1","scopes":["read"],"audience":"orders"},
+                 "requestConfig":{"requestTemplate":{"method":"GET","url":"/orders"},"argsPosition":{}}}}}
+                """), true);
+        var handler = new AgentMcpHttpHandler(new AgentMcpDispatcher(new AgentToolRegistry(List.of()), "server", "1"), identity());
+        var exchange = exchange("tools/call");
+        AtomicBoolean cancelled = new AtomicBoolean();
+        StepVerifier.withVirtualTime(() -> handler.handle(exchange, settings, traffic, 1,
+                        (tool, invocation) -> Mono.<JsonObject>never().doOnCancel(() -> cancelled.set(true))))
+                .thenAwait(Duration.ofMillis(101)).verifyComplete();
+        assertTrue(cancelled.get());
+        assertEquals(504, exchange.getResponse().getStatusCode().value());
+        var wire = JsonParser.parseString(exchange.getResponse().getBodyAsString().block()).getAsJsonObject();
+        assertEquals("same-id", wire.get("id").getAsString());
+        assertEquals(-32025, wire.getAsJsonObject("error").get("code").getAsInt());
+    }
+
+    @Test
     void lateSignalsCannotAlterOrRepeatAnEvent() {
         Recording observer = new Recording();
         AgentMcpTerminalObservation observation = new AgentMcpTerminalObservation(observer, traffic, 1);
@@ -585,6 +636,58 @@ class AgentMcpTerminalObservationTest {
         observation.failure(new IllegalStateException(), null);
         observation.finish(SignalType.ON_COMPLETE, 200);
         assertEquals("original", observer.only(Outcome.CANCELLED).getSubject());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"write", "upstream", "timeout", "cancel"})
+    void progressFailureRecordsOneTerminalAndNeverResubscribes(final String ending) {
+        Recording observer = new Recording();
+        AtomicInteger calls = new AtomicInteger();
+        AtomicBoolean cancelled = new AtomicBoolean();
+        AtomicReference<AgentMcpProgress> channel = new AtomicReference<>();
+        Sinks.One<ObjectNode> upstream = Sinks.one();
+        AgentMcpDispatcher dispatcher = mock(AgentMcpDispatcher.class);
+        when(dispatcher.dispatch(any(), any())).thenReturn(Mono.deferContextual(context -> {
+            calls.incrementAndGet();
+            channel.set(context.get(AgentMcpProgress.class));
+            return upstream.asMono().doOnCancel(() -> cancelled.set(true));
+        }));
+        AgentMcpHttpHandler handler = new AgentMcpHttpHandler(dispatcher, identity(), null, observer);
+        MockServerWebExchange exchange = MockServerWebExchange.from(builder("tools/call")
+                .body(body("tools/call").replace("\"_meta\":{", "\"_meta\":{\"progressToken\":1,")));
+        if ("write".equals(ending)) {
+            exchange.getResponse().setWriteHandler(buffers -> buffers.next().doOnNext(DataBufferUtils::release)
+                    .then(Mono.error(new IllegalStateException("writer closed"))));
+        }
+        AgentGatewayMcpConfig rule = AgentGatewayMcpConfig.parse(JsonParser.parseString("""
+                {"allowedTools":["read"],"progressTools":["read"],"responseMode":"sse","timeoutMs":1000}
+                """), true);
+        var run = StepVerifier.withVirtualTime(() -> handler.handle(exchange, rule, traffic, 1))
+                .then(() -> channel.get().publish(IntNode.valueOf(1), null));
+        Outcome outcome;
+        switch (ending) {
+            case "cancel" -> {
+                run.thenCancel().verify();
+                outcome = Outcome.CANCELLED;
+            }
+            case "timeout" -> {
+                run.thenAwait(Duration.ofSeconds(2)).expectError().verify();
+                outcome = Outcome.TIMEOUT;
+            }
+            case "upstream" -> {
+                run.then(() -> assertEquals(Sinks.EmitResult.OK, upstream.tryEmitError(new IllegalStateException("upstream terminated")))).expectError().verify();
+                outcome = Outcome.SERVER_ERROR;
+            }
+            default -> {
+                run.expectError().verify();
+                outcome = Outcome.SERVER_ERROR;
+            }
+        }
+        observer.only(outcome);
+        assertEquals(1, calls.get());
+        if (!"upstream".equals(ending)) {
+            assertTrue(cancelled.get());
+        }
     }
 
     private AgentMcpHttpHandler handler(final Mono<JsonObject> action, final AgentMcpSecurityResolver resolver, final AgentMcpTerminalObserver observer) {

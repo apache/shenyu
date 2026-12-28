@@ -32,9 +32,12 @@ The existing public OpenAiChat() constructor retains compatibility mode; an
 explicit mode constructor supports non-Spring embedding.
 
 Both modes keep incremental byte-boundary/UTF-8/CRLF framing, current-event size
-limits, cancellation and backpressure. A valid terminal marker cancels an upstream
-that remains open. Strict mode does not hold back the whole response: valid
-earlier events may already be visible when a missing marker is detected. The
+limits, cancellation and backpressure. The Chat encoder forwards a valid terminal
+marker immediately and allows up to 10 ms for the HTTP body to end normally so
+the connection can return to the pool. The first trailing chunk or the deadline
+cancels a still-open upstream. Downstream cancellation propagates immediately.
+Strict mode does not hold back the whole response. Valid earlier events may
+already be visible when a missing marker is detected. The
 existing owner propagates a post-commit failure; it never replaces an SSE body,
 replays the call or falls back after output. A missing marker is a protocol
 failure, not an invented transient network failure, even before any output.
@@ -47,8 +50,14 @@ carries only the last actual attempt's snapshot, as with usage. No attempt list,
 payload, Throwable, arbitrary finish_reason value or new exporter is retained.
 
 The raw upstream usage tap records completion evidence before provider/protocol
-conversion, using its existing bounded parser and subscription. No second body
-subscription or full-body copy is added:
+conversion, using its existing bounded parser and subscription. It scans Chat
+deltas for non-null usage or finish metadata. A possible match still goes
+through the full extraction rules, so fields nested in generated content cannot
+be counted as provider usage. Duplicate keys still invalidate inspection.
+
+The Chat encoder independently validates a single JSON object per content
+event and forwards the original payload without reserializing it. Inspection
+and encoding retain separate size limits and never subscribe twice to the body.
 
 | Evidence | Meaning |
 | --- | --- |

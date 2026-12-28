@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 
@@ -232,6 +233,214 @@ class AiRequestObservationTest {
         observation.downstreamDisconnected();
         observation.downstreamWriteFailed();
         assertEquals(1, sink.events.size());
+    }
+
+    @Test
+    void countsOnlyRetriesThatActuallyStarted() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        final AiRequestObservation.Attempt primary = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", false);
+        primary.status(429);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        final AiRequestObservation.Attempt first = observation.startAttempt(base, AiAttemptEvent.Kind.RETRY, "openai", "openai-chat", false);
+        first.status(429);
+        first.finish(SignalType.ON_COMPLETE, null);
+        final AiRequestObservation.Attempt second = observation.startAttempt(base, AiAttemptEvent.Kind.RETRY, "openai", "openai-chat", false);
+        second.status(500);
+        second.finish(SignalType.ON_COMPLETE, null);
+        final AiRequestObservation.Attempt fallback = observation.startAttempt(base, AiAttemptEvent.Kind.FALLBACK, "anthropic", "anthropic-messages", false);
+        fallback.status(200);
+        fallback.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        assertEquals(Integer.valueOf(2), sink.events.get(0).retryCount());
+        assertEquals(4, sink.events.get(0).attemptCount());
+        assertEquals(List.of(AiAttemptEvent.Kind.PRIMARY, AiAttemptEvent.Kind.RETRY, AiAttemptEvent.Kind.RETRY, AiAttemptEvent.Kind.FALLBACK),
+                sink.attempts.stream().map(AiAttemptEvent::kind).toList());
+    }
+
+    @Test
+    void aRetrySuppressedBeforeItStartedIsNotCounted() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        final AiRequestObservation.Attempt primary = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", false);
+        primary.status(429);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        // The retry was decided but never started: the backoff was cancelled first.
+        observation.finish(SignalType.CANCEL, null);
+        assertEquals(Integer.valueOf(0), sink.events.get(0).retryCount());
+        assertEquals(1, sink.events.get(0).attemptCount());
+        assertEquals(AiCallOutcome.CANCELLED, sink.events.get(0).outcome());
+    }
+
+    @Test
+    void aRequestThatNeverReachedAnAttemptReportsNoRetryCount() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        // The request was rejected before any upstream attempt, so the retry count was
+        // never observed and must stay absent rather than being reported as zero.
+        observation.failure(AiCallOutcome.REJECTED);
+        observation.finish(SignalType.ON_COMPLETE, 403);
+        assertNull(sink.events.get(0).retryCount());
+        assertEquals(0, sink.events.get(0).attemptCount());
+    }
+
+    @Test
+    void anExecutedRequestWithoutRetriesReportsZero() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        final AiRequestObservation.Attempt primary = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", false);
+        primary.status(200);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        // The request executed and did not retry: zero is a real fact here.
+        assertEquals(Integer.valueOf(0), sink.events.get(0).retryCount());
+    }
+
+    @Test
+    void oneAttemptCarriesBothItsBoundariesAndTheFallbackTransition() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        final AiRequestObservation.Attempt attempt = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY,
+                "openai", "openai-chat", false);
+        final AiFallbackFacts facts = new AiFallbackFacts("openai", "gpt-4", "anthropic", "claude",
+                AiFallbackFacts.Reason.UPSTREAM_STATUS);
+        attempt.status(200);
+        attempt.firstUpstreamByte();
+        attempt.fallbackFacts(facts);
+        attempt.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        assertEquals(1, sink.attempts.size());
+        final AiAttemptEvent recorded = sink.attempts.get(0);
+        // The timing boundaries and the transition are two separate components of the same record.
+        assertNotNull(recorded.timing());
+        assertNotNull(recorded.timing().headersMillis());
+        assertNotNull(recorded.timing().firstByteMillis());
+        assertEquals(facts, recorded.fallbackFacts());
+    }
+
+    @Test
+    void anAttemptWithoutAFallbackCarriesNoTransition() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        final AiRequestObservation.Attempt attempt = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY,
+                "openai", "openai-chat", false);
+        attempt.status(200);
+        attempt.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        assertEquals(1, sink.attempts.size());
+        assertNull(sink.attempts.get(0).fallbackFacts());
+    }
+
+    @Test
+    void anUnobservedBudgetStaysAbsent() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        final AiRequestObservation.Attempt primary = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", false);
+        primary.status(200);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        // No layer published a budget, so neither record carries one: an absent budget is
+        // not a zero budget.
+        assertNull(sink.attempts.get(0).budgetFacts());
+        assertNull(sink.events.get(0).budgetFacts());
+    }
+
+    @Test
+    void theInitialBudgetIsPublishedOnceAndNeverNarrowed() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        observation.requestBudget(5_000L);
+        // A later publication cannot narrow a budget an already running attempt was
+        // admitted against, so the first publication wins.
+        observation.requestBudget(1_000L);
+        final AiRequestObservation.Attempt primary = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", false);
+        primary.status(200);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        assertEquals(Long.valueOf(5_000L), sink.attempts.get(0).budgetFacts().timeoutBudgetMillis());
+        assertEquals(Long.valueOf(5_000L), sink.events.get(0).budgetFacts().timeoutBudgetMillis());
+    }
+
+    @Test
+    void theAdmissionRemainingBelongsToTheAttemptThatFollowsTheDecision() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        observation.requestBudget(5_000L);
+        observation.admissionRemaining(4_000L);
+        final AiRequestObservation.Attempt primary = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", false);
+        primary.status(200);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        assertEquals(Long.valueOf(4_000L), sink.attempts.get(0).budgetFacts().remainingBudgetMillis());
+        assertEquals(Long.valueOf(4_000L), sink.events.get(0).budgetFacts().remainingBudgetMillis());
+    }
+
+    @Test
+    void aLaterAdmissionDecisionDoesNotRewriteTheEarlierAttempt() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        observation.requestBudget(5_000L);
+        observation.admissionRemaining(4_000L);
+        final AiRequestObservation.Attempt primary = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", false);
+        primary.status(200);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        observation.admissionRemaining(2_000L);
+        final AiRequestObservation.Attempt retry = observation.startAttempt(base, AiAttemptEvent.Kind.RETRY, "openai", "openai-chat", false);
+        retry.status(200);
+        retry.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        assertEquals(Long.valueOf(4_000L), sink.attempts.get(0).budgetFacts().remainingBudgetMillis());
+        assertEquals(Long.valueOf(2_000L), sink.attempts.get(1).budgetFacts().remainingBudgetMillis());
+        assertEquals(Long.valueOf(2_000L), sink.events.get(0).budgetFacts().remainingBudgetMillis());
+    }
+
+    @Test
+    void aRemainingBudgetOfZeroIsReportedAsAnObservedFact() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        observation.requestBudget(5_000L);
+        // A remaining budget of zero means the deadline had passed. That is a real fact,
+        // so it is reported rather than being treated as an unobserved value.
+        observation.admissionRemaining(0L);
+        final AiRequestObservation.Attempt primary = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", false);
+        primary.status(200);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        assertEquals(Long.valueOf(0L), sink.attempts.get(0).budgetFacts().remainingBudgetMillis(),
+                "a zero remaining budget must be reported as an observed fact");
+        assertEquals(Long.valueOf(0L), sink.events.get(0).budgetFacts().remainingBudgetMillis(),
+                "the logical record must report the zero of the most recent decision");
+    }
+
+    @Test
+    void anAttemptThatStartsWithoutANewDecisionInheritsNoRemainingBudget() {
+        final Sink sink = new Sink();
+        final AgentRequestContext base = new AgentRequestContext("request", "llm", null, null);
+        final AiRequestObservation observation = new AiRequestObservation(sink, base);
+        observation.requestBudget(5_000L);
+        observation.admissionRemaining(4_000L);
+        final AiRequestObservation.Attempt primary = observation.startAttempt(base, AiAttemptEvent.Kind.PRIMARY, "openai", "openai-chat", false);
+        primary.status(200);
+        primary.finish(SignalType.ON_COMPLETE, null);
+        // No new admission decision was published, so the decision that admitted the first
+        // attempt was already consumed and must not be carried over to the next attempt.
+        final AiRequestObservation.Attempt retry = observation.startAttempt(base, AiAttemptEvent.Kind.RETRY, "openai", "openai-chat", false);
+        retry.status(200);
+        retry.finish(SignalType.ON_COMPLETE, null);
+        observation.finish(SignalType.ON_COMPLETE, 200);
+        assertNull(sink.attempts.get(1).budgetFacts().remainingBudgetMillis(),
+                "the consumed decision must not be inherited by the next attempt");
     }
 
     private static final class Sink implements AiCallObserver {

@@ -35,6 +35,8 @@ import java.util.jar.JarInputStream;
  */
 public class PluginJarParser {
 
+    private static final String MODULE_DESCRIPTOR = "module-info.class";
+
     /**
      * parseJar.
      *
@@ -64,7 +66,7 @@ public class PluginJarParser {
                     }
                     continue;
                 }
-                if (!jarEntry.isDirectory() && entryName.endsWith(".class")) {
+                if (!jarEntry.isDirectory() && entryName.endsWith(".class") && !isModuleDescriptor(entryName)) {
                     String className = jarEntry.getName().substring(0, entryName.length() - 6).replaceAll("/", ".");
                     pluginJar.clazzMap.put(className, getClassByteArray(jarInputStream));
                 } else {
@@ -78,6 +80,17 @@ public class PluginJarParser {
             throw new ShenyuException("plugin jar is missing required Maven metadata: groupId, artifactId and version");
         }
         return pluginJar;
+    }
+
+    /**
+     * Identify module metadata that must not be loaded as a class.
+     *
+     * @param entryName jar entry name
+     * @return whether the entry is a module descriptor
+     */
+    static boolean isModuleDescriptor(final String entryName) {
+        return MODULE_DESCRIPTOR.equals(entryName)
+                || entryName.startsWith("META-INF/versions/") && entryName.endsWith("/" + MODULE_DESCRIPTOR);
     }
 
     /**

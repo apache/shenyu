@@ -27,6 +27,7 @@ import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.listener.DataChangedEventDispatcher;
 import org.apache.shenyu.admin.listener.DataChangedListener;
 import org.apache.shenyu.admin.service.AppAuthService;
+import org.apache.shenyu.admin.service.NamespacePluginService;
 import org.apache.shenyu.admin.service.RuleService;
 import org.apache.shenyu.admin.service.SelectorService;
 import org.apache.shenyu.common.dto.ConfigData;
@@ -39,6 +40,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.ApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -73,13 +75,17 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
  * Exercise committed independent events against H2, the real dispatcher and the HTTP cache.
  */
 class HttpCacheRebuildTest {
+
+    private static final long REBUILD_TIMEOUT_SECONDS = 5L;
 
     private TestListener listener;
 
@@ -118,9 +124,7 @@ class HttpCacheRebuildTest {
         RuleService rules = mock(RuleService.class);
         when(rules.listAllByNamespaceId(anyString())).thenAnswer(invocation -> {
             queries.incrementAndGet();
-            String namespaceId = invocation.getArgument(0);
-            return jdbc.query("SELECT id, namespace_id, name FROM test_rule WHERE namespace_id = ? ORDER BY id",
-                    (row, index) -> rule(row.getString("id"), row.getString("namespace_id"), row.getString("name")), namespaceId);
+            return readRules(invocation.getArgument(0));
         });
         ReflectionTestUtils.setField(listener, "ruleService", rules);
         SelectorService selectors = mock(SelectorService.class);
@@ -181,6 +185,56 @@ class HttpCacheRebuildTest {
         assertEquals("committed", ((RuleData) listener.fetchConfig(ConfigGroupEnum.RULE, "a").getData().get(0)).getName());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void onlyCommittedDeleteDuringCoalescedReadTriggersAnotherRebuild(final boolean rollback) throws Exception {
+        final String namespace = "in-flight";
+        final String id = "pending-rule";
+        final String name = "before-delete";
+        final CountDownLatch snapshotRead = new CountDownLatch(1);
+        final CountDownLatch releaseRead = new CountDownLatch(1);
+        final RuleService rules = mock(RuleService.class);
+        when(rules.listAllByNamespaceId(namespace)).thenAnswer(invocation -> {
+            // Keep the first rebuild in flight with a snapshot taken before the delete.
+            final List<RuleData> snapshot = readRules(namespace);
+            snapshotRead.countDown();
+            awaitLatch(releaseRead);
+            return snapshot;
+        });
+        ReflectionTestUtils.setField(listener, "ruleService", rules);
+        commit(id, namespace, name);
+        final ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            final Future<?> first = worker.submit(tasks.remove());
+            awaitLatch(snapshotRead);
+            transactions.executeWithoutResult(status -> {
+                assertEquals(1, jdbc.update("DELETE FROM test_rule WHERE id = ?", id));
+                event(rule(id, namespace, name), DataEventTypeEnum.DELETE);
+                assertEquals(List.of(DataEventTypeEnum.UPDATE), listener.callbacks);
+                if (rollback) {
+                    status.setRollbackOnly();
+                }
+            });
+            assertTrue(tasks.isEmpty());
+            releaseRead.countDown();
+            first.get(REBUILD_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            releaseRead.countDown();
+            worker.shutdownNow();
+        }
+        if (rollback) {
+            assertTrue(tasks.isEmpty());
+            assertEquals(List.of(DataEventTypeEnum.UPDATE), listener.callbacks);
+            assertEquals(name, ((RuleData) listener.fetchConfig(ConfigGroupEnum.RULE, namespace).getData().get(0)).getName());
+            return;
+        }
+        assertEquals(List.of(DataEventTypeEnum.UPDATE, DataEventTypeEnum.DELETE), listener.callbacks);
+        assertEquals(1, tasks.size());
+        tasks.remove().run();
+        assertTrue(tasks.isEmpty());
+        assertTrue(listener.fetchConfig(ConfigGroupEnum.RULE, namespace).getData().isEmpty());
+    }
+
     @Test
     void deleteThenUpdateUsesAuthoritativeSnapshotAndEmptyGroup() {
         commit("1", "a", "first");
@@ -215,6 +269,52 @@ class HttpCacheRebuildTest {
         tasks.remove().run();
         assertEquals("a", ((RuleData) listener.fetchConfig(ConfigGroupEnum.RULE, "a").getData().get(0)).getName());
         assertEquals("b", ((RuleData) listener.fetchConfig(ConfigGroupEnum.RULE, "b").getData().get(0)).getName());
+    }
+
+    @Test
+    void firstUnchangedResyncKeepsAnAlreadyCurrentClientWaiting() throws Exception {
+        for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
+            listener.seedCache(group, "a");
+        }
+        commit("1", "a", "same");
+        tasks.remove().run();
+        scheduler().submit(() -> { }).get(5, TimeUnit.SECONDS);
+
+        final AsyncContext waiting = currentClient("a");
+        scheduler().submit(() -> { }).get(5, TimeUnit.SECONDS);
+        event(rule("1", "a", "same"), DataEventTypeEnum.UPDATE);
+        tasks.remove().run();
+        scheduler().submit(() -> { }).get(5, TimeUnit.SECONDS);
+        verify(waiting, never()).complete();
+
+        commit("2", "a", "next");
+        tasks.remove().run();
+        scheduler().submit(() -> { }).get(5, TimeUnit.SECONDS);
+        verify(waiting).complete();
+    }
+
+    @Test
+    void unchangedPluginNotificationKeepsClientListeningForTheNextRule() throws Exception {
+        AsyncContext waiting = client("a");
+        scheduler().submit(listener.new DataChangeTask(ConfigGroupEnum.PLUGIN, "a")).get(5, TimeUnit.SECONDS);
+        verify(waiting, never()).complete();
+        commit("1", "a", "new-route");
+        tasks.remove().run();
+        scheduler().submit(() -> { }).get(5, TimeUnit.SECONDS);
+        verify(waiting).complete();
+        assertTrue(((MockHttpServletResponse) waiting.getResponse()).getContentAsString().contains("RULE"));
+    }
+
+    @Test
+    void delayedNotificationOnlyWakesClientsMissingThePublishedGroup() throws Exception {
+        final AsyncContext behind = client("a");
+        scheduler().submit(() -> { }).get(5, TimeUnit.SECONDS);
+        listener.updateCache(ConfigGroupEnum.RULE, () -> List.of(rule("1", "a", "new-route")), "a");
+        AsyncContext current = currentClient("a");
+        scheduler().submit(listener.new DataChangeTask(ConfigGroupEnum.RULE, "a")).get(5, TimeUnit.SECONDS);
+        verify(behind).complete();
+        verify(current, never()).complete();
+        assertEquals(1, listener.getClientsMap().get("a").size());
     }
 
     @Test
@@ -299,8 +399,7 @@ class HttpCacheRebuildTest {
 
     @Test
     void disabledModeStillRebuildsSynchronouslyPerEvent() {
-        ((HttpCacheRebuildCoordinator) ReflectionTestUtils.getField(listener, "cacheRebuildCoordinator")).close();
-        ReflectionTestUtils.setField(listener, "cacheRebuildCoordinator", null);
+        disableCoalescing();
         commit("1", "a", "first");
         commit("2", "a", "second");
         assertEquals(2, queries.get());
@@ -351,16 +450,20 @@ class HttpCacheRebuildTest {
 
     private AsyncContext client(final String namespace) {
         AsyncContext context = mock(AsyncContext.class);
+        when(context.getRequest()).thenReturn(requestWithCurrentConfig(namespace));
+        when(context.getResponse()).thenReturn(new MockHttpServletResponse());
+        scheduler().execute(listener.new LongPollingClient(context, "127.0.0.1", 30000, namespace));
+        return context;
+    }
+
+    private MockHttpServletRequest requestWithCurrentConfig(final String namespace) {
         MockHttpServletRequest request = new MockHttpServletRequest();
         request.setParameter("namespaceId", namespace);
         for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
             listener.seedCache(group, namespace);
             request.setParameter(group.name(), "seed,0");
         }
-        when(context.getRequest()).thenReturn(request);
-        when(context.getResponse()).thenReturn(new MockHttpServletResponse());
-        scheduler().execute(listener.new LongPollingClient(context, "127.0.0.1", 30000, namespace));
-        return context;
+        return request;
     }
 
     private AsyncContext currentClient(final String namespace) {
@@ -377,15 +480,42 @@ class HttpCacheRebuildTest {
         return context;
     }
 
-    @Test
-    void registrationRechecksChangesPublishedAfterTheInitialComparison() throws Exception {
-        commit("1", "a", "changed-before-registration");
-        tasks.remove().run();
+    @ParameterizedTest
+    @CsvSource({"false, false", "true, false", "false, true", "true, true"})
+    void registrationRechecksChangesPublishedAfterTheInitialComparison(final boolean coalescing, final boolean clientClockAhead) throws Exception {
+        if (!coalescing) {
+            disableCoalescing();
+        }
+        MockHttpServletRequest request = spy(requestWithCurrentConfig("a"));
+        if (clientClockAhead) {
+            long clientModifyTime = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(2);
+            request.setParameter(ConfigGroupEnum.RULE.name(), "seed," + clientModifyTime);
+        }
+        NamespacePluginService namespacePlugins = mock(NamespacePluginService.class);
+        when(namespacePlugins.listAll("a")).thenThrow(new IllegalStateException("namespace refresh unavailable"));
+        ReflectionTestUtils.setField(listener, "namespacePluginService", namespacePlugins);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        AsyncContext context = mock(AsyncContext.class);
+        when(context.getRequest()).thenReturn(request);
+        when(context.getResponse()).thenReturn(response);
+        doAnswer(invocation -> {
+            commit("1", "a", "changed-before-registration");
+            if (coalescing) {
+                tasks.remove().run();
+            }
+            return context;
+        }).when(request).startAsync();
+
+        listener.doLongPolling(request, response);
         scheduler().submit(() -> { }).get(5, TimeUnit.SECONDS);
-        AsyncContext lateClient = client("a");
-        scheduler().submit(() -> { }).get(5, TimeUnit.SECONDS);
-        verify(lateClient).complete();
-        assertTrue(((MockHttpServletResponse) lateClient.getResponse()).getContentAsString().contains("RULE"));
+        verify(context).complete();
+        assertTrue(response.getContentAsString().contains("RULE"));
+        verifyNoInteractions(namespacePlugins);
+    }
+
+    private void disableCoalescing() {
+        ((HttpCacheRebuildCoordinator) ReflectionTestUtils.getField(listener, "cacheRebuildCoordinator")).close();
+        ReflectionTestUtils.setField(listener, "cacheRebuildCoordinator", null);
     }
 
     @ParameterizedTest
@@ -397,8 +527,7 @@ class HttpCacheRebuildTest {
         final CountDownLatch releaseOlder = new CountDownLatch(1);
         final RuleService rules = mock(RuleService.class);
         when(rules.listAllByNamespaceId(namespace)).thenAnswer(invocation -> {
-            List<RuleData> read = jdbc.query("SELECT id, namespace_id, name FROM test_rule WHERE namespace_id = ? ORDER BY id",
-                    (row, index) -> rule(row.getString("id"), row.getString("namespace_id"), row.getString("name")), namespace);
+            List<RuleData> read = readRules(namespace);
             if (read.size() == 1) {
                 olderRead.countDown();
                 awaitLatch(releaseOlder);
@@ -514,6 +643,11 @@ class HttpCacheRebuildTest {
 
     private ScheduledExecutorService scheduler() {
         return (ScheduledExecutorService) ReflectionTestUtils.getField(listener, "scheduler");
+    }
+
+    private List<RuleData> readRules(final String namespaceId) {
+        return jdbc.query("SELECT id, namespace_id, name FROM test_rule WHERE namespace_id = ? ORDER BY id",
+                (row, index) -> rule(row.getString("id"), row.getString("namespace_id"), row.getString("name")), namespaceId);
     }
 
     private void commit(final String id, final String namespace, final String name) {

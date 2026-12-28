@@ -34,6 +34,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -282,6 +283,16 @@ public final class UpstreamCircuitBreakerTest {
 
     @Test
     public void testLocalRejectReleasesProbeWithoutConsumingWaitWindow() throws Exception {
+        assertLocalRejectReleasesProbe(new ShenyuLocalRejectException(HttpStatus.PAYLOAD_TOO_LARGE, "request entity is too large"));
+    }
+
+    @Test
+    public void testWrappedLocalPoolRejectionReleasesProbeWithoutConsumingWaitWindow() throws Exception {
+        RuntimeException rejected = new LocalPoolRejectionException(new IllegalStateException("pool full"));
+        assertLocalRejectReleasesProbe(new IllegalStateException(rejected));
+    }
+
+    private void assertLocalRejectReleasesProbe(final RuntimeException rejection) throws Exception {
         UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
         breaker.reset(KEY);
         try {
@@ -293,10 +304,8 @@ public final class UpstreamCircuitBreakerTest {
             // an invalid probe: the gateway rejected the request before it reached the
             // upstream, so the slot is released and the breaker re-opens with the wait
             // window already elapsed
-            StepVerifier.create(UpstreamCircuitBreaker.recordOutcome(
-                            Mono.error(new ShenyuLocalRejectException(HttpStatus.PAYLOAD_TOO_LARGE, "request entity is too large")),
-                            KEY, true))
-                    .expectError(ShenyuLocalRejectException.class)
+            StepVerifier.create(UpstreamCircuitBreaker.recordOutcome(Mono.error(rejection), KEY, true))
+                    .expectErrorMatches(error -> error == rejection)
                     .verify();
             // a fresh probe is granted immediately, without waiting another window
             assertTrue(breaker.tryAcquireHalfOpenProbe(KEY),
@@ -413,6 +422,57 @@ public final class UpstreamCircuitBreakerTest {
     }
 
     @Test
+    public void testPrimaryPoolRejectionDoesNotInheritStandbyFailureOrSuccess() {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(3, 100L);
+        breaker.reset(KEY);
+        try {
+            breaker.recordFailure(KEY);
+            breaker.recordFailure(KEY);
+            StepVerifier.create(breaker.trackOutcome(Mono.error(new IllegalStateException("standby down")), KEY, () -> true))
+                    .expectError(IllegalStateException.class).verify();
+            assertTrue(breaker.isRequestAllowed(KEY));
+            StepVerifier.create(breaker.trackOutcome(Mono.empty(), KEY, () -> true)).verifyComplete();
+            breaker.recordFailure(KEY);
+            assertTrue(breaker.isBlocking(KEY));
+        } finally {
+            breaker.reset(KEY);
+        }
+    }
+
+    @Test
+    public void testStandbyPoolRejectionDoesNotHidePrimaryFailure() {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(3, 100L);
+        breaker.reset(KEY);
+        try {
+            breaker.recordFailure(KEY);
+            breaker.recordFailure(KEY);
+            StepVerifier.create(breaker.trackOutcome(
+                            Mono.error(new LocalPoolRejectionException(new RuntimeException("standby pool full"))), KEY,
+                            () -> false))
+                    .expectError(LocalPoolRejectionException.class).verify();
+            assertTrue(breaker.isBlocking(KEY));
+        } finally {
+            breaker.reset(KEY);
+        }
+    }
+
+    @Test
+    public void testWrappedLocalRejectionIsNeutralWithoutFailover() {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        breaker.reset(KEY);
+        try {
+            breaker.recordFailure(KEY);
+            breaker.recordFailure(KEY);
+            RuntimeException wrapped = new IllegalStateException(new LocalPoolRejectionException(new RuntimeException("pool full")));
+            StepVerifier.create(UpstreamCircuitBreaker.recordOutcome(Mono.error(wrapped), KEY))
+                    .expectErrorMatches(error -> error == wrapped).verify();
+            assertFalse(breaker.isBlocking(KEY));
+        } finally {
+            breaker.reset(KEY);
+        }
+    }
+
+    @Test
     public void testProbeCancellationReopensAndCanRecover() {
         UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(1, 0);
         breaker.recordFailure(KEY);
@@ -503,6 +563,31 @@ public final class UpstreamCircuitBreakerTest {
     }
 
     @Test
+    public void testLateServingBodySuccessCannotCloseOpenedBreaker() {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.getInstance();
+        breaker.reset(KEY);
+        Sinks.One<String> headers = Sinks.one();
+        Sinks.Empty<Void> body = Sinks.empty();
+        final AtomicReference<UpstreamCircuitBreaker.ServingAttempt> servingAttempt = new AtomicReference<>();
+        try {
+            breaker.trackOutcome(headers.asMono(), KEY, servingAttempt::set).subscribe();
+            breaker.recordServingOutcome(body.asMono(), servingAttempt::get).subscribe();
+            assertTrue(headers.tryEmitValue("ok").isSuccess());
+            assertNotNull(servingAttempt.get());
+            for (int index = 0; index < UpstreamCircuitBreaker.DEFAULT_FAILURE_THRESHOLD; index++) {
+                breaker.recordFailure(KEY);
+            }
+            assertTrue(breaker.isBlocking(KEY));
+            body.tryEmitEmpty();
+            assertTrue(breaker.isBlocking(KEY),
+                    "a late serving body completion must not close a breaker opened after the attempt started");
+            assertFalse(breaker.isRequestAllowed(KEY));
+        } finally {
+            breaker.reset(KEY);
+        }
+    }
+
+    @Test
     public void testBuildKeyUsesSelectorIdAndDomain() {
         Upstream upstream = Upstream.builder().protocol("http://").url("127.0.0.1:9090").build();
         assertEquals("selector:http://127.0.0.1:9090", UpstreamCircuitBreaker.buildKey("selector", upstream));
@@ -539,5 +624,23 @@ public final class UpstreamCircuitBreakerTest {
         breaker.recordFailure(keys.get(0));
         assertTrue(breaker.isBlocking(keys.get(0)));
         assertFalse(breaker.isBlocking(keys.get(1)));
+    }
+
+    @Test
+    public void testEvictRemovedCleansRetiredInstanceIdsWithoutDroppingActiveOne() {
+        UpstreamCircuitBreaker breaker = UpstreamCircuitBreaker.create(1, 100000L);
+        Upstream oldPod = Upstream.builder().protocol("http://").url("10.0.0.1:8080").instanceId("pod-1").build();
+        Upstream newPod = Upstream.builder().protocol("http://").url("10.0.0.1:8080").instanceId("pod-2").build();
+        String oldKey = UpstreamCircuitBreaker.buildKey("sel", oldPod);
+        String newKey = UpstreamCircuitBreaker.buildKey("sel", newPod);
+        breaker.recordFailure(oldKey);
+        breaker.recordFailure(newKey);
+
+        breaker.evictRemoved("sel", List.of(newPod));
+        assertFalse(breaker.isBlocking(oldKey));
+        assertTrue(breaker.isBlocking(newKey));
+
+        breaker.evictRemoved("sel", List.of());
+        assertFalse(breaker.isBlocking(newKey));
     }
 }

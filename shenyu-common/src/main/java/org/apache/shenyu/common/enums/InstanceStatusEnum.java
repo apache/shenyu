@@ -26,6 +26,7 @@ public enum InstanceStatusEnum {
      * DELETED.
      */
     DELETED(0, "DELETED"),
+
     /**
      * ONLINE.
      */
@@ -45,14 +46,30 @@ public enum InstanceStatusEnum {
         this.name = name;
     }
 
+    /**
+     * get code.
+     *
+     * @return code
+     */
     public int getCode() {
         return code;
     }
 
+    /**
+     * get name.
+     *
+     * @return name
+     */
     public String getName() {
         return name;
     }
 
+    /**
+     * get name by code.
+     *
+     * @param code code
+     * @return name
+     */
     public static String getNameByCode(final int code) {
         for (InstanceStatusEnum status : values()) {
             if (status.getCode() == code) {

@@ -33,21 +33,39 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.reactive.function.client.ClientResponse;
+import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
+import java.util.zip.GZIPOutputStream;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.containing;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
@@ -68,6 +86,10 @@ public final class ShadowDispatcherTest {
 
     private static final String JSON_BODY = "{\"a\":1}";
 
+    private static final int BIG_BODY_BYTES = 64 * 1024;
+
+    private static final int TRUNCATED_BOUND_BYTES = 64;
+
     private static final int SLOW_DELAY_MILLIS = 30_000;
 
     /**
@@ -85,12 +107,19 @@ public final class ShadowDispatcherTest {
 
     private final HoldingResponseTransformer holdingTransformer = new HoldingResponseTransformer(shadowRelease);
 
+    private final WebClient webClient = ShadowWebClientFactory.create();
+
     private WireMockServer server;
 
     @BeforeEach
     public void setUp() {
         server = new WireMockServer(options().dynamicPort().extensions(holdingTransformer));
         server.start();
+        // Keep lazy HTTP client and WireMock initialization outside the shadow request timeout.
+        String warmupPath = "/warmup";
+        server.stubFor(get(urlEqualTo(warmupPath)).willReturn(aResponse().withStatus(204)));
+        webClient.get().uri(server.baseUrl() + warmupPath).retrieve().toBodilessEntity().block(Duration.ofSeconds(10));
+        server.resetAll();
     }
 
     @AfterEach
@@ -130,6 +159,47 @@ public final class ShadowDispatcherTest {
     }
 
     @Test
+    public void testComparesDecompressedShadowResponse() {
+        // The shadow target answers gzip-encoded JSON; a match is only possible when
+        // the client decodes the response before comparing it with the primary body.
+        server.stubFor(get(urlEqualTo(PATH)).willReturn(
+                gzipResponse(200, JSON_BODY.getBytes(StandardCharsets.UTF_8))));
+        RecordingReporter reporter = new RecordingReporter();
+        ShadowDispatcher dispatcher = dispatcher(handle(), reporter);
+        try {
+            assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+            awaitReport(reporter);
+            assertEquals(ShadowOutcome.MATCH, reporter.snapshot().get(0).outcome());
+            server.verify(getRequestedFor(urlEqualTo(PATH))
+                    .withHeader("Accept-Encoding", containing("gzip")));
+        } finally {
+            dispatcher.close();
+        }
+    }
+
+    @Test
+    public void testBoundsDecompressedShadowResponse() {
+        // 64 KiB decompresses far past the 64-byte bound; the decoded copy must stop
+        // at the bound instead of holding the expanded body.
+        byte[] body = new byte[BIG_BODY_BYTES];
+        Arrays.fill(body, (byte) 'a');
+        ShadowHandle handle = handle();
+        handle.setMaxResponseBodyBytes(TRUNCATED_BOUND_BYTES);
+        server.stubFor(get(urlEqualTo(PATH)).willReturn(gzipResponse(200, body)));
+        RecordingReporter reporter = new RecordingReporter();
+        ShadowDispatcher dispatcher = dispatcher(handle, reporter);
+        try {
+            assertTrue(dispatcher.dispatch(task(), primary(200, new String(body, StandardCharsets.UTF_8))));
+            awaitReport(reporter);
+            Recording recording = reporter.snapshot().get(0);
+            assertEquals(ShadowOutcome.TRUNCATED, recording.outcome());
+            assertEquals(TRUNCATED_BOUND_BYTES, recording.shadowBodyLength());
+        } finally {
+            dispatcher.close();
+        }
+    }
+
+    @Test
     public void testReportsShadowFailureOnTimeout() {
         server.stubFor(get(urlEqualTo(PATH)).willReturn(jsonResponse(200, JSON_BODY).withFixedDelay(SLOW_DELAY_MILLIS)));
         ShadowHandle handle = handle();
@@ -163,6 +233,94 @@ public final class ShadowDispatcherTest {
             shadowRelease.countDown();
             dispatcher.close();
         }
+    }
+
+    @Test
+    @Timeout(15)
+    public void testConcurrentDispatchUsesFreeQueueSlot() throws Exception {
+        CountDownLatch subscribed = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        WebClient client = WebClient.builder().exchangeFunction(request -> Mono.fromCallable(() -> {
+            subscribed.countDown();
+            if (!release.await(10, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("test did not release the shadow request");
+            }
+            return ClientResponse.create(HttpStatus.OK).header(HttpHeaders.CONTENT_TYPE, "application/json").body(JSON_BODY).build();
+        })).build();
+        ShadowHandle handle = handle();
+        handle.setMaxConcurrent(1);
+        handle.setQueueCapacity(1);
+        RecordingReporter reporter = new RecordingReporter();
+        ExecutorService producer = Executors.newSingleThreadExecutor();
+        try (ShadowDispatcher dispatcher = new ShadowDispatcher(client, handle, "rule", reporter)) {
+            Future<Boolean> first = producer.submit(() -> dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+            try {
+                assertTrue(subscribed.await(5, TimeUnit.SECONDS));
+                assertTimeoutPreemptively(DISPATCH_ASSERTION_WINDOW,
+                        () -> assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY))));
+                assertFalse(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+            } finally {
+                release.countDown();
+            }
+            assertTrue(first.get(5, TimeUnit.SECONDS));
+            await().atMost(Duration.ofSeconds(5)).until(() -> reporter.size() == 2);
+            assertEquals(List.of(ShadowOutcome.MATCH, ShadowOutcome.MATCH), reporter.snapshot().stream().map(Recording::outcome).collect(Collectors.toList()));
+        } finally {
+            producer.shutdownNow();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    public void testZeroQueueCapacityKeepsOneWaitingCall(final int concurrency) {
+        Sinks.One<ClientResponse> response = Sinks.one();
+        AtomicInteger calls = new AtomicInteger();
+        WebClient client = WebClient.builder().exchangeFunction(request -> {
+            calls.incrementAndGet();
+            return response.asMono();
+        }).build();
+        ShadowHandle handle = handle();
+        handle.setMaxConcurrent(concurrency);
+        handle.setQueueCapacity(0);
+        RecordingReporter reporter = new RecordingReporter();
+        try (ShadowDispatcher dispatcher = new ShadowDispatcher(client, handle, "rule", reporter)) {
+            for (int i = 0; i < concurrency; i++) {
+                assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+            }
+            assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+            assertFalse(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+            assertEquals(concurrency, calls.get());
+
+            assertEquals(Sinks.EmitResult.OK, response.tryEmitError(new IllegalStateException("failed attempt")));
+            await().atMost(Duration.ofSeconds(5)).until(() -> reporter.size() == concurrency + 1);
+            assertEquals(concurrency + 1, calls.get());
+            assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+            await().atMost(Duration.ofSeconds(5)).until(() -> reporter.size() == concurrency + 2);
+            assertTrue(reporter.snapshot().stream().allMatch(recording -> recording.outcome() == ShadowOutcome.SHADOW_FAILED));
+        }
+    }
+
+    @Test
+    public void testCloseCancelsActiveCallAndReleasesQueuedWork() {
+        AtomicInteger calls = new AtomicInteger();
+        AtomicBoolean cancelled = new AtomicBoolean();
+        WebClient client = WebClient.builder().exchangeFunction(request -> {
+            calls.incrementAndGet();
+            return Mono.<ClientResponse>never().doOnCancel(() -> cancelled.set(true));
+        }).build();
+        ShadowHandle handle = handle();
+        handle.setMaxConcurrent(1);
+        handle.setQueueCapacity(1);
+        ShadowDispatcher dispatcher = new ShadowDispatcher(client, handle, "rule", new RecordingReporter());
+        try {
+            assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+            assertTrue(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
+        } finally {
+            dispatcher.close();
+        }
+        assertTrue(cancelled.get());
+        assertEquals(1, calls.get());
+        assertFalse(dispatcher.dispatch(task(), primary(200, JSON_BODY)));
     }
 
     @Test
@@ -213,7 +371,7 @@ public final class ShadowDispatcherTest {
     }
 
     private ShadowDispatcher dispatcher(final ShadowHandle handle, final RecordingReporter reporter) {
-        return new ShadowDispatcher(ShadowWebClientFactory.create(), handle, "selector_rule", reporter);
+        return new ShadowDispatcher(webClient, handle, "selector_rule", reporter);
     }
 
     private ShadowHandle handle() {
@@ -258,6 +416,23 @@ public final class ShadowDispatcherTest {
         return aResponse().withStatus(status).withHeader("Content-Type", "application/json").withBody(body);
     }
 
+    private ResponseDefinitionBuilder gzipResponse(final int status, final byte[] body) {
+        return aResponse().withStatus(status)
+                .withHeader("Content-Type", "application/json")
+                .withHeader("Content-Encoding", "gzip")
+                .withBody(gzip(body));
+    }
+
+    private static byte[] gzip(final byte[] body) {
+        ByteArrayOutputStream compressed = new ByteArrayOutputStream();
+        try (GZIPOutputStream stream = new GZIPOutputStream(compressed)) {
+            stream.write(body);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return compressed.toByteArray();
+    }
+
     private void awaitReport(final RecordingReporter reporter) {
         await().atMost(Duration.ofSeconds(10)).until(() -> reporter.size() == 1);
     }
@@ -288,7 +463,8 @@ public final class ShadowDispatcherTest {
                            final ShadowObservation primary, final ShadowObservation shadow) {
             // Outcome and pair land in one list element, so a size check cannot observe
             // half of a report.
-            recordings.add(new Recording(comparison.getOutcome(), key(primary) + "|" + key(shadow)));
+            recordings.add(new Recording(comparison.getOutcome(), key(primary) + "|" + key(shadow),
+                    shadow.getBody().length));
         }
 
         private static String key(final ShadowObservation observation) {
@@ -310,9 +486,12 @@ public final class ShadowDispatcherTest {
 
         private final String pair;
 
-        private Recording(final ShadowOutcome outcome, final String pair) {
+        private final int shadowBodyLength;
+
+        private Recording(final ShadowOutcome outcome, final String pair, final int shadowBodyLength) {
             this.outcome = outcome;
             this.pair = pair;
+            this.shadowBodyLength = shadowBodyLength;
         }
 
         private ShadowOutcome outcome() {
@@ -321,6 +500,10 @@ public final class ShadowDispatcherTest {
 
         private String pair() {
             return pair;
+        }
+
+        private int shadowBodyLength() {
+            return shadowBodyLength;
         }
     }
 

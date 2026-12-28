@@ -22,6 +22,7 @@ import com.github.pagehelper.PageHelper;
 import com.github.pagehelper.PageInfo;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.shenyu.admin.utils.AdminSecurityAudit;
 import org.apache.shenyu.admin.exception.ShenyuAdminException;
 import org.apache.shenyu.admin.mapper.AppAuthMapper;
 import org.apache.shenyu.admin.mapper.AuthPathMapper;
@@ -30,6 +31,7 @@ import org.apache.shenyu.admin.mapper.MetaDataMapper;
 import org.apache.shenyu.admin.mapper.NamespaceMapper;
 import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
 import org.apache.shenyu.admin.mapper.NamespaceUserRoleMapper;
+import org.apache.shenyu.admin.mapper.NamespaceRevisionMapper;
 import org.apache.shenyu.admin.mapper.RuleMapper;
 import org.apache.shenyu.admin.mapper.SelectorMapper;
 import org.apache.shenyu.admin.model.dto.NamespaceDTO;
@@ -97,6 +99,8 @@ public class NamespaceServiceImpl implements NamespaceService {
 
     private final NamespaceUserRoleMapper namespaceUserRoleMapper;
 
+    private final NamespaceRevisionMapper revisionMapper;
+
 
     public NamespaceServiceImpl(final NamespaceMapper namespaceMapper,
                                 final NamespaceUserService namespaceUserService,
@@ -108,7 +112,7 @@ public class NamespaceServiceImpl implements NamespaceService {
                                 final MetaDataMapper metaDataMapper,
                                 final DiscoveryMapper discoveryMapper,
                                 final AppAuthMapper appAuthMapper,
-                                final NamespaceUserRoleMapper namespaceUserRoleMapper) {
+                                final NamespaceUserRoleMapper namespaceUserRoleMapper, final NamespaceRevisionMapper revisionMapper) {
         this.namespaceMapper = namespaceMapper;
         this.namespaceUserService = namespaceUserService;
         this.namespaceEventPublisher = namespaceEventPublisher;
@@ -120,6 +124,7 @@ public class NamespaceServiceImpl implements NamespaceService {
         this.discoveryMapper = discoveryMapper;
         this.appAuthMapper = appAuthMapper;
         this.namespaceUserRoleMapper = namespaceUserRoleMapper;
+        this.revisionMapper = revisionMapper;
     }
 
     @Override
@@ -191,9 +196,16 @@ public class NamespaceServiceImpl implements NamespaceService {
         if (CollectionUtils.isNotEmpty(discoveryDOList)) {
             throw new ShenyuAdminException("discovery exist under those namespace!");
         }
+        for (String namespaceId : namespaceIdList.stream().sorted().toList()) {
+            revisionMapper.lockNamespace(namespaceId);
+            if (Objects.nonNull(revisionMapper.lockScope(namespaceId))) {
+                revisionMapper.deleteTargets(namespaceId);
+                revisionMapper.deleteHistory(namespaceId);
+                revisionMapper.deleteScope(namespaceId);
+            }
+        }
         namespaceMapper.deleteByIds(ids);
-        // a binding left behind would grant its role in a namespace created later under the same namespace id
-        namespaceUserRoleMapper.deleteByNamespaceIdList(namespaceIdList);
+        removeNamespaceMembershipsAndRoleBindings(namespaceIdList);
         return ShenyuResultMessage.DELETE_SUCCESS;
     }
 
@@ -238,8 +250,6 @@ public class NamespaceServiceImpl implements NamespaceService {
     }
 
     private NamespaceVO create(final NamespaceDTO namespaceDTO) {
-        Timestamp currentTime = new Timestamp(System.currentTimeMillis());
-        String id = UUIDUtils.getInstance().generateShortUuid();
         String namespaceId = StringUtils.defaultString(namespaceDTO.getNamespaceId(), NamespaceIDUtils.getInstance().generateNamespaceID());
         // The namespace table only makes the primary key unique. Reusing an existing namespace_id
         // would insert a second row for that namespace and let NamespaceCreatedEvent grant the caller
@@ -247,6 +257,12 @@ public class NamespaceServiceImpl implements NamespaceService {
         if (Objects.nonNull(namespaceMapper.selectByNamespaceId(namespaceId))) {
             throw new ShenyuAdminException("namespace id already exist: " + namespaceId);
         }
+        // No namespace has this id, so memberships found for it were left by a deletion made before memberships
+        // were removed with their namespace. Role bindings have been removed with their namespace since the
+        // namespace_user_role table was added, so removing them here is only defensive.
+        removeNamespaceMembershipsAndRoleBindings(Collections.singletonList(namespaceId));
+        Timestamp currentTime = new Timestamp(System.currentTimeMillis());
+        String id = UUIDUtils.getInstance().generateShortUuid();
         NamespaceDO namespaceDO = NamespaceDO.builder()
                 .id(id)
                 .namespaceId(namespaceId)
@@ -279,6 +295,19 @@ public class NamespaceServiceImpl implements NamespaceService {
     }
 
     /**
+     * Remove the role bindings and memberships of the given namespaces.
+     *
+     * <p>Namespace ids are chosen by the caller, so rows left behind would carry over into a namespace
+     * created later under the same id and give its former members their access back.
+     *
+     * @param namespaceIds namespace ids
+     */
+    private void removeNamespaceMembershipsAndRoleBindings(final List<String> namespaceIds) {
+        namespaceUserRoleMapper.deleteByNamespaceIdList(namespaceIds);
+        namespaceUserService.deleteByNamespaceIds(namespaceIds);
+    }
+
+    /**
      * Require membership of the target namespace for the current user.
      *
      * @param namespaceId target namespace id
@@ -304,6 +333,7 @@ public class NamespaceServiceImpl implements NamespaceService {
                 namespaceUserService.listNamespaceIdByUserId(SessionUtil.visitorId()), Collections.emptyList());
         for (String namespaceId : namespaceIds) {
             if (!memberNamespaceIds.contains(namespaceId)) {
+                AdminSecurityAudit.denied(AdminSecurityAudit.Reason.NAMESPACE_DENIED, null, namespaceId, null);
                 throw new UnauthorizedException("Current user is not a member of namespace " + namespaceId);
             }
         }

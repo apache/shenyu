@@ -40,7 +40,7 @@ public class ShenyuSpringMvcClientProcessorImpl extends BaseAnnotationApiProcess
             apiBean.addProperties("rule", annotation.ruleName());
         }
         apiBean.addProperties("value", annotation.value()[0]);
-        apiBean.addProperties("enabled", Objects.toString(annotation.enabled()));
+        apiBean.addProperties(ApiBean.ENABLED_PROPERTY, Objects.toString(annotation.enabled()));
         apiBean.addProperties("registerMetaData", Objects.toString(annotation.registerMetaData()));
         if (!annotation.registerMetaData()) {
             apiBean.setStatus(ApiBean.Status.CAN_NO_BE_REGISTERED);
@@ -59,7 +59,7 @@ public class ShenyuSpringMvcClientProcessorImpl extends BaseAnnotationApiProcess
         definition.addProperties("desc", annotation.desc());
         definition.addProperties("rule", annotation.ruleName());
         definition.addProperties("value", annotation.value()[0]);
-        definition.addProperties("enabled", Objects.toString(annotation.enabled()));
+        definition.addProperties(ApiBean.ENABLED_PROPERTY, Objects.toString(annotation.enabled()));
         definition.addProperties("registerMetaData", Objects.toString(annotation.registerMetaData()));
         if (!annotation.registerMetaData()) {
             definition.setStatus(ApiBean.Status.CAN_NO_BE_REGISTERED);

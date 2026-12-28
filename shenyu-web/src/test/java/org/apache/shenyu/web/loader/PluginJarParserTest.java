@@ -19,6 +19,8 @@ package org.apache.shenyu.web.loader;
 
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -93,5 +95,22 @@ public final class PluginJarParserTest {
         jarOutput.putNextEntry(new JarEntry(name));
         jarOutput.write(content);
         jarOutput.closeEntry();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"sample/Notmodule-info.class", "sample/module-info-helper.class"})
+    void shouldKeepClassesWithSimilarDescriptorNames(final String classEntry) throws IOException {
+        byte[] classBytes = {1, 2, 3};
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try (JarOutputStream jar = new JarOutputStream(output)) {
+            writeEntry(jar, "META-INF/maven/test/plugin/pom.properties",
+                    "groupId=test\nartifactId=plugin\nversion=1\n".getBytes(StandardCharsets.UTF_8));
+            writeEntry(jar, classEntry, classBytes);
+        }
+
+        PluginJarParser.PluginJar pluginJar = PluginJarParser.parseJar(output.toByteArray());
+        String className = classEntry.substring(0, classEntry.length() - 6).replace('/', '.');
+        assertArrayEquals(classBytes, pluginJar.getClazzMap().get(className));
+        assertTrue(pluginJar.getResourceMap().isEmpty());
     }
 }

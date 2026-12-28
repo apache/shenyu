@@ -138,6 +138,19 @@ public final class PredicateJudgeFactoryTest {
     }
 
     @Test
+    public void testNamedTimeJudgeWithAMissingRequestValueIsNoMatch() {
+        conditionData.setParamName("request-time");
+        conditionData.setParamValue(MAX_TIME);
+        // a request that carries no value for the parameter is no match; no time judge runs for it
+        conditionData.setOperator(OperatorEnum.TIME_BEFORE.getAlias());
+        assertFalse(PredicateJudgeFactory.judge(conditionData, null));
+        assertFalse(PredicateJudgeFactory.judge(conditionData, " "));
+        conditionData.setOperator(OperatorEnum.TIME_AFTER.getAlias());
+        assertFalse(PredicateJudgeFactory.judge(conditionData, null));
+        assertFalse(PredicateJudgeFactory.judge(conditionData, " "));
+    }
+
+    @Test
     public void testTimerAfterJudgeWithEmptyParamName() {
         conditionData.setOperator(OperatorEnum.TIME_AFTER.getAlias());
         conditionData.setParamName("");

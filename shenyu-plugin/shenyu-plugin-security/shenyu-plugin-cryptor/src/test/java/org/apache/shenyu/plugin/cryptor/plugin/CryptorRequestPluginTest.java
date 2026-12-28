@@ -20,18 +20,29 @@ package org.apache.shenyu.plugin.cryptor.plugin;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.PluginEnum;
+import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
+import org.apache.shenyu.plugin.api.result.DefaultShenyuEntity;
+import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
+import org.apache.shenyu.plugin.api.result.ShenyuResult;
+import org.apache.shenyu.plugin.api.result.ShenyuResultEnum;
+import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.cryptor.handler.CryptorRequestPluginDataHandler;
 import org.apache.shenyu.plugin.cryptor.handler.CryptorRuleHandler;
+import org.apache.shenyu.plugin.cryptor.strategy.CryptorStrategyFactory;
 import org.apache.shenyu.plugin.cryptor.strategy.MapTypeEnum;
 import org.apache.shenyu.plugin.cryptor.utils.CryptorUtil;
 import org.apache.shenyu.plugin.cryptor.utils.JsonUtil;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationContext;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
@@ -42,9 +53,17 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import java.util.concurrent.atomic.AtomicReference;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -73,6 +92,11 @@ public class CryptorRequestPluginTest {
         this.cryptorRequestPlugin = new CryptorRequestPlugin(HandlerStrategies.builder().build().messageReaders());
     }
 
+    @AfterEach
+    public void tearDown() {
+        this.cryptorRequestPluginDataHandler.removeRule(this.ruleData);
+    }
+
     @Test
     public void decryptTest() {
         this.ruleData.setHandle("{\"strategyName\":\"rsa\","
@@ -93,14 +117,15 @@ public class CryptorRequestPluginTest {
                 .body("{\"inputToken\": "
                         + "\"kYPZgOAR2pEipskl5WURW/r3CMxNQJwbs4jbTAOfZNV39L4WkaTOqAeolV+rlKCKiXKvhfHWaxQOTMm9hQBxLA==\""
                         + "}"));
-        SelectorData selectorData = mock(SelectorData.class);
-        when(this.chain.execute(any())).thenReturn(Mono.empty());
+        AtomicReference<String> forwardedBody = captureForwardedBody();
         cryptorRequestPluginDataHandler.handlerRule(ruleData);
-        StepVerifier.create(cryptorRequestPlugin.doExecute(this.exchange, this.chain, selectorData, this.ruleData)).expectSubscription().verifyComplete();
+        StepVerifier.create(cryptorRequestPlugin.doExecute(this.exchange, this.chain, new SelectorData(), this.ruleData))
+                .expectSubscription().verifyComplete();
+        assertEquals("{\"inputToken\":\"{\\\"nickName\\\":\\\"openApi\\\"}\"}", forwardedBody.get());
     }
 
     @Test
-    public void encryptTest() {
+    public void encryptTest() throws Exception {
         this.ruleData.setHandle("{\"strategyName\":\"rsa\","
                 + "\"fieldNames\":\"inputToken\","
                 + "\"decryptKey\":\"MIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEAtrfolGUtLhZVSpd5L/oAXbGW9Rn54mD96Ny"
@@ -119,14 +144,18 @@ public class CryptorRequestPluginTest {
                 .body("{\"inputToken\": "
                         + "\"shenyu\""
                         + "}"));
-        SelectorData selectorData = mock(SelectorData.class);
-        when(this.chain.execute(any())).thenReturn(Mono.empty());
+        AtomicReference<String> forwardedBody = captureForwardedBody();
         cryptorRequestPluginDataHandler.handlerRule(ruleData);
-        StepVerifier.create(cryptorRequestPlugin.doExecute(this.exchange, this.chain, selectorData, this.ruleData)).expectSubscription().verifyComplete();
+        StepVerifier.create(cryptorRequestPlugin.doExecute(this.exchange, this.chain, new SelectorData(), this.ruleData))
+                .expectSubscription().verifyComplete();
+        CryptorRuleHandler ruleHandle = CryptorRequestPluginDataHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(ruleData));
+        String cipher = JsonUtil.parser(forwardedBody.get(), "inputToken");
+        assertNotEquals("shenyu", cipher);
+        assertEquals("shenyu", CryptorStrategyFactory.newInstance("rsa").decrypt(ruleHandle.getDecryptKey(), Base64.getDecoder().decode(cipher)));
     }
 
     @Test
-    public void multiJsonEncryptTest() {
+    public void multiJsonEncryptTest() throws Exception {
         this.ruleData.setHandle("{\"strategyName\":\"rsa\","
                 + "\"fieldNames\":\"inputToken.test\","
                 + "\"decryptKey\":\"MIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7AgEAAkEAtrfolGUtLhZVSpd5L/oAXbGW9Rn54mD96Ny"
@@ -145,10 +174,14 @@ public class CryptorRequestPluginTest {
                 .body("{\"inputToken\": "
                         + "{\"test\":\"shenyu\"}"
                         + "}"));
-        SelectorData selectorData = mock(SelectorData.class);
-        when(this.chain.execute(any())).thenReturn(Mono.empty());
+        AtomicReference<String> forwardedBody = captureForwardedBody();
         cryptorRequestPluginDataHandler.handlerRule(ruleData);
-        StepVerifier.create(cryptorRequestPlugin.doExecute(this.exchange, this.chain, selectorData, this.ruleData)).expectSubscription().verifyComplete();
+        StepVerifier.create(cryptorRequestPlugin.doExecute(this.exchange, this.chain, new SelectorData(), this.ruleData))
+                .expectSubscription().verifyComplete();
+        CryptorRuleHandler ruleHandle = CryptorRequestPluginDataHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(ruleData));
+        String cipher = JsonUtil.parser(forwardedBody.get(), "inputToken.test");
+        assertNotEquals("shenyu", cipher);
+        assertEquals("shenyu", CryptorStrategyFactory.newInstance("rsa").decrypt(ruleHandle.getDecryptKey(), Base64.getDecoder().decode(cipher)));
     }
 
     @Test
@@ -171,10 +204,11 @@ public class CryptorRequestPluginTest {
                 .body("{\"inputToken\": "
                         + "{\"test\":\"kYPZgOAR2pEipskl5WURW/r3CMxNQJwbs4jbTAOfZNV39L4WkaTOqAeolV+rlKCKiXKvhfHWaxQOTMm9hQBxLA==\"}"
                         + "}"));
-        SelectorData selectorData = mock(SelectorData.class);
-        when(this.chain.execute(any())).thenReturn(Mono.empty());
+        AtomicReference<String> forwardedBody = captureForwardedBody();
         cryptorRequestPluginDataHandler.handlerRule(ruleData);
-        StepVerifier.create(cryptorRequestPlugin.doExecute(this.exchange, this.chain, selectorData, this.ruleData)).expectSubscription().verifyComplete();
+        StepVerifier.create(cryptorRequestPlugin.doExecute(this.exchange, this.chain, new SelectorData(), this.ruleData))
+                .expectSubscription().verifyComplete();
+        assertEquals("{\"nickName\":\"openApi\"}", forwardedBody.get());
     }
 
     @Test
@@ -270,5 +304,111 @@ public class CryptorRequestPluginTest {
         String parseBody = MapTypeEnum.mapType(ruleHandle.getMapType()).convert(originalBody, ruleHandle, exchange);
         assertEquals(parseBody, "{\"inputToken\":{\"one\":\"{\\\"nickName\\\":\\\"openApi\\\"}\",\"two\":\"{\\\"nickName\\\":\\\"openApi\\\"}\"}}");
     }
-    
+
+    @Test
+    public void decryptFailureReturnsDecryptionErrorResponseWithoutCallingChainTest() {
+        final ApplicationContext previousContext = SpringBeanUtils.getInstance().getApplicationContext();
+        ConfigurableApplicationContext context = mock(ConfigurableApplicationContext.class);
+        when(context.getBean(ShenyuResult.class)).thenReturn(new DefaultShenyuResult());
+        SpringBeanUtils.getInstance().setApplicationContext(context);
+        try {
+            CryptorRuleHandler handle = CryptorRuleHandler.newInstance();
+            handle.setStrategyName("aes");
+            handle.setWay(CryptorStrategyFactory.DECRYPT);
+            handle.setFieldNames("inputToken");
+            handle.setMapType("all");
+            handle.setDecryptKey(Base64.getEncoder().encodeToString("0123456789abcdef".getBytes(StandardCharsets.UTF_8)));
+            this.ruleData.setHandle(GsonUtils.getInstance().toJson(handle));
+            cryptorRequestPluginDataHandler.handlerRule(ruleData);
+
+            MockServerWebExchange requestExchange = MockServerWebExchange.from(MockServerHttpRequest
+                    .method(HttpMethod.POST, "/test")
+                    .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                    .body("{\"inputToken\":\"not-valid-base64\"}"));
+
+            StepVerifier.create(cryptorRequestPlugin.doExecute(requestExchange, this.chain, new SelectorData(), this.ruleData))
+                    .verifyComplete();
+
+            verify(this.chain, never()).execute(any());
+            String responseBody = requestExchange.getResponse().getBodyAsString().block();
+            DefaultShenyuEntity error = GsonUtils.getInstance().fromJson(responseBody, DefaultShenyuEntity.class);
+            assertEquals(ShenyuResultEnum.DECRYPTION_ERROR.getCode(), error.getCode());
+            assertEquals(ShenyuResultEnum.DECRYPTION_ERROR.getMsg(), error.getMessage());
+        } finally {
+            SpringBeanUtils.getInstance().setApplicationContext(previousContext);
+        }
+    }
+
+    @Test
+    public void encryptFailureReturnsEncryptionErrorResponseWithoutCallingChainTest() {
+        final ApplicationContext previousContext = SpringBeanUtils.getInstance().getApplicationContext();
+        ConfigurableApplicationContext context = mock(ConfigurableApplicationContext.class);
+        when(context.getBean(ShenyuResult.class)).thenReturn(new DefaultShenyuResult());
+        SpringBeanUtils.getInstance().setApplicationContext(context);
+        try {
+            CryptorRuleHandler handle = CryptorRuleHandler.newInstance();
+            handle.setStrategyName("aes");
+            handle.setWay(CryptorStrategyFactory.ENCRYPT);
+            handle.setFieldNames("inputToken");
+            handle.setMapType("all");
+            handle.setEncryptKey("not-valid-key");
+            this.ruleData.setHandle(GsonUtils.getInstance().toJson(handle));
+            cryptorRequestPluginDataHandler.handlerRule(ruleData);
+
+            MockServerWebExchange requestExchange = MockServerWebExchange.from(MockServerHttpRequest
+                    .method(HttpMethod.POST, "/test")
+                    .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                    .body("{\"inputToken\":\"plaintext\"}"));
+
+            StepVerifier.create(cryptorRequestPlugin.doExecute(requestExchange, this.chain, new SelectorData(), this.ruleData))
+                    .verifyComplete();
+
+            verify(this.chain, never()).execute(any());
+            String responseBody = requestExchange.getResponse().getBodyAsString().block();
+            DefaultShenyuEntity error = GsonUtils.getInstance().fromJson(responseBody, DefaultShenyuEntity.class);
+            assertEquals(ShenyuResultEnum.ENCRYPTION_ERROR.getCode(), error.getCode());
+            assertEquals(ShenyuResultEnum.ENCRYPTION_ERROR.getMsg(), error.getMessage());
+        } finally {
+            SpringBeanUtils.getInstance().setApplicationContext(previousContext);
+        }
+    }
+
+    @Test
+    public void nonResponsiveExceptionPropagatesTest() {
+        CryptorRuleHandler handle = CryptorRuleHandler.newInstance();
+        handle.setStrategyName("aes");
+        handle.setWay(CryptorStrategyFactory.ENCRYPT);
+        handle.setFieldNames("inputToken");
+        handle.setMapType("all");
+        handle.setEncryptKey(Base64.getEncoder().encodeToString("0123456789abcdef".getBytes(StandardCharsets.UTF_8)));
+        this.ruleData.setHandle(GsonUtils.getInstance().toJson(handle));
+        cryptorRequestPluginDataHandler.handlerRule(ruleData);
+
+        this.exchange = MockServerWebExchange.from(MockServerHttpRequest
+                .method(HttpMethod.POST, "/test")
+                .header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                .body("{\"inputToken\":\"plaintext\"}"));
+        IllegalStateException failure = new IllegalStateException("downstream failure");
+        when(this.chain.execute(any())).thenReturn(Mono.error(failure));
+
+        StepVerifier.create(cryptorRequestPlugin.doExecute(this.exchange, this.chain, new SelectorData(), this.ruleData))
+                .expectErrorSatisfies(error -> assertSame(failure, error))
+                .verify();
+    }
+
+    private AtomicReference<String> captureForwardedBody() {
+        AtomicReference<String> forwardedBody = new AtomicReference<>();
+        when(this.chain.execute(any())).thenAnswer(invocation -> {
+            ServerWebExchange mutated = invocation.getArgument(0);
+            return DataBufferUtils.join(mutated.getRequest().getBody())
+                    .doOnNext(buffer -> {
+                        byte[] bytes = new byte[buffer.readableByteCount()];
+                        buffer.read(bytes);
+                        DataBufferUtils.release(buffer);
+                        forwardedBody.set(new String(bytes, StandardCharsets.UTF_8));
+                    })
+                    .then();
+        });
+        return forwardedBody;
+    }
 }

@@ -118,4 +118,13 @@ class UpstreamPropsTest {
         assertTrue(props.isHealthCheckEnabled());
         assertTrue(props.getLabels().isEmpty());
     }
+
+    @Test
+    void testInstanceIdParsesTrimmedScalarAndIgnoresBlankOrNonScalar() {
+        assertNull(UpstreamProps.parse(null).getInstanceId());
+        assertNull(UpstreamProps.parse("{\"instanceId\":null}").getInstanceId());
+        assertNull(UpstreamProps.parse("{\"instanceId\":\"   \"}").getInstanceId());
+        assertNull(UpstreamProps.parse("{\"instanceId\":{\"id\":\"x\"}}").getInstanceId());
+        assertEquals("pod-uid-1", UpstreamProps.parse("{\"instanceId\":\"  pod-uid-1  \"}").getInstanceId());
+    }
 }
