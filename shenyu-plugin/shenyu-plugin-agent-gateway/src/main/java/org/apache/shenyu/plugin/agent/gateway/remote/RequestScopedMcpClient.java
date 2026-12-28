@@ -26,6 +26,7 @@ import io.modelcontextprotocol.spec.McpSchema;
 import org.apache.http.HttpHost;
 import org.apache.http.HttpRequest;
 import org.apache.shenyu.common.tracing.AgentTraceContext;
+import org.apache.shenyu.plugin.agent.gateway.AgentGatewayConstants;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpProgress;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpRemoteCatalog;
 import reactor.core.publisher.Mono;
@@ -185,7 +186,7 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
     private Mono<McpSchema.InitializeResult> createHandshake() {
         Mono<McpSchema.InitializeResult> initialized = cacheHandshakeStage(Mono.defer(() -> recoveryAllowed.getAsBoolean()
                 ? request("initialize", Map.of("protocolVersion", VERSION, "capabilities", Map.of(),
-                "clientInfo", Map.of("name", "shenyu-agent-gateway", "version", "2.7.2-SNAPSHOT")), false)
+                "clientInfo", Map.of("name", "shenyu-agent-gateway", "version", AgentGatewayConstants.MCP_SERVER_VERSION)), false)
                 : Mono.error(new AgentMcpRemoteCatalog.CatalogUnavailableException()))
             .map(result -> {
                 if (!VERSION.equals(result.path("protocolVersion").asText())) {
