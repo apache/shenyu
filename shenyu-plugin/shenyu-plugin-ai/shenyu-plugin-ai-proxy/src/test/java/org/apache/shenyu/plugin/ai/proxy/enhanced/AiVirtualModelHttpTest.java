@@ -25,6 +25,7 @@ import org.apache.shenyu.common.config.ShenyuConfig.SelectorMatchCache;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.dto.ProxyApiKeyData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.AiModelRoutingPolicy;
@@ -45,6 +46,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiCompatible;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.subscriber.CommonAiProxyApiKeyDataSubscriber;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.WebClientAiProxyTransport;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.credential.OutboundCredentialTarget;
@@ -98,6 +100,10 @@ class AiVirtualModelHttpTest {
 
     private static final String ALIAS = "assistant";
 
+    private static final String MAPPING_ID = "model-client-id";
+
+    private static final String PROXY_KEY = "model-client-key";
+
     private static final String CHAT = "{\"model\":\"assistant\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}";
 
     private static final String RESPONSE = "{\"id\":\"answer\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},"
@@ -113,6 +119,8 @@ class AiVirtualModelHttpTest {
     private final List<AiAttemptEvent> attempts = new CopyOnWriteArrayList<>();
 
     private final List<AiTerminalEvent> terminals = new CopyOnWriteArrayList<>();
+
+    private final AtomicBoolean forwardedProxyKey = new AtomicBoolean();
 
     private final AtomicBoolean firstThrottled = new AtomicBoolean();
 
@@ -294,6 +302,83 @@ class AiVirtualModelHttpTest {
         AiPromptRequestFacts.Revision manifest = new AiPromptRequestFacts.Revision("summary", "v1", "digest", "model-family", Map.of());
         exchange.getAttributes().put(AiPromptRequestFacts.EXCHANGE_ATTRIBUTE, new AiPromptRequestFacts(namespace, tenant, manifest, compatible, 1));
         execute(exchange, "alpha").block(TIMEOUT);
+        return exchange.getResponse().getStatusCode().value();
+    }
+
+    @Test
+    void unboundSelectorStillRequiresTheProxyMappingsRealKey() throws IOException {
+        publish(1, true, Map.of("a", 1));
+        AiModelRoutingPolicy policy = handler.scopedHandle(selector).getModelRouting();
+        selector.setHandle(JSON.writeValueAsString(Map.of("modelRouting", policy, "proxyEnabled", "true")));
+        sync.onSelectorSubscribe(selector);
+        CommonAiProxyApiKeyDataSubscriber keys = new CommonAiProxyApiKeyDataSubscriber();
+        ProxyApiKeyData mapping = proxyMapping(MAPPING_ID, true);
+        keys.onSubscribe(mapping);
+        try {
+            assertEquals(401, proxyStatus("alpha"));
+            assertTrue(calls.isEmpty());
+        } finally {
+            keys.unSubscribe(mapping);
+        }
+    }
+
+    @Test
+    void boundProxyKeyUsesOnlyTheTenantTargetCredentialUntilDisabled() throws IOException {
+        publishBinding(1, "alpha");
+        CommonAiProxyApiKeyDataSubscriber keys = new CommonAiProxyApiKeyDataSubscriber();
+        ProxyApiKeyData mapping = proxyMapping(MAPPING_ID, true);
+        keys.onSubscribe(mapping);
+        try {
+            assertEquals(200, proxyStatus(null));
+            AgentRequestContext admitted = attempts.get(0).context();
+            assertEquals("alpha", admitted.getTenant());
+            assertEquals("subject", admitted.getSubject());
+            assertEquals(MAPPING_ID, admitted.getApiKeyId());
+            assertEquals(403, proxyStatus("beta"));
+            keys.onSubscribe(proxyMapping(MAPPING_ID, false));
+            assertEquals(401, proxyStatus(null));
+            assertEquals(List.of("b:/chat/completions:b-model:Bearer b-key"), calls);
+            assertFalse(forwardedProxyKey.get());
+        } finally {
+            keys.unSubscribe(mapping);
+        }
+    }
+
+    @Test
+    void rebindingRevokesThePriorGrantAndAnUnknownMappingCannotUseTheTenantHeader() throws IOException {
+        publishBinding(1, "alpha");
+        AiModelTargetCredentials prior = handler.routing(selector, handler.scopedHandle(selector)).retain();
+        CommonAiProxyApiKeyDataSubscriber keys = new CommonAiProxyApiKeyDataSubscriber();
+        ProxyApiKeyData mapping = proxyMapping(MAPPING_ID, true);
+        try {
+            keys.onSubscribe(proxyMapping("unbound-client-id", true));
+            assertEquals(403, proxyStatus(null));
+            assertTrue(calls.isEmpty());
+            assertTrue(prior.permits("alpha", ALIAS, "b"));
+            publishBinding(2, "beta");
+            assertFalse(prior.permits("alpha", ALIAS, "b"));
+            keys.onSubscribe(mapping);
+            assertEquals(200, proxyStatus(null));
+            assertEquals(List.of("a:/v1/chat/completions:a-model:Bearer a-key"), calls);
+        } finally {
+            keys.unSubscribe(mapping);
+            prior.release();
+        }
+    }
+
+    private void publishBinding(final long revision, final String tenant) throws IOException {
+        publish(revision, true, Map.of("b", 1), Map.of(MAPPING_ID, new AiModelRoutingPolicy.ProxyKeyIdentity(tenant, "subject")));
+    }
+
+    private ProxyApiKeyData proxyMapping(final String id, final boolean enabled) {
+        return ProxyApiKeyData.builder().id(id).proxyApiKey(PROXY_KEY).enabled(enabled)
+                .namespaceId(selector.getNamespaceId()).selectorId(selector.getId()).build();
+    }
+
+    private int proxyStatus(final String trustedTenant) {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/v1/chat/completions")
+                .header(Constants.X_API_KEY, PROXY_KEY).header("X-Tenant-Id", "beta").body(CHAT));
+        execute(exchange, trustedTenant).block(TIMEOUT);
         return exchange.getResponse().getStatusCode().value();
     }
 
@@ -496,9 +581,14 @@ class AiVirtualModelHttpTest {
     }
 
     private void publish(final long revision, final boolean secondEnabled, final Map<String, Integer> members) throws IOException {
+        publish(revision, secondEnabled, members, Map.of());
+    }
+
+    private void publish(final long revision, final boolean secondEnabled, final Map<String, Integer> members,
+                         final Map<String, AiModelRoutingPolicy.ProxyKeyIdentity> bindings) throws IOException {
         AiModelRoutingPolicy policy = new AiModelRoutingPolicy(revision, Map.of("a", target("a", "openai", first, true),
-                "b", target("b", "deepseek", second, secondEnabled)), Map.of("alpha", Map.of(ALIAS, members), "beta", Map.of(ALIAS, Map.of("a", 1))));
-        selector.setHandle(JSON.writeValueAsString(Map.of("modelRouting", policy)));
+                "b", target("b", "deepseek", second, secondEnabled)), Map.of("alpha", Map.of(ALIAS, members), "beta", Map.of(ALIAS, Map.of("a", 1))), bindings);
+        selector.setHandle(JSON.writeValueAsString(bindings.isEmpty() ? Map.of("modelRouting", policy) : Map.of("modelRouting", policy, "proxyEnabled", "true")));
         sync.onSelectorSubscribe(selector);
         await().atMost(TIMEOUT).ignoreExceptions().untilAsserted(() ->
                 assertEquals(revision, handler.routing(selector, handler.scopedHandle(selector)).policy().revision()));
@@ -518,6 +608,9 @@ class AiVirtualModelHttpTest {
     private DisposableServer vendor(final String id) {
         return HttpServer.create().host("127.0.0.1").port(0).handle((request, response) -> request.receive().aggregate().asString().flatMap(body -> {
             String model = parseModel(body);
+            if (request.requestHeaders().contains(Constants.X_API_KEY) || body.contains(PROXY_KEY)) {
+                forwardedProxyKey.set(true);
+            }
             calls.add(id + ":" + request.uri() + ":" + model + ":" + request.requestHeaders().get("Authorization"));
             if ("a".equals(id) && firstUnavailableOnce.compareAndSet(true, false)) {
                 return response.status(503).header("Content-Type", "application/json").sendString(Mono.just("{}")).then();

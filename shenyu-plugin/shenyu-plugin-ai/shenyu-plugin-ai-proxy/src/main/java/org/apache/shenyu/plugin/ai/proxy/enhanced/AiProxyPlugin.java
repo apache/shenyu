@@ -45,6 +45,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiObservationSupport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyKeyIdentityResolver;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.credential.PreparedOutboundCredential;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
@@ -152,23 +153,20 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
                 String proxyKey = exchange.getRequest().getHeaders().getFirst(Constants.X_API_KEY);
                 ProxyApiKeyData mapping = Objects.isNull(proxyKey) || proxyKey.isEmpty() ? null
                         : AiProxyApiKeyCache.getInstance().getValidatedMapping(selector.getId(), proxyKey);
-                realApiKey = Objects.isNull(mapping) ? null : mapping.getRealApiKey();
-                if (Objects.isNull(realApiKey)) {
+                boolean bindsIdentity = handle.hasProxyKeyIdentities();
+                if (Objects.isNull(mapping) || !bindsIdentity && Objects.isNull(mapping.getRealApiKey())) {
                     exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
                     return exchange.getResponse().setComplete();
                 }
-                observation.updateContext(observation.getContext().withApiKeyId(mapping.getId()));
+                realApiKey = bindsIdentity ? null : mapping.getRealApiKey();
+                AgentRequestContext current = observation.getContext().withApiKeyId(mapping.getId());
+                observation.updateContext(bindsIdentity ? AiProxyKeyIdentityResolver.resolve(current, mapping, handle.getModelRouting(), selector) : current);
             } else {
                 realApiKey = null;
             }
             AiCommonConfig config = aiProxyConfigService.resolvePrimaryConfig(handle);
             if (Objects.nonNull(realApiKey)) {
                 config.setApiKey(realApiKey);
-                ProxyApiKeyData mapping = AiProxyApiKeyCache.getInstance()
-                        .getValidatedMapping(selector.getId(), exchange.getRequest().getHeaders().getFirst(Constants.X_API_KEY));
-                if (Objects.nonNull(mapping)) {
-                    observation.updateContext(observation.getContext().withApiKeyId(mapping.getId()));
-                }
             }
             Supplier<Mono<Void>> forward = () -> DataBufferUtils.join(exchange.getRequest().getBody(), MAX_REQUEST_BODY_SIZE_BYTES)
                     .map(buffer -> {
@@ -183,7 +181,8 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
                         final JsonNode payload = inspectRequest(exchange, body, config);
                         if (Objects.nonNull(handle) && Objects.nonNull(handle.getModelRouting())) {
                             return aiProxyEngine.executeRouted(body, config, aiProxyPluginHandler.routing(selector, handle), promptFor(exchange, selector),
-                                    response -> writeResponse(exchange.getResponse(), response, observation));
+                                    response -> writeResponse(exchange.getResponse(), response, observation))
+                                    .contextWrite(context -> context.put(AgentRequestContext.REACTOR_KEY, observation.getContext()));
                         }
                         Optional<AiCommonConfig> fallback = aiProxyConfigService.resolveDynamicFallbackFromPayload(config, handle, payload)
                                 .or(() -> aiProxyConfigService.resolveAdminFallbackConfig(config, handle));

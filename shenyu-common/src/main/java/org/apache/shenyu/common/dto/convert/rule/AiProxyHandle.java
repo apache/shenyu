@@ -176,6 +176,9 @@ public class AiProxyHandle {
      */
     public void validateMode() {
         if (Objects.isNull(mode) || "converted".equals(mode)) {
+            if (hasProxyKeyIdentities() && !Boolean.parseBoolean(proxyEnabled)) {
+                throw new IllegalArgumentException("proxyKeyIdentities.requiresConvertedProxy");
+            }
             return;
         }
         if (!isPassthrough()) {
@@ -261,6 +264,14 @@ public class AiProxyHandle {
      */
     public AiModelRoutingPolicy getModelRouting() {
         return modelRouting;
+    }
+
+    /**
+     * Check whether this routed selector binds authenticated proxy keys to identities.
+     * @return true when at least one binding is configured
+     */
+    public boolean hasProxyKeyIdentities() {
+        return Objects.nonNull(modelRouting) && !modelRouting.proxyKeyIdentities().isEmpty();
     }
 
     /**
