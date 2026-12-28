@@ -82,6 +82,7 @@ import reactor.util.context.ContextView;
  */
 public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
 
+
     protected static final Logger LOG = LoggerFactory.getLogger(AbstractHttpClientPlugin.class);
 
     /**
@@ -95,6 +96,8 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
     private static final TraceContextPropagator TRACE_CONTEXT_PROPAGATOR = loadTraceContextPropagator();
 
     private static final long DEFAULT_TIMEOUT_MILLIS = 3000L;
+
+    private static final String OVERSIZE_BODY_REJECT_MESSAGE = "Request body exceeds the maxInMemorySize limit and cannot be cached for retry";
 
     private final long maxInMemorySize;
 
@@ -142,22 +145,48 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
         final Flux<DataBuffer> requestBody = cacheRequestBody
                 ? getCachedRequestBody(exchange)
                 : exchange.getRequest().getBody();
+        // map an oversize request body to the local-reject marker BEFORE per-attempt
+        // tracking, so a gateway-side rejection is classified by isLocalReject and never
+        // charged to the initial upstream's breaker (#8156)
         final Mono<R> response = withAttemptTimeout(exchange, duration,
                 () -> checkedAttempt(exchange, uri, () -> doRequest(exchange, httpMethod, uri, requestBody)))
+                .transform(AbstractHttpClientPlugin::mapOversizeBodyReject)
                 .doOnError(error -> logRequestFailure(guard, error));
+        // the initial attempt records its own outcome against the initial upstream's breaker:
+        // a failure is recorded immediately (even when a failover follows), and a success is
+        // only credited when no failover happens, so a successful retry can never clear the
+        // failed upstream's breaker (#8156). The success credit itself is deferred further:
+        // a 200 at the header stage does not clear the target's failures until the serving
+        // body has fully drained, so a body-phase upstream disconnect still counts (#8156).
+        final String initialBreakerKey = exchange.getAttribute(UpstreamCircuitBreaker.INITIAL_BREAKER_KEY);
+        final boolean accountsInitialAttempt = retryTimes > 0 && Objects.nonNull(initialBreakerKey);
+        if (accountsInitialAttempt) {
+            // tell the divide-level fallback that this client owns attempt accounting
+            exchange.getAttributes().put(UpstreamCircuitBreaker.CLIENT_ACCOUNTING, Boolean.TRUE);
+        }
+        final UpstreamCircuitBreaker circuitBreaker = exchange.getAttributeOrDefault(
+                UpstreamCircuitBreaker.ATTRIBUTE, UpstreamCircuitBreaker.getInstance());
+        final AtomicReference<UpstreamCircuitBreaker.ServingAttempt> servingAttempt = new AtomicReference<>();
+        final Mono<R> recordedResponse = accountsInitialAttempt
+                ? circuitBreaker.trackOutcome(response, initialBreakerKey, servingAttempt::set)
+                : response;
         final Mono<R> retriedResponse = retryTimes <= 0
-                ? response
-                : executeWithRetry(response, exchange, duration, retryTimes);
+                ? recordedResponse
+                : executeWithRetry(recordedResponse, exchange, duration, retryTimes, servingAttempt);
         Mono<Void> result = retriedResponse
                 .contextWrite(context -> Objects.isNull(idleTimeout) ? context.delete(ResponseBodyIdleTimeout.class)
                         : context.put(ResponseBodyIdleTimeout.class, idleTimeout))
                 .onErrorMap(ShenyuException.class, th -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                         ShenyuResultEnum.CANNOT_FIND_HEALTHY_UPSTREAM_URL_AFTER_FAILOVER.getMsg(), th))
                 .onErrorMap(AbstractHttpClientPlugin::mapUpstreamTimeout)
-                .onErrorMap(DataBufferLimitException.class, th -> new ShenyuLocalRejectException(HttpStatus.PAYLOAD_TOO_LARGE,
-                        "Request body exceeds the maxInMemorySize limit and cannot be cached for retry", th))
                 .flatMap(responseValue -> writeAcceptedResponse(exchange, chain, responseValue));
-        Mono<Void> watched = watchIdle(exchange, result, idleTimeout);
+        // the downstream chain spans the body write-back, so its terminal signal is the
+        // serving attempt's body phase: completion credits the serving upstream, a body
+        // error (an upstream disconnect mid-response) counts as its failure (#8156)
+        final Mono<Void> bodyTerminalResult = accountsInitialAttempt
+                ? circuitBreaker.recordServingOutcome(result, servingAttempt::get)
+                : result;
+        Mono<Void> watched = watchIdle(exchange, bodyTerminalResult, idleTimeout);
         return releaseRequestResources(exchange, watched, idleTimeout, cacheRequestBody);
     }
 
@@ -286,6 +315,18 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
         });
     }
 
+    /**
+     * Maps an oversize request body to the local-reject marker BEFORE per-attempt
+     * tracking, so a gateway-side rejection is classified by isLocalReject and never
+     * charged to any upstream's breaker (#8156). Applied to the initial attempt and
+     * to every failover resend, because any attempt that reads the body first can hit
+     * the aggregation limit.
+     */
+    static <T> Mono<T> mapOversizeBodyReject(final Mono<T> attempt) {
+        return attempt.onErrorMap(DataBufferLimitException.class,
+                th -> new ShenyuLocalRejectException(HttpStatus.PAYLOAD_TOO_LARGE, OVERSIZE_BODY_REJECT_MESSAGE, th));
+    }
+
     private static <T> Mono<T> markLocalPoolRejection(final Mono<T> attempt) {
         return attempt.onErrorMap(error -> !LocalPoolRejectionException.isLocalRejection(error)
                         && ExceptionUtils.indexOfType(error, PoolAcquirePendingLimitException.class) >= 0,
@@ -312,20 +353,21 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
         return throwable;
     }
 
-    private Mono<R> executeWithRetry(final Mono<R> response, final ServerWebExchange exchange, final Duration duration, final int retryTimes) {
+    private Mono<R> executeWithRetry(final Mono<R> response, final ServerWebExchange exchange, final Duration duration,
+                                     final int retryTimes, final AtomicReference<UpstreamCircuitBreaker.ServingAttempt> servingAttempt) {
         final RetryStrategy<R> strategy;
         final String retryStrategyType = (String) Optional.ofNullable(exchange.getAttribute(Constants.HTTP_RETRY_BACK_OFF_SPEC))
                 .orElse(HttpRetryBackoffSpecEnum.getDefault());
         final HttpRetryBackoffSpecEnum spec = HttpRetryBackoffSpecEnum.acquireByName(retryStrategyType);
         switch (spec) {
             case EXPONENTIAL_BACKOFF:
-                strategy = new ExponentialRetryBackoffStrategy<>(this);
+                strategy = new ExponentialRetryBackoffStrategy<>(this, servingAttempt);
                 break;
             case FIXED_BACKOFF:
-                strategy = new FixedRetryStrategy<>(this);
+                strategy = new FixedRetryStrategy<>(this, servingAttempt);
                 break;
             default:
-                strategy = new DefaultRetryStrategy<>(this);
+                strategy = new DefaultRetryStrategy<>(this, servingAttempt);
         }
         return strategy.execute(response, exchange, duration, retryTimes);
     }

@@ -17,9 +17,11 @@
 
 package org.apache.shenyu.springboot.starter.sync.data.file;
 
+import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
 import org.apache.shenyu.plugin.base.handler.DiscoveryUpstreamDataHandler;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamDataSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,10 +29,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.core.env.MapPropertySource;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.http.HttpStatus;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.WebFilterChain;
 import reactor.core.publisher.Mono;
 
@@ -81,6 +85,33 @@ class FileConfigurationLoaderTest {
         DiscoveryUpstreamDataHandler upstreamHandler = mock(DiscoveryUpstreamDataHandler.class);
         when(upstreamHandler.pluginName()).thenReturn("divide");
         return new FileConfigurationLoader(environment, "namespace", FileConfigurationParserTest.plugins(), List.of(handler, context), List.of(upstreamHandler), subscriber, upstreamSubscriber);
+    }
+
+    @Test
+    void fileStartupUsesTheConfiguredRecorderWithoutCreatingAReceiptChannel() {
+        environment.getPropertySources().addFirst(new MapPropertySource("shenyuFileMode", java.util.Map.of()));
+        FileSyncDataConfiguration configuration = new FileSyncDataConfiguration();
+        ConfigLifecycleRecorder recorder = mock(ConfigLifecycleRecorder.class);
+        ReflectionTestUtils.setField(configuration, "recorder", recorder);
+        PluginDataHandler divide = mock(PluginDataHandler.class);
+        when(divide.pluginNamed()).thenReturn("divide");
+        PluginDataHandler context = mock(PluginDataHandler.class);
+        when(context.pluginNamed()).thenReturn("contextPath");
+        DiscoveryUpstreamDataHandler upstream = mock(DiscoveryUpstreamDataHandler.class);
+        when(upstream.pluginName()).thenReturn("divide");
+        ShenyuConfig config = new ShenyuConfig();
+        config.setNamespace("namespace");
+        FileConfigurationLoader loader = configuration.fileConfigurationLoader(environment, config, FileConfigurationParserTest.plugins(),
+                List.of(divide, context), List.of(upstream), event -> { }, upstreamSubscriber);
+        try {
+            loader.afterSingletonsInstantiated();
+            assertThat(loader.isReady()).isTrue();
+            verify(recorder, times(8)).row(any(), org.mockito.ArgumentMatchers.eq(false),
+                    org.mockito.ArgumentMatchers.eq(ConfigLifecycleRecorder.Mutation.WRITTEN), any());
+            verify(recorder, org.mockito.Mockito.never()).channel(org.mockito.ArgumentMatchers.anyBoolean());
+        } finally {
+            loader.close();
+        }
     }
 
     @Test

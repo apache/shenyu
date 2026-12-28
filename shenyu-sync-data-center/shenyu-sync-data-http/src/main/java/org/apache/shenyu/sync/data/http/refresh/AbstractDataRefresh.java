@@ -21,6 +21,7 @@ import com.google.gson.JsonObject;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -79,12 +80,16 @@ public abstract class AbstractDataRefresh<T> implements DataRefresh {
         }
 
         final ConfigData<T> result = fromJson(jsonObject);
+        DataRefreshFactory.decoded(jsonObject, result.getLastModifyTime());
         // Keep the digest check and synchronous callbacks together so the next snapshot cannot overtake this one.
         synchronized (snapshotLock) {
             if (!updateCacheIfNeed(result)) {
+                DataRefreshFactory.observe(Signal.UNCHANGED, 0);
                 return false;
             }
+            DataRefreshFactory.observe(Signal.ADVANCED, 0);
             refresh(result.getData());
+            DataRefreshFactory.observe(Signal.UPDATED, 0);
             return true;
         }
     }

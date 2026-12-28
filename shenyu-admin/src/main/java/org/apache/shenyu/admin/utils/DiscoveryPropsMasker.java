@@ -21,12 +21,14 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.shenyu.admin.exception.DiscoveryCredentialPlaceholderException;
 import org.apache.shenyu.common.utils.GsonUtils;
 
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -196,6 +198,22 @@ public final class DiscoveryPropsMasker {
             restored = true;
         }
         return restored ? submitted.toString() : null;
+    }
+
+    /**
+     * The props to store for an update: every submitted placeholder is replaced with the stored credential.
+     * A placeholder without a stored credential is rejected, so it cannot become the credential.
+     *
+     * @param submittedProps the props JSON submitted by the client
+     * @param storedProps the currently stored props JSON
+     * @return the props JSON to store
+     */
+    public static String restoreOrReject(final String submittedProps, final String storedProps) {
+        boolean nothingStored = Objects.isNull(parseObject(storedProps));
+        if (nothingStored && containsPlaceholder(submittedProps) || hasUnrestorablePlaceholder(submittedProps, storedProps)) {
+            throw new DiscoveryCredentialPlaceholderException();
+        }
+        return Optional.ofNullable(restore(submittedProps, storedProps)).orElse(submittedProps);
     }
 
     /**

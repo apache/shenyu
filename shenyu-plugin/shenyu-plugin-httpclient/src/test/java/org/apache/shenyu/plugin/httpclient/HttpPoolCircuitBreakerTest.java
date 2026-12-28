@@ -157,7 +157,9 @@ class HttpPoolCircuitBreakerTest {
                 .maxConnections(1).pendingAcquireMaxCount(1).pendingAcquireTimeout(TEST_TIMEOUT)
                 .metrics(true, () -> (name, id, address, measured) -> metrics.set(measured)).build();
 
-        private final NettyHttpClientPlugin plugin = new NettyHttpClientPlugin(HttpClient.create(pool).disableRetry(true), 1024);
+        // Keep the recovery request independent of the global client event loops used by other tests.
+        private final NettyHttpClientPlugin plugin = new NettyHttpClientPlugin(
+                HttpClient.create(pool).runOn(loopResources, false).disableRetry(true), 1024);
 
         private final DisposableServer server = HttpServer.create().host("127.0.0.1").port(0)
                 // On Linux the native test server can stall reading the next keep-alive request until the client times out.

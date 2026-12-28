@@ -51,6 +51,7 @@ import java.util.Collections;
 import java.util.List;
 
 import static org.hamcrest.core.Is.is;
+import static org.hamcrest.core.StringStartsWith.startsWith;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -266,6 +267,52 @@ public final class ApiControllerTest {
                         .content(GsonUtils.getInstance().toJson(apiDTO)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.message", is(ShenyuResultMessage.UPDATE_SUCCESS)));
+    }
+
+    @Test
+    public void testUpdateDubboApiWithNonHttpMethod() throws Exception {
+        ApiDTO apiDTO = new ApiDTO();
+        apiDTO.setId("123");
+        apiDTO.setHttpMethod(8);
+        apiDTO.setState(0);
+        apiDTO.setRpcType("dubbo");
+        apiDTO.setApiSource(0);
+        apiDTO.setApiDesc("Updated Dubbo API description");
+        when(SpringBeanUtils.getInstance().getBean(ApiMapper.class)).thenReturn(apiMapper);
+        when(apiMapper.existed(apiDTO.getId())).thenReturn(true);
+        given(this.apiService.createOrUpdate(apiDTO)).willReturn(ShenyuResultMessage.UPDATE_SUCCESS);
+        this.mockMvc.perform(MockMvcRequestBuilders.put("/api/{id}", apiDTO.getId())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(GsonUtils.getInstance().toJson(apiDTO)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.message", is(ShenyuResultMessage.UPDATE_SUCCESS)));
+    }
+
+    @Test
+    public void testUpdateApiRejectsMethodAboveNonHttp() throws Exception {
+        ApiDTO apiDTO = new ApiDTO();
+        apiDTO.setHttpMethod(9);
+        apiDTO.setState(0);
+        this.mockMvc.perform(MockMvcRequestBuilders.put("/api/{id}", "123")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(GsonUtils.getInstance().toJson(apiDTO)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.message", startsWith("Request error! invalid argument [httpMethod:")));
+        verifyNoInteractions(apiService);
+    }
+
+    @Test
+    public void testCreateApiRejectsNonHttpMethod() throws Exception {
+        ApiDTO apiDTO = new ApiDTO();
+        apiDTO.setHttpMethod(8);
+        apiDTO.setState(0);
+        apiDTO.setApiSource(0);
+        this.mockMvc.perform(MockMvcRequestBuilders.post("/api")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(GsonUtils.getInstance().toJson(apiDTO)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.message", is("Request error! invalid argument [httpMethod: httpMethod max 7]")));
+        verifyNoInteractions(apiService);
     }
 
     @Test
