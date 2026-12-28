@@ -69,8 +69,13 @@ final class ProgressBody implements HttpResponse.BodySubscriber<byte[]> {
     ProgressBody(final HttpResponse.ResponseInfo info, final String id, final AgentMcpProgress progress) {
         this.id = id;
         this.progress = progress;
-        String type = info.headers().firstValue("Content-Type").orElse("").split(";", 2)[0].trim();
-        supported = info.statusCode() == HttpURLConnection.HTTP_OK && "text/event-stream".equalsIgnoreCase(type);
+        boolean eventStream;
+        try {
+            eventStream = "text/event-stream".equals(RemoteMcpHttpSupport.parseMediaType(info.headers().allValues("Content-Type")));
+        } catch (IllegalArgumentException ignored) {
+            eventStream = false;
+        }
+        supported = info.statusCode() == HttpURLConnection.HTTP_OK && eventStream;
     }
 
     @Override

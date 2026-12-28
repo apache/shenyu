@@ -113,7 +113,7 @@ public final class RemoteResourceDirectory {
         String exposed = AgentResourceNamespace.expose(target.name(), original, template);
         AgentResourceDefinition definition = new AgentResourceDefinition(name, exposed, description, mimeType, template);
         ObjectNode metadata = ((ObjectNode) node).deepCopy().put("name", name).put(field, exposed);
-        return new Entry(target, definition, metadata);
+        return new Entry(target, original, definition, metadata);
     }
 
     private static RemoteResourceDirectory build(final List<Entry> source) {
@@ -159,7 +159,9 @@ public final class RemoteResourceDirectory {
                 return Mono.error(new IllegalStateException("Ambiguous resource route"));
             }
             Entry entry = matches.get(0);
-            String original = AgentResourceNamespace.original(entry.target().name(), uri);
+            String original = entry.definition().isTemplate()
+                    ? AgentResourceNamespace.original(entry.target().name(), uri, entry.original())
+                    : AgentResourceNamespace.original(entry.target().name(), uri);
             return Mono.defer(() -> entry.target().reads().apply(original))
                     .switchIfEmpty(Mono.error(new IllegalStateException("Missing resource result")))
                     .map(reply -> rewrite(reply, original, uri));
@@ -192,7 +194,7 @@ public final class RemoteResourceDirectory {
         return result;
     }
 
-    private record Entry(Target target, AgentResourceDefinition definition, ObjectNode metadata) {
+    private record Entry(Target target, String original, AgentResourceDefinition definition, ObjectNode metadata) {
     }
 
     /** Fixed server callbacks; reads do not accept caller-selected endpoints. */
