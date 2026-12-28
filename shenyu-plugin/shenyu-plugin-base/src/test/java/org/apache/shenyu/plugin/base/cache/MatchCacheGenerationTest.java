@@ -256,7 +256,6 @@ public final class MatchCacheGenerationTest {
                 cacheEnabledPlugin.execute(MockServerWebExchange.from(MockServerHttpRequest.get("/api/orders")),
                         exchange -> Mono.empty()).block();
             }
-            System.err.println("DIAG written=" + written.size() + " genStart=" + generationAtStart + " genNow=" + cache.getVersion());
             assertFalse(written.isEmpty(), "the match result must have been published");
             assertTrue(written.get(0).startsWith(generationAtStart + ":"),
                     "the result must be published under the generation the request started with, but was "
@@ -529,12 +528,6 @@ public final class MatchCacheGenerationTest {
     }
 
     /**
-     * Build the key the plugin uses, by calling the plugin's own key builder.
-     *
-     * @param path the request path
-     * @return the match cache key
-     */
-    /**
      * The match cache key that the plugin writes carries the configuration generation.
      *
      * <p>The plugin builds the key itself, and the key is the only thing that keeps a
@@ -580,6 +573,12 @@ public final class MatchCacheGenerationTest {
                 "the result computed against the old configuration must not appear under the new key");
     }
 
+    /**
+     * Build the key the plugin uses, by calling the plugin's own key builder.
+     *
+     * @param path the request path
+     * @return the match cache key
+     */
     private String pluginCacheKey(final String path) {
         try {
             final Class<?> keysClass = Class.forName("org.apache.shenyu.plugin.base.AbstractShenyuPlugin$MatchCacheKeys");
