@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -51,6 +52,18 @@ final class AiProxyHandleTest {
         assertFalse(handle.getDynamicFallbackEnabled());
         assertEquals(Collections.emptyMap(), handle.getFallbackTargets());
         assertNotNull(handle.getFallbackConfig());
+    }
+
+    @Test
+    void bearerKeysRequireConvertedProxyAuthentication() {
+        AiProxyHandle legacy = AiProxyHandle.fromSelectorHandle("{\"proxyEnabled\":\"true\"}");
+        AiProxyHandle enabled = AiProxyHandle.fromSelectorHandle("{\"proxyEnabled\":\"true\",\"proxyBearerEnabled\":true}");
+        assertFalse(legacy.isProxyBearerEnabled());
+        assertTrue(enabled.isProxyBearerEnabled());
+        assertNotEquals(legacy, enabled);
+        assertThrows(IllegalArgumentException.class, () -> AiProxyHandle.fromSelectorHandle("{\"proxyBearerEnabled\":true}"));
+        assertThrows(IllegalArgumentException.class, () -> AiProxyHandle.fromSelectorHandle(
+                "{\"mode\":\"passthrough\",\"baseUrl\":\"https://vendor.example\",\"proxyEnabled\":\"true\",\"proxyBearerEnabled\":true}"));
     }
 
     @Test

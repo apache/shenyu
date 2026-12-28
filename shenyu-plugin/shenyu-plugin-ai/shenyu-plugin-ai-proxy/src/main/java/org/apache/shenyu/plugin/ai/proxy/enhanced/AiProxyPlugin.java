@@ -53,6 +53,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.server.reactive.ServerHttpResponse;
@@ -64,6 +65,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Terminal AI proxy gateway boundary backed exclusively by AiProxyEngine.
@@ -75,6 +78,8 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
     private static final int MAX_REQUEST_BODY_SIZE_BYTES = 5 * 1024 * 1024;
 
     private static final AiProxyFailureMapper FAILURE_MAPPER = new AiProxyFailureMapper();
+
+    private static final Pattern BEARER_TOKEN = Pattern.compile("Bearer +([A-Za-z0-9._~+/-]+=*)", Pattern.CASE_INSENSITIVE);
 
     private final AiProxyConfigService aiProxyConfigService;
 
@@ -149,7 +154,7 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
             }
             final String realApiKey;
             if (Objects.nonNull(handle) && "true".equalsIgnoreCase(handle.getProxyEnabled())) {
-                String proxyKey = exchange.getRequest().getHeaders().getFirst(Constants.X_API_KEY);
+                String proxyKey = resolveProxyKey(exchange.getRequest().getHeaders(), handle.isProxyBearerEnabled());
                 ProxyApiKeyData mapping = Objects.isNull(proxyKey) || proxyKey.isEmpty() ? null
                         : AiProxyApiKeyCache.getInstance().getValidatedMapping(selector.getId(), proxyKey);
                 realApiKey = Objects.isNull(mapping) ? null : mapping.getRealApiKey();
@@ -164,11 +169,6 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
             AiCommonConfig config = aiProxyConfigService.resolvePrimaryConfig(handle);
             if (Objects.nonNull(realApiKey)) {
                 config.setApiKey(realApiKey);
-                ProxyApiKeyData mapping = AiProxyApiKeyCache.getInstance()
-                        .getValidatedMapping(selector.getId(), exchange.getRequest().getHeaders().getFirst(Constants.X_API_KEY));
-                if (Objects.nonNull(mapping)) {
-                    observation.updateContext(observation.getContext().withApiKeyId(mapping.getId()));
-                }
             }
             Supplier<Mono<Void>> forward = () -> DataBufferUtils.join(exchange.getRequest().getBody(), MAX_REQUEST_BODY_SIZE_BYTES)
                     .map(buffer -> {
@@ -201,6 +201,30 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
             }
             return forward.get();
         });
+    }
+
+    private static String resolveProxyKey(final HttpHeaders headers, final boolean bearerEnabled) {
+        String key = headers.getFirst(Constants.X_API_KEY);
+        if (!bearerEnabled) {
+            return key;
+        }
+        if (headers.getOrEmpty(Constants.X_API_KEY).size() > 1 || headers.getOrEmpty(HttpHeaders.AUTHORIZATION).size() > 1) {
+            return null;
+        }
+        if (Objects.nonNull(key) && (key.isBlank() || key.contains(","))) {
+            return null;
+        }
+        String authorization = headers.getFirst(HttpHeaders.AUTHORIZATION);
+        if (Objects.isNull(authorization)) {
+            return key;
+        }
+        String token = parseBearerToken(authorization);
+        return Objects.isNull(key) || key.equals(token) ? token : null;
+    }
+
+    private static String parseBearerToken(final String authorization) {
+        Matcher bearer = BEARER_TOKEN.matcher(authorization);
+        return bearer.matches() ? bearer.group(1) : null;
     }
 
     private JsonNode inspectRequest(final ServerWebExchange exchange, final String body, final AiCommonConfig config) {

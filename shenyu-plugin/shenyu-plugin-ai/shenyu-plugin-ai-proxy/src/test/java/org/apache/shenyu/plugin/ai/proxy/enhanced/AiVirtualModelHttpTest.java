@@ -247,6 +247,24 @@ class AiVirtualModelHttpTest {
     }
 
     @Test
+    void disablingBearerAdmissionRevokesPriorGrantsAtTheSameRoutingRevision() throws IOException {
+        publish(1, true, Map.of("a", 1));
+        AiModelRoutingPolicy policy = handler.scopedHandle(selector).getModelRouting();
+        selector.setHandle(JSON.writeValueAsString(Map.of("modelRouting", policy, "proxyEnabled", "true", "proxyBearerEnabled", true)));
+        sync.onSelectorSubscribe(selector);
+        await().atMost(TIMEOUT).ignoreExceptions().untilAsserted(() ->
+                assertTrue(handler.routing(selector, handler.scopedHandle(selector)).permits("alpha", ALIAS, "a")));
+        AiModelTargetCredentials prior = handler.routing(selector, handler.scopedHandle(selector)).retain();
+        try {
+            selector.setHandle(JSON.writeValueAsString(Map.of("modelRouting", policy, "proxyEnabled", "true")));
+            sync.onSelectorSubscribe(selector);
+            assertFalse(prior.permits("alpha", ALIAS, "a"));
+        } finally {
+            prior.release();
+        }
+    }
+
+    @Test
     void enrolledSelectorRetainsTenantAdmissionOnPassthroughUpdateAndRejectsMixedModes() throws IOException {
         publish(1, true, Map.of("a", 1));
         final AiModelRoutingPolicy policy = handler.scopedHandle(selector).getModelRouting();
