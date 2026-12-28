@@ -26,6 +26,7 @@ import reactor.core.publisher.Mono;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -54,7 +55,22 @@ public final class HealthFilter extends AbstractWebFilter {
     
     @Override
     protected Mono<Boolean> doMatcher(final ServerWebExchange exchange, final WebFilterChain chain) {
-        return Mono.just(paths.stream().anyMatch(path -> exchange.getRequest().getURI().getRawPath().startsWith(path)));
+        final String rawPath = exchange.getRequest().getURI().getRawPath();
+        return Mono.just(paths.stream().anyMatch(path -> matchesPath(rawPath, path)));
+    }
+
+    private boolean matchesPath(final String rawPath, final String path) {
+        if (Objects.isNull(path) || path.isEmpty()) {
+            return false;
+        }
+        String prefix = path;
+        while (prefix.length() > 1 && prefix.endsWith("/")) {
+            prefix = prefix.substring(0, prefix.length() - 1);
+        }
+        if ("/".equals(prefix)) {
+            return rawPath.startsWith(prefix);
+        }
+        return rawPath.equals(prefix) || rawPath.startsWith(prefix + "/");
     }
     
     @Override
