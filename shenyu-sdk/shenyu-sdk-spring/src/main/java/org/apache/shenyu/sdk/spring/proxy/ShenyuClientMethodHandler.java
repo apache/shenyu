@@ -98,12 +98,20 @@ public class ShenyuClientMethodHandler {
         if (void.class == returnType || !StringUtils.hasText(shenyuResponse.getBody())) {
             return null;
         }
+        if (String.class == returnType && !isJsonStringOrNull(shenyuResponse.getBody())) {
+            return shenyuResponse.getBody();
+        }
         final Method method = requestTemplate.getMethod();
         if (Objects.nonNull(method) && method.getReturnType() == returnType
                 && method.getGenericReturnType() instanceof ParameterizedType genericReturnType) {
             return JsonUtils.jsonToObject(shenyuResponse.getBody(), genericReturnType);
         }
         return JsonUtils.jsonToObject(shenyuResponse.getBody(), returnType);
+    }
+
+    private boolean isJsonStringOrNull(final String body) {
+        final String json = body.strip();
+        return json.startsWith("\"") || "null".equals(json);
     }
 
     private boolean hasPlainTextContentType(final ShenyuResponse response) {
