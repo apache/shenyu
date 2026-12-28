@@ -28,6 +28,7 @@ import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.AiModelRoutingPolicy;
+import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
 import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AiFallbackFacts;
@@ -55,6 +56,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -493,6 +496,75 @@ class AiVirtualModelHttpTest {
         assertEquals(1, calls.size());
         assertEquals(1, attempts.size());
         assertEquals("a", attempts.get(0).context().getModelRoute().targetId());
+    }
+
+    @Test
+    void modelDiscoveryListsOnlyGrantedAliasesWithoutDispatchingOrAdvancingThePool() throws IOException {
+        AiModelRoutingPolicy policy = new AiModelRoutingPolicy(1, Map.of("a", target("a", "openai", first, true),
+                "b", target("b", "deepseek", second, true)), Map.of("alpha", Map.of("zeta", Map.of("a", 1), ALIAS, Map.of("a", 1, "b", 1)),
+                "beta", Map.of("private", Map.of("b", 1))));
+        enableDiscovery(policy);
+        MockServerWebExchange exchange = discover("alpha");
+        assertEquals(200, exchange.getResponse().getStatusCode().value());
+        assertEquals(MediaType.APPLICATION_JSON, exchange.getResponse().getHeaders().getContentType());
+        assertEquals("no-store", exchange.getResponse().getHeaders().getCacheControl());
+        assertEquals("{\"object\":\"list\",\"data\":[{\"id\":\"assistant\",\"object\":\"model\",\"created\":0,\"owned_by\":\"shenyu\"},"
+                + "{\"id\":\"zeta\",\"object\":\"model\",\"created\":0,\"owned_by\":\"shenyu\"}]}", exchange.getResponse().getBodyAsString().block(TIMEOUT));
+        assertEquals("{\"object\":\"list\",\"data\":[]}", discover("unlisted").getResponse().getBodyAsString().block(TIMEOUT));
+        assertEquals(403, discover(null).getResponse().getStatusCode().value());
+        assertTrue(calls.isEmpty());
+        assertTrue(attempts.isEmpty());
+        assertEquals(200, status(CHAT, "alpha"));
+        assertEquals(List.of("a:/v1/chat/completions:a-model:Bearer a-key"), calls);
+    }
+
+    @Test
+    void modelDiscoveryHonorsPromptAndProtocolConstraints() throws IOException {
+        publish(1, true, Map.of("a", 1));
+        enableDiscovery(handler.scopedHandle(selector).getModelRouting());
+        MockServerWebExchange conflict = MockServerWebExchange.from(MockServerHttpRequest.get("/v1/models"));
+        conflict.getAttributes().put(Constants.AI_REQUIRED_CLIENT_PROTOCOL, OpenAiResponses.NAME);
+        execute(conflict, "alpha").block(TIMEOUT);
+        assertEquals(403, conflict.getResponse().getStatusCode().value());
+        MockServerWebExchange filtered = MockServerWebExchange.from(MockServerHttpRequest.get("/v1/models"));
+        AiPromptRequestFacts.Revision revision = new AiPromptRequestFacts.Revision("summary", "v1", "digest", "model-family", Map.of());
+        filtered.getAttributes().put(AiPromptRequestFacts.EXCHANGE_ATTRIBUTE, new AiPromptRequestFacts("orders", "alpha", revision, Set.of("b-model"), 1));
+        execute(filtered, "alpha").block(TIMEOUT);
+        assertEquals("{\"object\":\"list\",\"data\":[]}", filtered.getResponse().getBodyAsString().block(TIMEOUT));
+        assertTrue(calls.isEmpty());
+    }
+
+    @Test
+    void discoveryOnlyHandlesTheEnabledSelectorAndExactMethodAndPath() throws IOException {
+        publish(1, true, Map.of("a", 1));
+        assertEquals(400, discover("alpha").getResponse().getStatusCode().value());
+        AiModelRoutingPolicy policy = handler.scopedHandle(selector).getModelRouting();
+        enableDiscovery(policy);
+        final AiProxyHandle enabled = handler.scopedHandle(selector);
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/v1/models").body(CHAT));
+        execute(exchange, "alpha").block(TIMEOUT);
+        assertEquals(405, exchange.getResponse().getStatusCode().value());
+        assertEquals(Set.of(HttpMethod.GET), exchange.getResponse().getHeaders().getAllow());
+        MockServerWebExchange other = MockServerWebExchange.from(MockServerHttpRequest.get("/v1/models/extra"));
+        execute(other, "alpha").block(TIMEOUT);
+        assertEquals(400, other.getResponse().getStatusCode().value());
+        publish(1, true, Map.of("a", 1));
+        assertThrows(AiProxyException.class, () -> handler.routing(selector, enabled));
+        assertEquals(400, discover("alpha").getResponse().getStatusCode().value());
+        assertTrue(calls.isEmpty());
+    }
+
+    private MockServerWebExchange discover(final String tenant) {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/v1/models").header("X-Tenant-Id", "alpha"));
+        execute(exchange, tenant).block(TIMEOUT);
+        return exchange;
+    }
+
+    private void enableDiscovery(final AiModelRoutingPolicy policy) throws IOException {
+        selector.setHandle(JSON.writeValueAsString(Map.of("modelRouting", policy, "modelDiscoveryEnabled", true)));
+        sync.onSelectorSubscribe(selector);
+        await().atMost(TIMEOUT).ignoreExceptions().untilAsserted(() ->
+                assertEquals(policy, handler.routing(selector, handler.scopedHandle(selector)).policy()));
     }
 
     private void publish(final long revision, final boolean secondEnabled, final Map<String, Integer> members) throws IOException {

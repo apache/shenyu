@@ -78,6 +78,17 @@ public record AiModelRequirements(String protocol, Set<String> capabilities, Set
     }
 
     /**
+     * Minimum capabilities for a text request when listing available models.
+     *
+     * @param protocol client protocol
+     * @param stream selector streaming default
+     * @return text input and output requirements
+     */
+    public static AiModelRequirements forText(final String protocol, final boolean stream) {
+        return new AiModelRequirements(protocol, stream ? Set.of(TEXT_INPUT, TEXT_OUTPUT, "STREAMING") : Set.of(TEXT_INPUT, TEXT_OUTPUT));
+    }
+
+    /**
      * Intersect this call with the prompt release admitted for its tenant.
      *
      * @param prompt trusted upstream plugin facts, or null for an ordinary request

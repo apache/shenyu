@@ -56,6 +56,11 @@ public class AiProxyHandle {
      */
     private String apiKey;
 
+    /**
+     * Enable the OpenAI-compatible model discovery endpoint for routed selectors.
+     */
+    private boolean modelDiscoveryEnabled;
+
     private AiModelRoutingPolicy modelRouting;
 
     private String credentialRef;
@@ -157,6 +162,9 @@ public class AiProxyHandle {
             throw new IllegalArgumentException("selector.invalidHandle");
         }
         handle.validateMode();
+        if (handle.modelDiscoveryEnabled && Objects.isNull(handle.modelRouting)) {
+            throw new IllegalArgumentException("modelDiscoveryEnabled.requiresModelRouting");
+        }
         handle.selectorSource = source;
         return handle;
     }
@@ -253,6 +261,24 @@ public class AiProxyHandle {
         aiProxyHandle.setStream(false);
         aiProxyHandle.setFallbackConfig(new FallbackConfig());
         return aiProxyHandle;
+    }
+
+    /**
+     * Whether this selector exposes its authorized virtual-model aliases.
+     *
+     * @return true when model discovery is enabled
+     */
+    public boolean isModelDiscoveryEnabled() {
+        return modelDiscoveryEnabled;
+    }
+
+    /**
+     * Enable the selector-local model discovery endpoint.
+     *
+     * @param modelDiscoveryEnabled whether to expose authorized model aliases
+     */
+    public void setModelDiscoveryEnabled(final boolean modelDiscoveryEnabled) {
+        this.modelDiscoveryEnabled = modelDiscoveryEnabled;
     }
 
     /**
@@ -635,6 +661,7 @@ public class AiProxyHandle {
         }
         AiProxyHandle that = (AiProxyHandle) o;
         return Objects.equals(provider, that.provider)
+                && modelDiscoveryEnabled == that.modelDiscoveryEnabled
                 && Objects.equals(mode, that.mode)
                 && Objects.equals(stripPrefix, that.stripPrefix)
                 && Objects.equals(baseUrl, that.baseUrl)

@@ -31,6 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -63,6 +64,19 @@ final class AiProxyHandleTest {
         assertEquals("a***g", AiProxyHandle.maskApiKey("abcdefg"));
         assertEquals("123****5678", AiProxyHandle.maskApiKey("12345678"));
         assertEquals("sk-****9999", AiProxyHandle.maskApiKey("sk-secret-key-9999"));
+    }
+
+    @Test
+    void modelDiscoveryRequiresAnExplicitOptInOnARoutedSelector() {
+        String policy = "\"modelRouting\":{\"revision\":1,\"targets\":{},\"tenants\":{}}";
+        AiProxyHandle legacy = AiProxyHandle.fromSelectorHandle("{" + policy + "}");
+        AiProxyHandle enabled = AiProxyHandle.fromSelectorHandle("{" + policy + ",\"modelDiscoveryEnabled\":true}");
+        assertFalse(legacy.isModelDiscoveryEnabled());
+        assertTrue(enabled.isModelDiscoveryEnabled());
+        assertNotEquals(legacy, enabled);
+        assertThrows(IllegalArgumentException.class, () -> AiProxyHandle.fromSelectorHandle("{\"modelDiscoveryEnabled\":true}"));
+        assertThrows(IllegalArgumentException.class, () -> AiProxyHandle.fromSelectorHandle(
+                "{" + policy + ",\"mode\":\"passthrough\",\"baseUrl\":\"https://vendor.example\",\"modelDiscoveryEnabled\":true}"));
     }
 
     @Test

@@ -736,6 +736,25 @@ references, before dispatch. The provider performs the actual constrained genera
 Enrolled targets use native protocol bindings and require an exact model. Raw outbound
 body patches and caller-supplied fallback configuration are incompatible with this mode.
 
+### Model discovery
+
+Set `"modelDiscoveryEnabled": true` alongside `modelRouting` on a converted selector
+and match `GET /v1/models` with the same selector and authentication rules as chat.
+Discovery is off by default. The caller needs a verified tenant and subject.
+For the example above, `team-a` can discover `chat` while a suitable target is available.
+
+```json
+{"object":"list","data":[{"id":"chat","object":"model","created":0,"owned_by":"shenyu"}]}
+```
+
+The gateway lists aliases in sorted order using the selector protocol (OpenAI chat
+by default), text capabilities, prompt restrictions, available credentials and
+current cooldowns. It sends no provider request and preserves the routing order.
+A caller with no eligible aliases receives an empty `data` array. Responses use
+`Cache-Control: no-store`.
+
+### Target availability and policy updates
+
 A 429 starts a cooldown for that tenant and target across its aliases on this gateway.
 The cooldown is the longer of the configured interval and the positive upstream
 `Retry-After`, capped at five minutes. Updating weights preserves this health state

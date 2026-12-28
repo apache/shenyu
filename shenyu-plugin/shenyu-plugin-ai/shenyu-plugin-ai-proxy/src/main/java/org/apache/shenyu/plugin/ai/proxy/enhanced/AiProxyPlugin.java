@@ -18,6 +18,10 @@
 package org.apache.shenyu.plugin.ai.proxy.enhanced;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.ai.AiPromptRequestFacts;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.AgentRequestContext;
@@ -38,12 +42,15 @@ import org.apache.shenyu.plugin.ai.protocol.AiRequestBody;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiProxyApiKeyCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScope;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScopeResolver;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiModelTargetCredentials;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiSelectorCredentials;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiModelRequirements;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiObservationSupport;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.planning.AiExchangePlanner;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.credential.PreparedOutboundCredential;
@@ -55,15 +62,20 @@ import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Supplier;
+
+import static org.springframework.http.HttpMethod.GET;
 
 /**
  * Terminal AI proxy gateway boundary backed exclusively by AiProxyEngine.
@@ -73,6 +85,8 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
     private static final Logger LOG = LoggerFactory.getLogger(AiProxyPlugin.class);
 
     private static final int MAX_REQUEST_BODY_SIZE_BYTES = 5 * 1024 * 1024;
+
+    private static final String MODEL_DISCOVERY_PATH = "/v1/models";
 
     private static final AiProxyFailureMapper FAILURE_MAPPER = new AiProxyFailureMapper();
 
@@ -162,6 +176,10 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
                 realApiKey = null;
             }
             AiCommonConfig config = aiProxyConfigService.resolvePrimaryConfig(handle);
+            if (Objects.nonNull(handle) && handle.isModelDiscoveryEnabled()
+                    && MODEL_DISCOVERY_PATH.equals(exchange.getRequest().getPath().pathWithinApplication().value())) {
+                return modelDiscovery(exchange, handle, selector, observation.getContext(), config);
+            }
             if (Objects.nonNull(realApiKey)) {
                 config.setApiKey(realApiKey);
                 ProxyApiKeyData mapping = AiProxyApiKeyCache.getInstance()
@@ -218,11 +236,15 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
         if (Objects.isNull(payload) || !payload.isObject()) {
             throw new ShenyuException("AI request body must be a valid JSON object");
         }
+        checkClientProtocol(exchange, protocol);
+        return payload;
+    }
+
+    private static void checkClientProtocol(final ServerWebExchange exchange, final String protocol) {
         String requiredProtocol = exchange.getAttribute(Constants.AI_REQUIRED_CLIENT_PROTOCOL);
         if (Objects.nonNull(requiredProtocol) && !requiredProtocol.equals(protocol)) {
             throw new AiProxyException(AiProxyException.Kind.ACCESS_DENIED, "AI protocol conflicts with the request policy", null);
         }
-        return payload;
     }
 
     private AiPromptRequestFacts promptFor(final ServerWebExchange exchange, final SelectorData selector) {
@@ -234,6 +256,34 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
             return facts;
         }
         throw new AiProxyException(AiProxyException.Kind.ACCESS_DENIED, "AI model access denied", null);
+    }
+
+    private Mono<Void> modelDiscovery(final ServerWebExchange exchange, final AiProxyHandle handle,
+                                      final SelectorData selector, final AgentRequestContext identity, final AiCommonConfig config) {
+        if (!GET.equals(exchange.getRequest().getMethod())) {
+            exchange.getResponse().setStatusCode(HttpStatus.METHOD_NOT_ALLOWED);
+            exchange.getResponse().getHeaders().setAllow(Set.of(GET));
+            return exchange.getResponse().setComplete();
+        }
+        AiPromptRequestFacts prompt = promptFor(exchange, selector);
+        AiExchangePlanner.validateRouting(config, identity, prompt);
+        String protocol = StringUtils.defaultIfBlank(config.getProtocol(), AiProtocols.OPENAI_CHAT);
+        checkClientProtocol(exchange, protocol);
+        AiModelRequirements requirements = AiModelRequirements.forText(protocol, Boolean.TRUE.equals(config.getStream())).forPrompt(prompt);
+        AiModelTargetCredentials snapshot = aiProxyPluginHandler.routing(selector, handle);
+        return Mono.using(snapshot::retain, admitted -> writeModelDiscovery(exchange.getResponse(), admitted.modelAliases(identity.getTenant(), requirements)),
+                AiModelTargetCredentials::release);
+    }
+
+    private Mono<Void> writeModelDiscovery(final ServerHttpResponse response, final List<String> aliases) {
+        ObjectNode list = JsonNodeFactory.instance.objectNode().put("object", "list");
+        ArrayNode data = list.putArray("data");
+        aliases.forEach(alias -> data.addObject().put("id", alias).put("object", "model").put("created", 0).put("owned_by", "shenyu"));
+        response.setStatusCode(HttpStatus.OK);
+        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        response.getHeaders().setCacheControl("no-store");
+        return response.writeWith(Mono.fromSupplier(() -> response.bufferFactory().wrap(list.toString().getBytes(StandardCharsets.UTF_8)))
+                .doOnDiscard(DataBuffer.class, DataBufferUtils::release));
     }
 
     private Mono<Void> forwardNative(final ServerWebExchange exchange, final AiProxyHandle handle, final AiRequestObservation observation) {
