@@ -40,6 +40,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScope;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScopeResolver;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiSelectorCredentials;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiStreamRetirement;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
@@ -122,8 +123,10 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
             AiRequestObservation observation = Objects.nonNull(inherited) ? inherited
                     : new AiRequestObservation(observer, AiObservationSupport.context(view, selector.getId(), rule.getId()),
                             callback instanceof AgentRuntimeMetrics metrics ? metrics : AgentRuntimeMetrics.NOOP);
-            return executeRequest(exchange, selector, rule, observation)
-                    .doOnError(error -> observation.failure(AiObservationSupport.outcome(error)))
+            AiStreamRetirement retirement = aiProxyPluginHandler.getStreamRetirement();
+            Mono<Void> call = Objects.isNull(retirement) ? executeRequest(exchange, selector, rule, observation, null)
+                    : retirement.track(selector, rule, session -> executeRequest(exchange, selector, rule, observation, session));
+            return call.doOnError(error -> observation.failure(AiObservationSupport.outcome(error)))
                     .onErrorResume(error -> handleFailure(exchange.getResponse(), error))
                     .doFinally(signal -> {
                         if (Objects.isNull(inherited)) {
@@ -135,7 +138,8 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
         });
     }
 
-    private Mono<Void> executeRequest(final ServerWebExchange exchange, final SelectorData selector, final RuleData rule, final AiRequestObservation observation) {
+    private Mono<Void> executeRequest(final ServerWebExchange exchange, final SelectorData selector, final RuleData rule,
+                                      final AiRequestObservation observation, final AiStreamRetirement.Session session) {
         return Mono.defer(() -> {
             final AiProxyHandle handle;
             try {
@@ -145,42 +149,16 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
                 return exchange.getResponse().setComplete();
             }
             if (Objects.nonNull(handle) && handle.isPassthrough()) {
-                return forwardNative(exchange, handle, observation);
+                return forwardNative(exchange, handle, observation, session);
             }
-            final String realApiKey;
-            if (Objects.nonNull(handle) && "true".equalsIgnoreCase(handle.getProxyEnabled())) {
-                String proxyKey = exchange.getRequest().getHeaders().getFirst(Constants.X_API_KEY);
-                ProxyApiKeyData mapping = Objects.isNull(proxyKey) || proxyKey.isEmpty() ? null
-                        : AiProxyApiKeyCache.getInstance().getValidatedMapping(selector.getId(), proxyKey);
-                realApiKey = Objects.isNull(mapping) ? null : mapping.getRealApiKey();
-                if (Objects.isNull(realApiKey)) {
-                    exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
-                    return exchange.getResponse().setComplete();
-                }
-                observation.updateContext(observation.getContext().withApiKeyId(mapping.getId()));
-            } else {
-                realApiKey = null;
+            AiCommonConfig config = authorizedConfig(exchange, selector, handle, observation, session);
+            if (Objects.isNull(config)) {
+                exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
+                return exchange.getResponse().setComplete();
             }
-            AiCommonConfig config = aiProxyConfigService.resolvePrimaryConfig(handle);
-            if (Objects.nonNull(realApiKey)) {
-                config.setApiKey(realApiKey);
-                ProxyApiKeyData mapping = AiProxyApiKeyCache.getInstance()
-                        .getValidatedMapping(selector.getId(), exchange.getRequest().getHeaders().getFirst(Constants.X_API_KEY));
-                if (Objects.nonNull(mapping)) {
-                    observation.updateContext(observation.getContext().withApiKeyId(mapping.getId()));
-                }
-            }
-            Supplier<Mono<Void>> forward = () -> DataBufferUtils.join(exchange.getRequest().getBody(), MAX_REQUEST_BODY_SIZE_BYTES)
-                    .map(buffer -> {
-                        try {
-                            return buffer.toString(StandardCharsets.UTF_8);
-                        } finally {
-                            DataBufferUtils.release(buffer);
-                        }
-                    })
-                    .defaultIfEmpty("")
+            Supplier<Mono<Void>> forward = () -> readBody(exchange)
                     .flatMap(body -> {
-                        final JsonNode payload = inspectRequest(exchange, body, config);
+                        final JsonNode payload = inspectRequest(exchange, body, config, session);
                         if (Objects.nonNull(handle) && Objects.nonNull(handle.getModelRouting())) {
                             return aiProxyEngine.executeRouted(body, config, aiProxyPluginHandler.routing(selector, handle), promptFor(exchange, selector),
                                     response -> writeResponse(exchange.getResponse(), response, observation));
@@ -203,7 +181,40 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
         });
     }
 
-    private JsonNode inspectRequest(final ServerWebExchange exchange, final String body, final AiCommonConfig config) {
+    private AiCommonConfig authorizedConfig(final ServerWebExchange exchange, final SelectorData selector, final AiProxyHandle handle,
+                                             final AiRequestObservation observation, final AiStreamRetirement.Session session) {
+        if (Objects.isNull(handle) || !"true".equalsIgnoreCase(handle.getProxyEnabled())) {
+            return aiProxyConfigService.resolvePrimaryConfig(handle);
+        }
+        String proxyKey = exchange.getRequest().getHeaders().getFirst(Constants.X_API_KEY);
+        ProxyApiKeyData mapping = Objects.isNull(proxyKey) || proxyKey.isEmpty() ? null
+                : AiProxyApiKeyCache.getInstance().getValidatedMapping(selector.getId(), proxyKey);
+        if (Objects.isNull(mapping) || Objects.isNull(mapping.getRealApiKey())) {
+            return null;
+        }
+        if (Objects.nonNull(session)) {
+            session.authorize(mapping);
+        }
+        observation.updateContext(observation.getContext().withApiKeyId(mapping.getId()));
+        AiCommonConfig config = aiProxyConfigService.resolvePrimaryConfig(handle);
+        config.setApiKey(mapping.getRealApiKey());
+        return config;
+    }
+
+    private Mono<String> readBody(final ServerWebExchange exchange) {
+        return DataBufferUtils.join(exchange.getRequest().getBody(), MAX_REQUEST_BODY_SIZE_BYTES)
+                .map(buffer -> {
+                    try {
+                        return buffer.toString(StandardCharsets.UTF_8);
+                    } finally {
+                        DataBufferUtils.release(buffer);
+                    }
+                })
+                .defaultIfEmpty("");
+    }
+
+    private JsonNode inspectRequest(final ServerWebExchange exchange, final String body, final AiCommonConfig config,
+                                    final AiStreamRetirement.Session session) {
         JsonNode payload = AiRequestBody.read(body);
         String protocol = config.getProtocol();
         if (Objects.isNull(protocol) || protocol.isBlank()) {
@@ -222,6 +233,9 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
         if (Objects.nonNull(requiredProtocol) && !requiredProtocol.equals(protocol)) {
             throw new AiProxyException(AiProxyException.Kind.ACCESS_DENIED, "AI protocol conflicts with the request policy", null);
         }
+        if (Objects.nonNull(session) && !payload.path("stream").asBoolean(Boolean.TRUE.equals(config.getStream()))) {
+            session.close();
+        }
         return payload;
     }
 
@@ -236,14 +250,20 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
         throw new AiProxyException(AiProxyException.Kind.ACCESS_DENIED, "AI model access denied", null);
     }
 
-    private Mono<Void> forwardNative(final ServerWebExchange exchange, final AiProxyHandle handle, final AiRequestObservation observation) {
+    private Mono<Void> forwardNative(final ServerWebExchange exchange, final AiProxyHandle handle, final AiRequestObservation observation,
+                                     final AiStreamRetirement.Session session) {
         if (AiPassthroughPolicy.isIncompatible(exchange)) {
             exchange.getResponse().setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
             return exchange.getResponse().setComplete();
         }
         AiPassthroughRequest request = AiPassthroughRequest.from(exchange.getRequest(), handle);
         return aiProxyEngine.forwardNative(request.upstream(), exchange.getRequest().getBody(), request.protocol(), observation,
-                upstream -> writeResponse(exchange.getResponse(), upstream, observation));
+                upstream -> {
+                    if (Objects.nonNull(session) && !upstream.isEventStream()) {
+                        session.close();
+                    }
+                    return writeResponse(exchange.getResponse(), upstream, observation);
+                });
     }
 
     private void warnOnDetectionMismatch(final ServerWebExchange exchange, final String configuredProtocol) {

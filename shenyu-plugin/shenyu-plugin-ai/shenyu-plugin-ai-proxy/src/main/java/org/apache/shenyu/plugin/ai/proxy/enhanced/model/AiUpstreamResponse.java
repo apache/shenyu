@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced.model;
 
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import reactor.core.publisher.Flux;
 
 import java.util.List;
@@ -72,5 +74,14 @@ public final class AiUpstreamResponse {
      */
     public Flux<byte[]> getBody() {
         return body;
+    }
+
+    /**
+     * Check the response media type independently of header casing or parameters.
+     * @return whether the upstream returned SSE
+     */
+    public boolean isEventStream() {
+        return getHeaders().entrySet().stream().filter(entry -> HttpHeaders.CONTENT_TYPE.equalsIgnoreCase(entry.getKey()))
+                .flatMap(entry -> entry.getValue().stream()).anyMatch(value -> MediaType.TEXT_EVENT_STREAM_VALUE.equalsIgnoreCase(value.split(";", 2)[0].trim()));
     }
 }
