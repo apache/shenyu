@@ -106,21 +106,15 @@ public class HttpUtils {
                     .url(buildHttpUrl(url, form))
                     .get();
             case HEAD:
-                return new Request.Builder()
-                    .url(buildHttpUrl(url, form))
-                    .head();
             case OPTIONS:
                 return new Request.Builder()
                     .url(buildHttpUrl(url, form))
                     .method(method.value(), null);
             case PUT:
-                return new Request.Builder()
-                    .url(buildHttpUrl(url))
-                    .put(buildFormBody(form));
             case PATCH:
                 return new Request.Builder()
                     .url(buildHttpUrl(url))
-                    .patch(buildFormBody(form));
+                    .method(method.value(), buildFormBody(form));
             case DELETE:
                 return new Request.Builder()
                     .url(buildHttpUrl(url))
