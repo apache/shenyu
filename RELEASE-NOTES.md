@@ -11,6 +11,13 @@
   different rule set. Set the same value on all gateway replicas and restart
   them to apply the change.
 
+### Removed Modules
+
+- The Apollo registry, sync data and admin listener artifacts leave the reactor
+  (#7599). The `apollo` type, stored keys and `ApolloPathConstants` compatibility
+  shim are retained, and the replacement artifacts ship from the
+  shenyu-plugin-store. See [the migration guide](docs/plugin-store-apollo.md).
+
 ### Behavior Changes
 
 - The gateway now refuses to start when `shenyu.httpclient.strategy` holds a value that no http

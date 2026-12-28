@@ -27,6 +27,7 @@ import io.kubernetes.client.informer.SharedIndexInformer;
 import io.kubernetes.client.informer.SharedInformerFactory;
 import io.kubernetes.client.informer.cache.Cache;
 import io.kubernetes.client.openapi.ApiClient;
+import io.kubernetes.client.openapi.models.V1EndpointSlice;
 import io.kubernetes.client.openapi.models.V1Endpoints;
 import io.kubernetes.client.openapi.models.V1Namespace;
 import io.kubernetes.client.openapi.models.V1Service;
@@ -38,6 +39,7 @@ import org.apache.shenyu.k8s.cache.K8sCacheReadiness;
 import org.apache.shenyu.k8s.common.GatewayApiOptions;
 import org.apache.shenyu.k8s.parser.HttpRouteParser;
 import org.apache.shenyu.k8s.reconciler.GatewayReconciler;
+import org.apache.shenyu.k8s.reconciler.HttpRouteEndpointSliceHandler;
 import org.apache.shenyu.k8s.reconciler.HTTPRouteReconciler;
 import org.apache.shenyu.k8s.reconciler.HttpRouteNamespaceHandler;
 import org.apache.shenyu.k8s.repository.ShenyuCacheRepository;
@@ -91,6 +93,8 @@ public final class GatewayApiControllerConfigurationTest {
 
     private SharedIndexInformer<V1Namespace> namespaceInformer;
 
+    private SharedIndexInformer<V1EndpointSlice> endpointSliceInformer;
+
     @BeforeEach
     public void setUp() {
         httpRouteFactory = mock(SharedInformerFactory.class);
@@ -107,6 +111,8 @@ public final class GatewayApiControllerConfigurationTest {
         when(httpRouteFactory.getExistingSharedIndexInformer(V1Service.class)).thenReturn(serviceInformer);
         SharedIndexInformer<V1Endpoints> endpointsInformer = informer();
         when(httpRouteFactory.getExistingSharedIndexInformer(V1Endpoints.class)).thenReturn(endpointsInformer);
+        endpointSliceInformer = informer();
+        when(httpRouteFactory.getExistingSharedIndexInformer(V1EndpointSlice.class)).thenReturn(endpointSliceInformer);
         when(gatewayFactory.getExistingSharedIndexInformer(DynamicKubernetesObject.class)).thenReturn(gatewayInformer);
         when(gatewayClassFactory.getExistingSharedIndexInformer(DynamicKubernetesObject.class)).thenReturn(gatewayClassInformer);
         SharedIndexInformer<DynamicKubernetesObject> referenceGrantInformer = informer();
@@ -125,6 +131,7 @@ public final class GatewayApiControllerConfigurationTest {
             verify(factory).sharedIndexInformerFor(any(GenericKubernetesApi.class), eq(DynamicKubernetesObject.class), eq(60_000L));
             verify(factory).sharedIndexInformerFor(any(GenericKubernetesApi.class), eq(V1Service.class), eq(60_000L));
             verify(factory).sharedIndexInformerFor(any(GenericKubernetesApi.class), eq(V1Endpoints.class), eq(60_000L));
+            verify(factory).sharedIndexInformerFor(any(GenericKubernetesApi.class), eq(V1EndpointSlice.class), eq(60_000L));
         }
     }
 
@@ -155,6 +162,36 @@ public final class GatewayApiControllerConfigurationTest {
         Assertions.assertEquals(0, readiness.pendingInformers());
         Assertions.assertFalse(readiness.isReady());
         Assertions.assertTrue(readiness.isReady());
+    }
+
+    @Test
+    public void testEndpointSliceHandlerRegistersBeforeManagerStartup() throws Exception {
+        RateLimitingQueue<Request> queue = mock(RateLimitingQueue.class);
+
+        HttpRouteEndpointSliceHandler handler = configuration.httpRouteEndpointSliceHandler(httpRouteFactory, queue);
+
+        verify(endpointSliceInformer).addEventHandler(handler);
+        Method managerMethod = GatewayApiControllerConfiguration.class.getMethod("httpRouteControllerManager", SharedInformerFactory.class, Controller.class);
+        DependsOn dependsOn = managerMethod.getAnnotation(DependsOn.class);
+        Assertions.assertNotNull(dependsOn);
+        Assertions.assertTrue(Arrays.asList(dependsOn.value()).contains("httpRouteEndpointSliceHandler"));
+    }
+
+    @Test
+    public void testReadinessWaitsForEndpointSliceInformer() {
+        when(endpointSliceInformer.hasSynced()).thenReturn(false);
+        K8sCacheReadiness readiness = readiness();
+
+        Assertions.assertEquals(1, readiness.pendingInformers());
+        when(endpointSliceInformer.hasSynced()).thenReturn(true);
+        Assertions.assertEquals(0, readiness.pendingInformers());
+    }
+
+    @Test
+    public void testReadinessRejectsMissingEndpointSliceInformer() {
+        when(httpRouteFactory.getExistingSharedIndexInformer(V1EndpointSlice.class)).thenReturn(null);
+
+        Assertions.assertThrows(IllegalStateException.class, this::readiness);
     }
 
     @Test

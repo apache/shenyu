@@ -41,7 +41,12 @@ public interface PageService<Q, R> {
     default PageInfo<R> searchByPage(final PageCondition<Q> pageCondition) {
         doConditionPreProcessing(pageCondition.getCondition());
         PageHelper.startPage(pageCondition.getPageNum(), pageCondition.getPageSize());
-        return new PageInfo<>(searchByCondition(pageCondition.getCondition()));
+        try {
+            return new PageInfo<>(searchByCondition(pageCondition.getCondition()));
+        } finally {
+            // without a query the page would stay on the thread and limit the next query of another request
+            PageHelper.clearPage();
+        }
     }
     
     

@@ -20,7 +20,6 @@ package org.apache.shenyu.common.concurrent;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The memory limit is calculated from the amount of memory the JVM can still commit
@@ -32,28 +31,35 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class MemoryLimitCalculator {
 
+    private static final long REFRESH_INTERVAL_MILLIS = 50L;
+
     private static volatile long maxAvailable;
 
-    private static final AtomicBoolean REFRESH_STARTED = new AtomicBoolean(false);
+    private static volatile boolean initialized;
 
-    private static void checkAndScheduleRefresh() {
-        if (!REFRESH_STARTED.get()) {
-            // see https://github.com/apache/dubbo/pull/10178
-            refresh();
-            if (REFRESH_STARTED.compareAndSet(false, true)) {
-                ScheduledExecutorService scheduledExecutorService =
-                        new ScheduledThreadPoolExecutor(1, ShenyuThreadFactory.create("Shenyu-Memory-Calculator-", false));
-                // check every 50 ms to improve performance
-                scheduledExecutorService.scheduleWithFixedDelay(MemoryLimitCalculator::refresh, 50, 50, TimeUnit.MILLISECONDS);
-                Runtime.getRuntime().addShutdownHook(new Thread(() -> {
-                    REFRESH_STARTED.set(false);
-                    scheduledExecutorService.shutdown();
-                }
-                ));
-            }
+    private static synchronized void initialize() {
+        if (initialized) {
+            return;
         }
+        refresh();
+        // Keep the sample available to late callers without restarting the worker during shutdown.
+        initialized = true;
+        ScheduledExecutorService executor = new ScheduledThreadPoolExecutor(1, ShenyuThreadFactory.create("Shenyu-Memory-Calculator-", false));
+        try {
+            Runtime.getRuntime().addShutdownHook(new Thread(() -> stopRefresh(executor)));
+        } catch (IllegalStateException ex) {
+            // First access can itself come from a shutdown hook.
+            executor.shutdown();
+            return;
+        }
+        executor.scheduleWithFixedDelay(MemoryLimitCalculator::refresh, REFRESH_INTERVAL_MILLIS, REFRESH_INTERVAL_MILLIS, TimeUnit.MILLISECONDS);
     }
-    
+
+    // Serialize shutdown with scheduling if the JVM starts exiting immediately after hook registration.
+    private static synchronized void stopRefresh(final ScheduledExecutorService executor) {
+        executor.shutdown();
+    }
+
     private static void refresh() {
         final Runtime runtime = Runtime.getRuntime();
         final long used = runtime.totalMemory() - runtime.freeMemory();
@@ -70,7 +76,9 @@ public class MemoryLimitCalculator {
      * @return maximum available memory
      */
     public static long maxAvailable() {
-        checkAndScheduleRefresh();
+        if (!initialized) {
+            initialize();
+        }
         return maxAvailable;
     }
 
@@ -85,7 +93,6 @@ public class MemoryLimitCalculator {
         if (percentage <= 0 || percentage > 1) {
             throw new IllegalArgumentException();
         }
-        checkAndScheduleRefresh();
         return (long) (maxAvailable() * percentage);
     }
 
@@ -95,7 +102,6 @@ public class MemoryLimitCalculator {
      * @return available memory
      */
     public static long defaultLimit() {
-        checkAndScheduleRefresh();
         return (long) (maxAvailable() * 0.8);
     }
 }

@@ -40,7 +40,7 @@ runtime classpath, using the same ShenYu version as the application:
 | `zookeeper` | `shenyu-registry-zookeeper` |
 | `etcd` | External `shenyu-registry-etcd` from plugin-store; see [migration](../docs/plugin-store-etcd.md) |
 | `nacos` | `shenyu-registry-nacos` |
-| `apollo` | `shenyu-registry-apollo`; in-tree deprecation and planned external ownership: [migration guide](../docs/plugin-store-apollo.md) |
+| `apollo` | External `shenyu-registry-apollo` from plugin-store: [migration guide](../docs/plugin-store-apollo.md) |
 | `eureka` | `shenyu-registry-eureka` |
 | `kubernetes` | `shenyu-registry-kubernetes` |
 
@@ -63,7 +63,9 @@ The compatibility starter retains ZooKeeper, Nacos, Eureka and Kubernetes.
 etcd is now an explicit external dependency: add the compatible plugin-store
 `shenyu-registry-etcd` artifact before upgrading a deployment configured with `etcd`.
 Its SPI key and configuration remain unchanged; see [migration and rollback](../docs/plugin-store-etcd.md).
-Apollo remains an explicit choice.
+Apollo is also an explicit external dependency: add the compatible plugin-store
+`shenyu-registry-apollo` artifact before upgrading a deployment configured with `apollo`.
+Its SPI key and configuration remain unchanged; see [Apollo migration](../docs/plugin-store-apollo.md).
 
 Applications depending directly on core, SDK libraries, or SDK starters should add
 their configured provider before upgrading. For gateway registration with a smaller
@@ -79,7 +81,7 @@ key migration is required. The factory's cache and reinitialization behavior is 
 
 ## External implementations
 
-External providers, including etcd, Consul and Polaris extensions, implement
+External providers, including etcd, Apollo, Consul and Polaris extensions, implement
 `org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository`, carry `@Join`, and
 publish this resource in their JAR:
 
@@ -104,12 +106,13 @@ without any built-in provider dependency.
 | SDK HTTP/Dubbo integration gateways | ZooKeeper |
 | Upload-plugin integration gateway | None; registry registration is not enabled |
 
-etcd clients are no longer part of the default Admin/Bootstrap dependency graphs;
-their jetcd LICENSE/NOTICE entries move with the external stack. The remaining
-client notices stay in the distributions. Custom packages enabling etcd must
-include the notices for the external artifacts and their runtime dependencies.
+etcd and Apollo clients are no longer part of the default Admin/Bootstrap dependency
+graphs; their jetcd and Apollo LICENSE/NOTICE entries move with the external stacks.
+The remaining client notices stay in the distributions. Custom packages enabling etcd
+or Apollo must include the notices for the external artifacts and their runtime
+dependencies.
 
-CI checks resolved runtime trees for the API/core, both SDK libraries/starters, all five
+CI checks resolved runtime trees for the API/core, both SDK libraries/starters, all four
 in-repository implementations and the compatibility starter. The checks reject registry
 implementations and client libraries in lean consumers, reverse implementation-to-core
 dependencies, and loss of a compatibility provider. Run locally:
