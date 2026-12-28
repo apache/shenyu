@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.base.cache;
 
 import org.apache.shenyu.common.config.ShenyuConfig;
+import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -38,6 +39,7 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -45,6 +47,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -73,6 +76,24 @@ public final class MatchCacheGenerationTest {
     private static final String RULE_ID = "MOCK_RULE_ID";
 
     private final BaseDataCache cache = BaseDataCache.getInstance();
+
+    private final AbstractShenyuPlugin cacheEnabledPlugin = new AbstractShenyuPlugin() {
+        @Override
+        protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain,
+                                       final SelectorData selector, final RuleData rule) {
+            return Mono.empty();
+        }
+
+        @Override
+        public int getOrder() {
+            return 0;
+        }
+
+        @Override
+        public String named() {
+            return PLUGIN_NAME;
+        }
+    };
 
     private final AbstractShenyuPlugin cacheDisabledPlugin = new AbstractShenyuPlugin() {
         @Override
@@ -188,6 +209,62 @@ public final class MatchCacheGenerationTest {
 
         assertTrue(cache.getVersion() > before,
                 "removing a plugin through the helper must move the configuration generation");
+    }
+
+
+    /**
+     * A request publishes its result under the generation it started with, even when
+     * the configuration changes while the request is in flight.
+     *
+     * <p>The generation is read when the request starts and the same value is used for
+     * the write. If the write read the generation again, the configuration change that
+     * the mock triggers right before the write would put the result of the old
+     * configuration under the key of the new one, and the next request would read it
+     * as a result of the new configuration. That is the race the generation exists to
+     * prevent.</p>
+     */
+    @Test
+    public void testTheResultIsPublishedUnderTheGenerationTheRequestStartedWith() {
+        final ShenyuConfig config = new ShenyuConfig();
+        final StaticApplicationContext context = new StaticApplicationContext();
+        final ApplicationContext previous = SpringBeanUtils.getInstance().getApplicationContext();
+        context.getBeanFactory().registerSingleton("shenyuConfig", config);
+        SpringBeanUtils.getInstance().setApplicationContext(context);
+        try {
+            cache.cachePluginData(pluginData());
+            cache.cacheSelectData(selectorData());
+            cache.cacheRuleData(ruleData());
+
+            final long generationAtStart = cache.getVersion();
+            final List<String> written = new ArrayList<>();
+            final MatchDataCache spy = Mockito.spy(MatchDataCache.getInstance());
+            try (MockedStatic<MatchDataCache> mocked = mockStatic(MatchDataCache.class)) {
+                mocked.when(MatchDataCache::getInstance).thenReturn(spy);
+                // The configuration changes while the request is in flight: the cache
+                // is consulted first, and the change happens between the consultation
+                // and the publication of the result.
+                Mockito.doAnswer(invocation -> {
+                    cache.cacheSelectData(selectorData());
+                    return null;
+                }).when(spy).obtainRuleData(Mockito.anyString(), Mockito.anyString(), Mockito.anyString());
+                Mockito.doAnswer(invocation -> {
+                    written.add(invocation.getArgument(1));
+                    return null;
+                }).when(spy).cacheRuleData(Mockito.anyString(), Mockito.anyString(), Mockito.any(RuleData.class),
+                        Mockito.anyInt(), Mockito.anyLong(), Mockito.anyLong());
+
+                cacheEnabledPlugin.execute(MockServerWebExchange.from(MockServerHttpRequest.get("/api/orders")),
+                        exchange -> Mono.empty()).block();
+            }
+            System.err.println("DIAG written=" + written.size() + " genStart=" + generationAtStart + " genNow=" + cache.getVersion());
+            assertFalse(written.isEmpty(), "the match result must have been published");
+            assertTrue(written.get(0).startsWith(generationAtStart + ":"),
+                    "the result must be published under the generation the request started with, but was "
+                            + written.get(0));
+        } finally {
+            SpringBeanUtils.getInstance().setApplicationContext(previous);
+            context.close();
+        }
     }
 
 
@@ -475,14 +552,54 @@ public final class MatchCacheGenerationTest {
                 "the key the plugin writes must carry the current configuration generation");
     }
 
+    /**
+     * A request that outlives a configuration change publishes its result under the key
+     * of the configuration it matched against.
+     *
+     * <p>A request reads the generation when it starts and writes the cache when it
+     * finishes. If it read the generation again when it wrote, a configuration change
+     * in between would put the result of the old configuration under the key of the
+     * new one, and the next request would read it as a result of the new
+     * configuration. That is the race the generation exists to prevent.</p>
+     */
+    @Test
+    public void testAMatchResultIsPublishedUnderTheGenerationItMatchedAgainst() {
+        final String path = "/api/orders";
+        final String keyUnderOldGeneration = pluginCacheKey(path);
+        MatchDataCache.getInstance().cacheRuleData(SELECTOR_ID, keyUnderOldGeneration, ruleData(), 8, 128, 60000L);
+
+        // The configuration changes while the request is in flight.
+        cache.cacheSelectData(selectorData());
+
+        final String keyUnderNewGeneration = pluginCacheKey(path);
+        assertNotEquals(keyUnderOldGeneration, keyUnderNewGeneration,
+                "the configuration change must have moved the key");
+        assertNotNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN_NAME, SELECTOR_ID, keyUnderOldGeneration),
+                "the result computed against the old configuration stays under the old key");
+        assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN_NAME, SELECTOR_ID, keyUnderNewGeneration),
+                "the result computed against the old configuration must not appear under the new key");
+    }
+
     private String pluginCacheKey(final String path) {
         try {
-            final Method method = AbstractShenyuPlugin.class.getDeclaredMethod("matchCacheKey", String.class);
-            method.setAccessible(true);
-            return (String) method.invoke(cacheDisabledPlugin, path);
+            final Class<?> keysClass = Class.forName("org.apache.shenyu.plugin.base.AbstractShenyuPlugin$MatchCacheKeys");
+            final Method of = keysClass.getDeclaredMethod("of", String.class, boolean.class, boolean.class);
+            of.setAccessible(true);
+            final Object keys = of.invoke(null, path, true, true);
+            final Method selectorKey = keysClass.getDeclaredMethod("selectorKey");
+            selectorKey.setAccessible(true);
+            return (String) selectorKey.invoke(keys);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    private ConditionData uriCondition() {
+        final ConditionData condition = new ConditionData();
+        condition.setParamType("uri");
+        condition.setOperator("=");
+        condition.setParamValue("/api/orders");
+        return condition;
     }
 
     private PluginData pluginData() {
@@ -505,10 +622,10 @@ public final class MatchCacheGenerationTest {
                 .enabled(true)
                 .logged(false)
                 .continued(true)
-                .type(0)
+                .type(1)
                 .matchMode(0)
                 .sort(0)
-                .conditionList(List.of())
+                .conditionList(List.of(uriCondition()))
                 .build();
     }
 
@@ -521,7 +638,7 @@ public final class MatchCacheGenerationTest {
                 .enabled(true)
                 .matchMode(0)
                 .sort(0)
-                .conditionDataList(List.of())
+                .conditionDataList(List.of(uriCondition()))
                 .build();
     }
 }
