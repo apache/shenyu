@@ -33,7 +33,9 @@ import java.util.Set;
  * The type health filter.
  */
 public final class HealthFilter extends AbstractWebFilter {
-    
+
+    private static final String PATH_SEPARATOR = "/";
+
     private final DispatcherHandler dispatcherHandler;
     
     private final Set<String> paths;
@@ -64,13 +66,13 @@ public final class HealthFilter extends AbstractWebFilter {
             return false;
         }
         String prefix = path;
-        while (prefix.length() > 1 && prefix.endsWith("/")) {
+        while (prefix.length() > 1 && prefix.endsWith(PATH_SEPARATOR)) {
             prefix = prefix.substring(0, prefix.length() - 1);
         }
-        if ("/".equals(prefix)) {
+        if (PATH_SEPARATOR.equals(prefix)) {
             return rawPath.startsWith(prefix);
         }
-        return rawPath.equals(prefix) || rawPath.startsWith(prefix + "/");
+        return rawPath.equals(prefix) || rawPath.startsWith(prefix + PATH_SEPARATOR);
     }
     
     @Override
