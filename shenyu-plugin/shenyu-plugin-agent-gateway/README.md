@@ -831,6 +831,61 @@ continue to run normally. Per-client method/status summaries are written under
 the module's `target/official-prompts-*.json`; they contain fixture data only.
 This demonstrates the pinned SDK client path, not arbitrary-client compatibility.
 
+#### Connecting with `@modelcontextprotocol/client`
+
+The Agent Gateway MCP entry accepts only the `2026-07-28` request-scoped
+contract and does not accept legacy `initialize` handshakes. Tested with
+`@modelcontextprotocol/client@2.4.0` on Node.js `v24.21.0`:
+
+| `Client` option | First request observed | Result against `2026-07-28` entry |
+| --- | --- | --- |
+| Omitted (default) | `POST initialize` (`protocolVersion: "2025-11-25"`, no `_meta.io.modelcontextprotocol/protocolVersion`, no `MCP-Protocol-Version` or `Mcp-Method` header) | Rejected (HTTP 400 / JSON-RPC `-32602`, `Missing or invalid request metadata`) |
+| `{ versionNegotiation: { mode: 'auto' } }` | `POST server/discover` (`MCP-Protocol-Version: 2026-07-28`) | Succeeds through `server/discover`, `tools/list`, `tools/call` |
+| `{ versionNegotiation: { mode: { pin: '2026-07-28' } } }` | `POST server/discover` (`MCP-Protocol-Version: 2026-07-28`) | Succeeds through `server/discover`, `tools/list`, `tools/call` |
+
+Minimal example (pinning `2026-07-28` explicitly is recommended when you know
+the route targets this entry; replace `{ pin: '2026-07-28' }` with `'auto'` if
+you want negotiation on compatible servers):
+
+```typescript
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+
+const url = new URL('http://127.0.0.1:9195/mcp');
+const transport = new StreamableHTTPClientTransport(url);
+const client = new Client(
+  { name: 'example-client', version: '1.0.0' },
+  { versionNegotiation: { mode: { pin: '2026-07-28' } } },
+);
+
+try {
+  await client.connect(transport);
+  const { tools } = await client.listTools();
+  const result = await client.callTool({ name: 'echo', arguments: { msg: 'hi' } });
+  console.log({ tools: tools.map(tool => tool.name), result });
+} finally {
+  await client.close();
+}
+```
+
+- Both `auto` and `pin: '2026-07-28'` sent `Accept: application/json, text/event-stream`,
+  `Content-Type: application/json`, `MCP-Protocol-Version: 2026-07-28`, `Mcp-Method`,
+  and (for `tools/call`) `Mcp-Name`, and succeeded against both JSON and SSE
+  responses.
+- **Version negotiation vs. response format:** `versionNegotiation` selects the
+  MCP wire contract (`server/discover` vs. `initialize`). The gateway rule's
+  `responseMode` (`"json"` or `"sse"`) controls only the successful response
+  encoding; clients must still advertise both `application/json` and
+  `text/event-stream` in `Accept` regardless of `responseMode`.
+- **Legacy clients:** Initialization-based clients (such as 1.x SDK releases or
+  2.x clients left in default mode) should connect to the legacy MCP Server
+  URL/path configured in ShenYu (for example `/mcp` or another route served by
+  `shenyu-plugin-mcp-server`) rather than this `2026-07-28` Agent Gateway entry.
+- Verified with `@modelcontextprotocol/client@2.4.0` on Node.js `v24.21.0`
+  against a local HTTP stub matching `AgentMcpRequestParser`'s rejection for
+  missing request metadata and the `2026-07-28` JSON/SSE response contract;
+  other SDK versions (such as `2.5.0` or `1.32.2`) and a full gateway process
+  were not re-run in this check.
+
 ### Legacy outbound session recovery
 
 The request-owned adapter remembers the optional `MCP-Session-Id` returned by the older
