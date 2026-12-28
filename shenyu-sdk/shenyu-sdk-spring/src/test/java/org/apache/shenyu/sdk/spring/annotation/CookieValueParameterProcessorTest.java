@@ -34,11 +34,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.ValueConstants;
 
 /**
  * {@link CookieValue} process test.
@@ -78,6 +81,40 @@ public class CookieValueParameterProcessorTest {
         final CookieValue cookie = spy(CookieValue.class);
         when(cookie.value()).thenReturn("");
         assertThrows(IllegalStateException.class, () -> processor.processArgument(request, cookie, ""));
+    }
+
+    @Test
+    public void omitsAbsentOptionalCookieWithoutChangingOtherCookies() {
+        final CookieValue cookie = localeCookie(false, ValueConstants.DEFAULT_NONE);
+        headers.put(HttpHeaders.COOKIE, Collections.singletonList("session=one"));
+
+        assertTrue(processor.processArgument(request, cookie, null));
+        assertEquals(Collections.singletonList("session=one"), headers.get(HttpHeaders.COOKIE));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"null", "", "en"})
+    public void preservesExplicitOptionalCookieValues(final String value) {
+        final CookieValue cookie = localeCookie(false, ValueConstants.DEFAULT_NONE);
+
+        processor.processArgument(request, cookie, value);
+        assertEquals(Collections.singletonList("locale=" + value), headers.get(HttpHeaders.COOKIE));
+    }
+
+    @Test
+    public void omitsAbsentCookieWithDefaultValue() {
+        final CookieValue cookie = localeCookie(true, "en");
+
+        assertTrue(processor.processArgument(request, cookie, null));
+        assertTrue(headers.isEmpty());
+    }
+
+    @Test
+    public void preservesNullForRequiredCookieWithoutDefault() {
+        final CookieValue cookie = localeCookie(true, ValueConstants.DEFAULT_NONE);
+
+        processor.processArgument(request, cookie, null);
+        assertEquals(Collections.singletonList("locale=null"), headers.get(HttpHeaders.COOKIE));
     }
 
     @Test
@@ -136,6 +173,14 @@ public class CookieValueParameterProcessorTest {
 
         // the shared template was never touched
         assertEquals(Collections.singletonList("static=static"), template.getHeaders().get(HttpHeaders.COOKIE));
+    }
+
+    private CookieValue localeCookie(final boolean required, final String defaultValue) {
+        final CookieValue cookie = mock(CookieValue.class);
+        when(cookie.value()).thenReturn("locale");
+        when(cookie.required()).thenReturn(required);
+        when(cookie.defaultValue()).thenReturn(defaultValue);
+        return cookie;
     }
 
     @AfterEach
