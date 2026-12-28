@@ -34,8 +34,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * TcpBootstrapFactory.
@@ -54,7 +54,9 @@ public final class TcpBootstrapFactory {
     // Retain locks so waiting callers always synchronize on the same instance.
     private final ConcurrentMap<String, ReentrantLock> selectorLocks = new ConcurrentHashMap<>();
 
-    private final ConcurrentMap<String, AtomicLong> removalEpochs = new ConcurrentHashMap<>();
+    // Cache-wide clears take the write lock; per-selector lifecycle changes take the read lock,
+    // so a clear cannot interleave with an in-flight creation and wipe its upstreams.
+    private final ReentrantReadWriteLock lifecycleLock = new ReentrantReadWriteLock();
 
     private TcpBootstrapFactory() {
     }
@@ -98,6 +100,15 @@ public final class TcpBootstrapFactory {
      * @return true if a bootstrap server was created or replaced
      */
     public boolean createOrUpdateBootstrapServer(final TcpServerConfiguration configuration) {
+        lifecycleLock.readLock().lock();
+        try {
+            return createOrUpdateBootstrapServerLocked(configuration);
+        } finally {
+            lifecycleLock.readLock().unlock();
+        }
+    }
+
+    private boolean createOrUpdateBootstrapServerLocked(final TcpServerConfiguration configuration) {
         String selectorName = configuration.getPluginSelectorName();
         TcpServerConfiguration snapshot = snapshot(configuration);
         while (true) {
@@ -149,43 +160,43 @@ public final class TcpBootstrapFactory {
      * @return true if a bootstrap server was created
      */
     public boolean createBootstrapServerIfAbsent(final TcpServerConfiguration configuration) {
-        final String selectorName = configuration.getPluginSelectorName();
-        if (cache.containsKey(selectorName)) {
-            return false;
-        }
-        final long startRemovalEpoch = removalEpoch(selectorName).get();
-        final CompletableFuture<BootstrapServer> creation = new CompletableFuture<>();
-        CompletableFuture<BootstrapServer> existingCreation = creations.putIfAbsent(selectorName, creation);
-        if (Objects.nonNull(existingCreation)) {
-            awaitCreation(existingCreation);
-            return false;
-        }
+        lifecycleLock.readLock().lock();
         try {
-            return createBootstrapServerLocked(selectorName, configuration, startRemovalEpoch, creation);
-        } catch (RuntimeException ex) {
-            creation.completeExceptionally(ex);
-            throw ex;
-        } finally {
-            if (!creation.isDone()) {
-                creation.complete(null);
+            final String selectorName = configuration.getPluginSelectorName();
+            if (cache.containsKey(selectorName)) {
+                return false;
             }
-            creations.remove(selectorName, creation);
+            final CompletableFuture<BootstrapServer> creation = new CompletableFuture<>();
+            CompletableFuture<BootstrapServer> existingCreation = creations.putIfAbsent(selectorName, creation);
+            if (Objects.nonNull(existingCreation)) {
+                awaitCreation(existingCreation);
+                return false;
+            }
+            try {
+                return createBootstrapServerLocked(selectorName, configuration, creation);
+            } catch (Throwable ex) {
+                creation.completeExceptionally(ex);
+                throw ex;
+            } finally {
+                creations.remove(selectorName, creation);
+            }
+        } finally {
+            lifecycleLock.readLock().unlock();
         }
     }
 
-    private boolean createBootstrapServerLocked(final String selectorName,
-                                                final TcpServerConfiguration configuration,
-                                                final long startRemovalEpoch,
-                                                final CompletableFuture<BootstrapServer> creation) {
+    boolean createBootstrapServerLocked(final String selectorName,
+                                        final TcpServerConfiguration configuration,
+                                        final CompletableFuture<BootstrapServer> creation) {
         final ReentrantLock lock = selectorLocks.computeIfAbsent(selectorName, key -> new ReentrantLock());
         lock.lock();
-        BootstrapServer result = null;
-        boolean created = false;
         try {
+            BootstrapServer result = null;
+            boolean created = false;
             CachedServer cachedServer = cache.get(selectorName);
             if (Objects.nonNull(cachedServer)) {
                 result = cachedServer.server;
-            } else if (removalEpoch(selectorName).get() == startRemovalEpoch) {
+            } else if (Objects.equals(creations.get(selectorName), creation)) {
                 final UpstreamProvider upstreamProvider = UpstreamProvider.getSingleton();
                 // Discovery upstreams can arrive before the listener; preserve that existing entry.
                 final boolean initializeUpstreams = !upstreamProvider.inCache(selectorName);
@@ -210,15 +221,11 @@ public final class TcpBootstrapFactory {
                     throw ex;
                 }
             }
+            creation.complete(result);
+            return created;
         } finally {
             lock.unlock();
         }
-        creation.complete(result);
-        return created;
-    }
-
-    private AtomicLong removalEpoch(final String selectorName) {
-        return removalEpochs.computeIfAbsent(selectorName, key -> new AtomicLong());
     }
 
     private void replaceOnSamePort(final String selectorName, final CachedServer previous, final TcpServerConfiguration configuration) {
@@ -302,19 +309,29 @@ public final class TcpBootstrapFactory {
      * @return true if a bootstrap server was removed
      */
     public boolean removeAndShutdown(final String selectorName) {
-        ReentrantLock lock = selectorLocks.computeIfAbsent(selectorName, key -> new ReentrantLock());
-        lock.lock();
+        lifecycleLock.readLock().lock();
         try {
-            removalEpoch(selectorName).incrementAndGet();
-            BootstrapServer bootstrapServer = removeCache(selectorName);
-            UpstreamProvider.getSingleton().removeUpstreams(selectorName);
-            if (Objects.isNull(bootstrapServer)) {
-                return false;
+            ReentrantLock lock = selectorLocks.computeIfAbsent(selectorName, key -> new ReentrantLock());
+            lock.lock();
+            try {
+                BootstrapServer bootstrapServer = removeCache(selectorName);
+                UpstreamProvider.getSingleton().removeUpstreams(selectorName);
+                // Invalidate a creation that registered before this removal but has not entered its
+                // locked section yet, so it cannot bind a listener after the removal completes.
+                CompletableFuture<BootstrapServer> inFlightCreation = creations.remove(selectorName);
+                if (Objects.nonNull(inFlightCreation)) {
+                    inFlightCreation.complete(null);
+                }
+                if (Objects.isNull(bootstrapServer)) {
+                    return false;
+                }
+                bootstrapServer.shutdown();
+                return true;
+            } finally {
+                lock.unlock();
             }
-            bootstrapServer.shutdown();
-            return true;
         } finally {
-            lock.unlock();
+            lifecycleLock.readLock().unlock();
         }
     }
 
@@ -322,16 +339,21 @@ public final class TcpBootstrapFactory {
      * Clear cache.
      */
     public void clearCache() {
-        Set<String> selectorNames = new HashSet<>(creations.keySet());
-        selectorNames.addAll(cache.keySet());
-        selectorNames.forEach(selectorName -> {
-            try {
-                removeAndShutdown(selectorName);
-            } catch (RuntimeException ex) {
-                LOG.error("Failed to shutdown TcpBootstrapServer for selector {}", selectorName, ex);
-            }
-        });
-        UpstreamProvider.getSingleton().clear();
+        lifecycleLock.writeLock().lock();
+        try {
+            Set<String> selectorNames = new HashSet<>(creations.keySet());
+            selectorNames.addAll(cache.keySet());
+            selectorNames.forEach(selectorName -> {
+                try {
+                    removeAndShutdown(selectorName);
+                } catch (RuntimeException ex) {
+                    LOG.error("Failed to shutdown TcpBootstrapServer for selector {}", selectorName, ex);
+                }
+            });
+            UpstreamProvider.getSingleton().clear();
+        } finally {
+            lifecycleLock.writeLock().unlock();
+        }
     }
 
     /**
