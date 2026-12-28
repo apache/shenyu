@@ -32,6 +32,7 @@ import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.enums.RunningModeEnum;
 import org.apache.shenyu.common.timer.AbstractRoundTask;
+import org.apache.shenyu.common.timer.TaskEntity;
 import org.apache.shenyu.common.timer.Timer;
 import org.apache.shenyu.common.timer.TimerTask;
 import org.apache.shenyu.common.timer.WheelTimerFactory;
@@ -52,6 +53,7 @@ import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.apache.shenyu.sync.data.api.ProxySelectorDataSubscriber;
 import org.apache.shenyu.sync.data.api.AiProxyApiKeyDataSubscriber;
 import org.java_websocket.client.WebSocketClient;
+import org.java_websocket.framing.CloseFrame;
 import org.java_websocket.handshake.ServerHandshake;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -62,6 +64,7 @@ import org.apache.shenyu.common.concurrent.ShenyuThreadPoolExecutor;
 
 import java.io.IOException;
 import java.io.StringReader;
+import java.net.Socket;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
@@ -103,6 +106,10 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
 
     private static final long MAX_RECONNECT_BACKOFF_MS = TimeUnit.SECONDS.toMillis(60);
 
+    private static final long RECONNECT_TIMEOUT_MS = TimeUnit.SECONDS.toMillis(10);
+
+    private static final int MAX_RECONNECT_FAILURES = 10;
+
     private static final int MAX_CONSECUTIVE_SYNC_FAILURES = 3;
 
     private volatile boolean alreadySync = Boolean.FALSE;
@@ -143,6 +150,8 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
     private final AtomicInteger reconnectBackoff = new AtomicInteger(0);
 
     private volatile Thread reconnectThread;
+
+    private volatile TimerTask reconnectTimeout;
 
     private final Consumer<ShenyuWebsocketClient> onMasterLostCallback;
 
@@ -312,7 +321,17 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
     public boolean connectBlocking() {
         boolean success = false;
         try {
-            success = super.connectBlocking();
+            // Java-WebSocket 1.5.0 calls this override even after an interrupted reset().
+            if (Thread.currentThread() == reconnectThread) {
+                if (manuallyClosed.get() || Thread.currentThread().isInterrupted() || Objects.isNull(reconnectTimeout)) {
+                    return false;
+                }
+                success = super.connectBlocking(RECONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            } else {
+                success = super.connectBlocking();
+            }
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
         } catch (Exception exception) {
             LOG.error("websocket connection server[{}] is error.....[{}]", this.getURI().toString(), exception.getMessage());
         }
@@ -445,6 +464,11 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
     
     @Override
     public void onError(final Exception e) {
+        if (e instanceof InterruptedException && Thread.currentThread() == reconnectThread) {
+            // reset() reports an interrupted close through onError and then proceeds to connectBlocking().
+            Thread.currentThread().interrupt();
+            return;
+        }
         LOG.error("websocket server[{}] is error.....", getURI(), e);
     }
     
@@ -469,9 +493,10 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
         if (Objects.nonNull(timerTask)) {
             timerTask.cancel();
         }
-        Thread currentReconnectThread = this.reconnectThread;
-        if (Objects.nonNull(currentReconnectThread)) {
-            currentReconnectThread.interrupt();
+        synchronized (reconnecting) {
+            if (Objects.nonNull(reconnectThread)) {
+                reconnectThread.interrupt();
+            }
         }
         this.close();
     }
@@ -523,23 +548,76 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
             if (waitMs > 0) {
                 Thread.sleep(waitMs);
             }
-            try {
-                this.reconnectBlocking();
-            } finally {
-                lastReconnectAttemptTime = System.currentTimeMillis();
+            if (!manuallyClosed.get()) {
+                reconnectWithTimeout();
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (Exception e) {
-            reconnectBackoff.set(Math.min(reconnectBackoff.get() + 1, 10));
             LOG.error("websocket reconnect server[{}] error", this.getURI(), e);
         } finally {
-            this.reconnectThread = null;
-            this.reconnecting.set(false);
+            synchronized (reconnecting) {
+                this.reconnectThread = null;
+                this.reconnecting.set(false);
+            }
             if (this.manuallyClosed.get()) {
                 this.close();
             }
         }
+    }
+
+    private void reconnectWithTimeout() {
+        // reset() also waits for the previous connection's close latch, before the timed connect starts.
+        TimerTask timeout = new TimerTask(RECONNECT_TIMEOUT_MS) {
+            @Override
+            public void run(final TaskEntity taskEntity) {
+                synchronized (reconnecting) {
+                    // A cancelled callback may already be queued, and the worker may have been reused.
+                    if (reconnectTimeout == this && !isOpen()) {
+                        reconnectTimeout = null;
+                        reconnectThread.interrupt();
+                    }
+                }
+            }
+        };
+        reconnectTimeout = timeout;
+        boolean connected = false;
+        try {
+            timer.add(timeout);
+            connected = reconnectBlocking();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            final boolean timedOut;
+            synchronized (reconnecting) {
+                timedOut = Objects.isNull(reconnectTimeout);
+                reconnectTimeout = null;
+            }
+            timeout.cancel();
+            lastReconnectAttemptTime = System.currentTimeMillis();
+            if (timedOut) {
+                // Consume only the timeout interrupt before returning the worker to the executor.
+                Thread.interrupted();
+                LOG.warn("websocket reconnect server[{}] timed out", getURI());
+            }
+            if (!connected) {
+                reconnectBackoff.updateAndGet(failures -> Math.min(failures + 1, MAX_RECONNECT_FAILURES));
+                closeReconnectAttempt();
+            }
+        }
+    }
+
+    private void closeReconnectAttempt() {
+        // close() only handles open sessions. A stalled handshake can still have a blocked socket reader.
+        Socket socket = getSocket();
+        if (Objects.nonNull(socket)) {
+            try {
+                socket.close();
+            } catch (IOException exception) {
+                LOG.warn("Failed to close websocket socket for [{}]", getURI(), exception);
+            }
+        }
+        closeConnection(CloseFrame.ABNORMAL_CLOSE, "reconnect failed");
     }
 
     private long calculateBackoff() {
@@ -548,7 +626,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
             return 0;
         }
         long base = Math.min(
-                MIN_RECONNECT_BACKOFF_MS * (1L << Math.min(failures - 1, 10)),
+                MIN_RECONNECT_BACKOFF_MS * (1L << Math.min(failures - 1, MAX_RECONNECT_FAILURES)),
                 MAX_RECONNECT_BACKOFF_MS);
         return base + (long) (base * 0.5 * ThreadLocalRandom.current().nextDouble());
     }

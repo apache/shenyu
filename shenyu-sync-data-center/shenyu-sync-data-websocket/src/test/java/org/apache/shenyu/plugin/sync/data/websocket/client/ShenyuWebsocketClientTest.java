@@ -34,6 +34,8 @@ import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.enums.RunningModeEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
+import org.apache.shenyu.common.timer.TaskEntity;
+import org.apache.shenyu.common.timer.Timer;
 import org.apache.shenyu.common.timer.TimerTask;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
@@ -46,6 +48,7 @@ import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.apache.shenyu.sync.data.api.NamespaceRevisionSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
+import org.java_websocket.framing.CloseFrame;
 import org.java_websocket.handshake.ServerHandshake;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
@@ -56,9 +59,15 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.LoggerFactory;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -66,14 +75,18 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -488,6 +501,7 @@ public class ShenyuWebsocketClientTest {
         setField(client, "reconnectBackoff", new AtomicInteger(0));
         setField(client, "lastReconnectAttemptTime", 0L);
         setField(client, "consecutiveSyncFailures", new AtomicInteger(0));
+        setField(client, "timer", mock(Timer.class));
         setField(client, "websocketDataHandler", mock(WebsocketDataHandler.class));
         return client;
     }
@@ -675,27 +689,30 @@ public class ShenyuWebsocketClientTest {
     }
 
     // ---------- doReconnect tests ----------
-    // reconnectBlocking() is stubbed to throw, so no real socket connection is attempted.
+
+    private ShenyuWebsocketClient createFailingReconnectClient() throws InterruptedException {
+        ShenyuWebsocketClient client = createSyncTestClient();
+        doNothing().when(client).closeConnection(eq(CloseFrame.ABNORMAL_CLOSE), anyString());
+        doThrow(new RuntimeException("test")).when(client).reconnectBlocking();
+        return client;
+    }
 
     @Test
     void testDoReconnectIncrementsBackoffOnFailure() throws InterruptedException {
-        ShenyuWebsocketClient client = createMockClient();
+        ShenyuWebsocketClient client = createFailingReconnectClient();
         setField(client, "reconnectBackoff", new AtomicInteger(0));
-        doThrow(new RuntimeException("test")).when(client).reconnectBlocking();
-        doReturn(URI.create("ws://localhost:9090")).when(client).getURI();
 
         invokePrivate(client, "doReconnect");
 
         assertEquals(1, ((AtomicInteger) getField(client, "reconnectBackoff")).get());
         assertFalse(((AtomicBoolean) getField(client, "reconnecting")).get());
+        verify(client).closeConnection(eq(CloseFrame.ABNORMAL_CLOSE), anyString());
     }
 
     @Test
     void testDoReconnectBackoffCappedAtTen() throws InterruptedException {
-        ShenyuWebsocketClient client = createMockClient();
+        ShenyuWebsocketClient client = createFailingReconnectClient();
         setField(client, "reconnectBackoff", new AtomicInteger(10));
-        doThrow(new RuntimeException("test")).when(client).reconnectBlocking();
-        doReturn(URI.create("ws://localhost:9090")).when(client).getURI();
 
         invokePrivate(client, "doReconnect");
 
@@ -704,9 +721,7 @@ public class ShenyuWebsocketClientTest {
 
     @Test
     void testDoReconnectResetsReconnectingOnFailure() throws InterruptedException {
-        ShenyuWebsocketClient client = createMockClient();
-        doThrow(new RuntimeException("test")).when(client).reconnectBlocking();
-        doReturn(URI.create("ws://localhost:9090")).when(client).getURI();
+        ShenyuWebsocketClient client = createFailingReconnectClient();
 
         invokePrivate(client, "doReconnect");
 
@@ -715,11 +730,9 @@ public class ShenyuWebsocketClientTest {
 
     @Test
     void testDoReconnectAppliesBackoffSleep() throws InterruptedException {
-        ShenyuWebsocketClient client = createMockClient();
+        ShenyuWebsocketClient client = createFailingReconnectClient();
         setField(client, "reconnectBackoff", new AtomicInteger(1));
         setField(client, "lastReconnectAttemptTime", System.currentTimeMillis());
-        doThrow(new RuntimeException("test")).when(client).reconnectBlocking();
-        doReturn(URI.create("ws://localhost:9090")).when(client).getURI();
 
         long start = System.currentTimeMillis();
         invokePrivate(client, "doReconnect");
@@ -740,6 +753,116 @@ public class ShenyuWebsocketClientTest {
 
         assertTrue(Thread.interrupted(), "Interrupt status should be preserved after reconnect");
         assertFalse(((AtomicBoolean) getField(client, "reconnecting")).get());
+    }
+
+    private ShenyuWebsocketClient startClient(final ServerSocket server) throws IOException {
+        server.setSoTimeout(5000);
+        URI uri = URI.create("ws://127.0.0.1:" + server.getLocalPort() + "/websocket");
+        ShenyuWebsocketClient client = new ShenyuWebsocketClient(uri, Map.of(), new LegacyPluginDataSubscriber(),
+                List.of(), List.of(), List.of(), List.of(), List.of(), "test", 9195, new AtomicBoolean());
+        ((TimerTask) getField(client, "timerTask")).cancel();
+        return client;
+    }
+
+    @Test
+    void timeoutReleasesWorkerWhileResetWaitsForPreviousHandshake() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            ShenyuWebsocketClient client = startClient(server);
+            try (Socket initial = server.accept()) {
+                final BufferedReader peer = readHandshake(initial);
+                invokePrivate(client, "healthCheck");
+                await().atMost(5, TimeUnit.SECONDS).until(() -> getField(client, "reconnectTimeout") instanceof TimerTask);
+                ((TimerTask) getField(client, "reconnectTimeout")).run(mock(TaskEntity.class));
+                assertEquals(-1, peer.read());
+                await().atMost(5, TimeUnit.SECONDS).until(() -> !((AtomicBoolean) getField(client, "reconnecting")).get());
+                assertTrue(client.getSocket().isClosed());
+                assertEquals(1, ((AtomicInteger) getField(client, "reconnectBackoff")).get());
+            } finally {
+                client.nowClose();
+            }
+        }
+    }
+
+    @Test
+    void timedReconnectClosesHalfOpenSocketAndReleasesWorker() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            ShenyuWebsocketClient client = startClient(server);
+            try {
+                verifyHandshakeTimeoutAndRetry(server, client);
+            } finally {
+                client.nowClose();
+            }
+        }
+    }
+
+    private void verifyHandshakeTimeoutAndRetry(final ServerSocket server, final ShenyuWebsocketClient client) throws Exception {
+        try (Socket initial = server.accept()) {
+            readHandshake(initial);
+        }
+        await().atMost(5, TimeUnit.SECONDS).until(client::isClosed);
+        invokePrivate(client, "healthCheck");
+        final AtomicBoolean reconnecting = (AtomicBoolean) getField(client, "reconnecting");
+        try (Socket stalled = server.accept()) {
+            final BufferedReader peer = readHandshake(stalled);
+            assertTrue(reconnecting.get());
+            assertFalse(client.isOpen());
+            ((TimerTask) getField(client, "reconnectTimeout")).run(mock(TaskEntity.class));
+            assertEquals(-1, peer.read());
+            await().atMost(5, TimeUnit.SECONDS).until(() -> !reconnecting.get());
+            assertTrue(client.getSocket().isClosed());
+            assertTrue(client.isClosed());
+            assertEquals(1, ((AtomicInteger) getField(client, "reconnectBackoff")).get());
+            assertTrue((long) getField(client, "lastReconnectAttemptTime") > 0);
+        }
+        invokePrivate(client, "healthCheck");
+        try (Socket retry = server.accept()) {
+            BufferedReader peer = readHandshake(retry);
+            client.nowClose();
+            assertEquals(-1, peer.read());
+            await().atMost(5, TimeUnit.SECONDS).until(() -> !reconnecting.get());
+            assertTrue(client.getSocket().isClosed());
+        }
+    }
+
+    private BufferedReader readHandshake(final Socket peer) throws IOException {
+        peer.setSoTimeout(5000);
+        BufferedReader reader = new BufferedReader(new InputStreamReader(peer.getInputStream(), StandardCharsets.US_ASCII));
+        assertEquals("GET /websocket HTTP/1.1", reader.readLine());
+        String header;
+        do {
+            header = reader.readLine();
+            Assertions.assertNotNull(header);
+        } while (!header.isEmpty());
+        return reader;
+    }
+
+    @Test
+    void staleReconnectTimeoutCannotInterruptTheNextAttemptOnAReusedWorker() throws Exception {
+        ShenyuWebsocketClient client = createMockClient();
+        List<TimerTask> timeouts = new ArrayList<>();
+        Timer timer = (Timer) getField(client, "timer");
+        doAnswer(invocation -> timeouts.add(invocation.getArgument(0))).when(timer).add(any(TimerTask.class));
+        doReturn(true).doAnswer(invocation -> {
+            assertEquals(2, timeouts.size());
+            timeouts.get(0).run(mock(TaskEntity.class));
+            assertFalse(Thread.currentThread().isInterrupted());
+            return true;
+        }).when(client).reconnectBlocking();
+
+        ExecutorService singleWorker = Executors.newSingleThreadExecutor();
+        try {
+            for (int attempt = 0; attempt < 2; attempt++) {
+                ((AtomicBoolean) getField(client, "reconnecting")).set(true);
+                singleWorker.submit(() -> invokePrivate(client, "doReconnect")).get(5, TimeUnit.SECONDS);
+            }
+            assertEquals(2, timeouts.size());
+            assertFalse(((AtomicBoolean) getField(client, "reconnecting")).get());
+            assertEquals(0, ((AtomicInteger) getField(client, "reconnectBackoff")).get());
+            verify(client, never()).closeConnection(eq(CloseFrame.ABNORMAL_CLOSE), anyString());
+        } finally {
+            singleWorker.shutdownNow();
+            assertTrue(singleWorker.awaitTermination(5, TimeUnit.SECONDS));
+        }
     }
 
     // ---------- sync failure recovery tests ----------
