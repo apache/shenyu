@@ -17,12 +17,25 @@
 
 package org.apache.shenyu.plugin.base.cache;
 
+import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.plugin.api.ShenyuPluginChain;
+import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
+import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
+import org.mockito.Mockito;
+import org.springframework.context.ApplicationContext;
+import org.springframework.context.support.StaticApplicationContext;
+import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
+import org.springframework.mock.web.server.MockServerWebExchange;
+import org.springframework.web.server.ServerWebExchange;
+
+import reactor.core.publisher.Mono;
 
 import java.lang.reflect.Method;
 import java.util.List;
@@ -32,9 +45,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.mockStatic;
 
 /**
  * Test cases for the configuration generation and the batch removal cascade.
@@ -58,6 +74,24 @@ public final class MatchCacheGenerationTest {
 
     private final BaseDataCache cache = BaseDataCache.getInstance();
 
+    private final AbstractShenyuPlugin cacheDisabledPlugin = new AbstractShenyuPlugin() {
+        @Override
+        protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain,
+                                       final SelectorData selector, final RuleData rule) {
+            return Mono.empty();
+        }
+
+        @Override
+        public int getOrder() {
+            return 0;
+        }
+
+        @Override
+        public String named() {
+            return PLUGIN_NAME;
+        }
+    };
+
     @BeforeEach
     public void setUp() {
         cache.cleanPluginData();
@@ -72,6 +106,90 @@ public final class MatchCacheGenerationTest {
         cache.cleanRuleData();
         MatchDataCache.getInstance().cleanRuleDataData();
     }
+
+
+    /**
+     * A gateway that runs with the match cache off never reads the generation.
+     *
+     * <p>The generation is read only where the match cache key is built, and the key
+     * is built only where the cache is consulted or written. A gateway that runs with
+     * the cache off therefore reads no generation and builds no key, which is what
+     * makes the isolation free for a gateway that does not use the match cache.</p>
+     *
+     * <p>The request is driven through the plugin, so the whole matching path runs.
+     * The assertion is on the generation read itself and not on the key: the read is
+     * what the key needs, so a read that never happens means a key that was never
+     * built.</p>
+     */
+    @Test
+    public void testACacheDisabledGatewayNeverReadsTheGeneration() {
+        final ShenyuConfig config = new ShenyuConfig();
+        config.getSelectorMatchCache().getCache().setEnabled(Boolean.FALSE);
+        config.getRuleMatchCache().getCache().setEnabled(Boolean.FALSE);
+        final StaticApplicationContext context = new StaticApplicationContext();
+        final ApplicationContext previous = SpringBeanUtils.getInstance().getApplicationContext();
+        context.getBeanFactory().registerSingleton("shenyuConfig", config);
+        SpringBeanUtils.getInstance().setApplicationContext(context);
+        try {
+            cache.cachePluginData(pluginData());
+            cache.cacheSelectData(selectorData());
+            cache.cacheRuleData(ruleData());
+
+            final BaseDataCache spy = Mockito.spy(cache);
+            try (MockedStatic<BaseDataCache> mocked = mockStatic(BaseDataCache.class, CALLS_REAL_METHODS)) {
+                mocked.when(BaseDataCache::getInstance).thenReturn(spy);
+
+                cacheDisabledPlugin.execute(MockServerWebExchange.from(MockServerHttpRequest.get("/api/orders")),
+                        exchange -> Mono.empty()).block();
+            }
+            Mockito.verify(spy, Mockito.never()).getVersion();
+        } finally {
+            SpringBeanUtils.getInstance().setApplicationContext(previous);
+            context.close();
+        }
+    }
+
+    /**
+     * Cleaning the selectors takes the child rules with them.
+     *
+     * <p>The rules are read from the rule map and not from the match cache, so a rule
+     * left behind would still be matched for a selector id whose selector no longer
+     * exists. A selector that is added again later with the same id would then match
+     * the rules of the selector it replaced.</p>
+     */
+    @Test
+    public void testCleaningTheSelectorsTakesTheChildRulesWithThem() {
+        cache.cacheSelectData(selectorData());
+        cache.cacheRuleData(ruleData());
+        assertNotNull(cache.obtainRuleData(SELECTOR_ID), "the rule must be cached before the clean");
+
+        cache.cleanSelectorData();
+
+        assertNull(cache.obtainRuleData(SELECTOR_ID),
+                "the child rules of a cleaned selector must not survive");
+    }
+
+
+    /**
+     * Removing a plugin through the helper a caller outside this class uses moves the
+     * generation.
+     *
+     * <p>The helper is not the public wrapper, so a removal that goes through it
+     * directly must move the generation as well. A removal that does not move it
+     * leaves a match result that was computed against the removed plugin reachable
+     * under the same key.</p>
+     */
+    @Test
+    public void testRemovingAPluginThroughTheHelperMovesTheGeneration() {
+        cache.cachePluginData(pluginData());
+        final long before = cache.getVersion();
+
+        cache.removePluginIfPresent(pluginData());
+
+        assertTrue(cache.getVersion() > before,
+                "removing a plugin through the helper must move the configuration generation");
+    }
+
 
     /**
      * A configuration change moves the generation.
@@ -136,7 +254,7 @@ public final class MatchCacheGenerationTest {
         cache.cacheRuleData(ruleData());
         assertNotNull(cache.obtainRuleData(SELECTOR_ID), "the rule must be cached before the snapshot");
 
-        removeSelectDataBatch(List.of(selectorData()));
+        cache.removeSelectDataBatch(List.of(selectorData()));
 
         assertNull(cache.obtainRuleData(SELECTOR_ID),
                 "the child rules of a removed selector must not survive the batch removal");
@@ -153,7 +271,7 @@ public final class MatchCacheGenerationTest {
         cache.cacheRuleData(ruleData());
 
         final long before = cache.getVersion();
-        removeSelectDataBatch(List.of(selectorData()));
+        cache.removeSelectDataBatch(List.of(selectorData()));
 
         assertTrue(cache.getVersion() > before,
                 "the batch removal must move the configuration generation");
@@ -168,7 +286,7 @@ public final class MatchCacheGenerationTest {
         cache.cacheSelectData(selectorData());
 
         final long before = cache.getVersion();
-        removeSelectDataBatch(List.of(new SelectorData()));
+        cache.removeSelectDataBatch(List.of(new SelectorData()));
 
         assertTrue(cache.getVersion() > before,
                 "the batch removal must move the configuration generation");
@@ -185,14 +303,27 @@ public final class MatchCacheGenerationTest {
     @Test
     public void testAMatchCacheEntryIsNotReadableUnderTheNextGeneration() {
         final String path = "/api/orders";
-        MatchDataCache.getInstance().cacheRuleData(SELECTOR_ID, path, ruleData(), 8, 128, 60000L);
-        assertNotNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN_NAME, SELECTOR_ID, path),
+        // The key is built the way the plugin builds it: the generation, then the path.
+        // A key that does not carry the generation is a different key, so the assertion
+        // below would hold even without the generation.
+        final String keyUnderOldGeneration = pluginCacheKey(path);
+        MatchDataCache.getInstance().cacheRuleData(SELECTOR_ID, keyUnderOldGeneration, ruleData(), 8, 128, 60000L);
+        assertNotNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN_NAME, SELECTOR_ID, keyUnderOldGeneration),
                 "the entry must be readable under the generation it was written in");
 
         cache.cacheSelectData(selectorData());
 
-        assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN_NAME, SELECTOR_ID, path + ":1"),
-                "an entry written under an older generation must not be readable under the next one");
+        final String keyUnderNewGeneration = pluginCacheKey(path);
+        assertNotEquals(keyUnderOldGeneration, keyUnderNewGeneration,
+                "the configuration change must have moved the key");
+        // The old entry is still in the cache and stays there until its TTL ends. What
+        // the generation guarantees is that a request that computes the key now never
+        // reaches it: the request reads and writes the key of the current generation,
+        // and the old key is a different key.
+        assertNotNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN_NAME, SELECTOR_ID, keyUnderOldGeneration),
+                "the entry itself stays in the cache until its TTL ends");
+        assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN_NAME, SELECTOR_ID, keyUnderNewGeneration),
+                "the entry written under the old generation must not be readable under the new one");
     }
 
     /**
@@ -237,12 +368,30 @@ public final class MatchCacheGenerationTest {
         dangling.setId("DANGLING_RULE_ID");
         dangling.setSelectorId("");
         cache.cacheRuleData(dangling);
+        // The same rule id is also cached under a real selector bucket, so a removal
+        // that only cleared the blank bucket would leave this one behind.
+        final RuleData underRealSelector = ruleData();
+        underRealSelector.setId("DANGLING_RULE_ID");
+        underRealSelector.setSelectorId(SELECTOR_ID);
+        cache.cacheRuleData(underRealSelector);
+        // A rule of another id must survive the sweep.
+        final RuleData unrelated = ruleData();
+        unrelated.setId("UNRELATED_RULE_ID");
+        unrelated.setSelectorId(SELECTOR_ID);
+        cache.cacheRuleData(unrelated);
         assertNotNull(cache.obtainRuleData(""), "the dangling rule must be cached before the removal");
+        assertNotNull(cache.obtainRuleData(SELECTOR_ID), "the rules must be cached before the removal");
 
         cache.removeRuleData(dangling);
 
         assertNull(cache.obtainRuleData(""),
                 "removing a dangling rule must sweep every selector bucket");
+        final List<RuleData> remaining = cache.obtainRuleData(SELECTOR_ID);
+        assertNotNull(remaining, "the bucket of the real selector must survive the sweep");
+        assertTrue(remaining.stream().noneMatch(rule -> "DANGLING_RULE_ID".equals(rule.getId())),
+                "the swept rule id must be gone from every bucket");
+        assertTrue(remaining.stream().anyMatch(rule -> "UNRELATED_RULE_ID".equals(rule.getId())),
+                "the sweep must not remove a rule of another id");
     }
 
     /**
@@ -303,15 +452,34 @@ public final class MatchCacheGenerationTest {
     }
 
     /**
-     * Calls the package-private batch removal, which is not part of the public API.
+     * Build the key the plugin uses, by calling the plugin's own key builder.
      *
-     * @param selectors the selectors to remove
+     * @param path the request path
+     * @return the match cache key
      */
-    private void removeSelectDataBatch(final List<SelectorData> selectors) {
+    /**
+     * The match cache key that the plugin writes carries the configuration generation.
+     *
+     * <p>The plugin builds the key itself, and the key is the only thing that keeps a
+     * result computed against a replaced configuration from being read again. This
+     * test reads the key the plugin writes, so it fails when the generation is removed
+     * from the key, which a test that builds its own key cannot detect.</p>
+     */
+    @Test
+    public void testTheKeyThePluginWritesCarriesTheGeneration() {
+        final String path = "/api/orders";
+        final long generation = cache.getVersion();
+        final String key = pluginCacheKey(path);
+
+        assertEquals(generation + ":" + path, key,
+                "the key the plugin writes must carry the current configuration generation");
+    }
+
+    private String pluginCacheKey(final String path) {
         try {
-            final Method method = BaseDataCache.class.getDeclaredMethod("removeSelectDataBatch", List.class);
+            final Method method = AbstractShenyuPlugin.class.getDeclaredMethod("matchCacheKey", String.class);
             method.setAccessible(true);
-            method.invoke(cache, selectors);
+            return (String) method.invoke(cacheDisabledPlugin, path);
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
@@ -335,6 +503,8 @@ public final class MatchCacheGenerationTest {
                 .name(SELECTOR_ID)
                 .pluginName(PLUGIN_NAME)
                 .enabled(true)
+                .logged(false)
+                .continued(true)
                 .type(0)
                 .matchMode(0)
                 .sort(0)

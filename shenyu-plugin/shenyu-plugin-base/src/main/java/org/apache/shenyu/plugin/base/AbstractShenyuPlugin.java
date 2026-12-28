@@ -105,12 +105,6 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             return chain.execute(exchange);
         }
         final String path = getRawPath(exchange);
-        // The configuration generation is read once and put into every match cache key
-        // this request writes. A configuration change increments the generation, so a
-        // request that finishes on the old configuration writes an entry under the old
-        // generation, and that entry can never be read again: every later request uses a
-        // higher generation and therefore a different key.
-        final String generation = BaseDataCache.getInstance().getVersion() + ":";
         // The snapshot carries the selector list and the index built from it. Taking it
         // once means the list and the index always come from the same configuration
         // state, so a concurrent reload cannot pair a new index with an old list.
@@ -121,7 +115,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
                     CacheResolution.NOT_CONSULTED, CacheResolution.NOT_CONSULTED);
             return handleSelectorIfNull(pluginName, exchange, chain);
         }
-        SelectorData selectorData = obtainSelectorDataCacheIfEnabled(generation + path);
+        SelectorData selectorData = obtainSelectorDataCacheIfEnabled(path);
         CacheResolution selectorCache = Objects.nonNull(selectorData) ? CacheResolution.POSITIVE_HIT
                 : cacheResolution(selectorMatchConfig.getCache().getEnabled());
         // handle Selector
@@ -131,7 +125,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             return handleSelectorIfNull(pluginName, exchange, chain);
         }
         if (Objects.isNull(selectorData)) {
-            selectorData = defaultMatchSelector(exchange, candidates(snapshot, exchange), selectors, generation + path);
+            selectorData = defaultMatchSelector(exchange, candidates(snapshot, exchange), selectors, path);
             if (Objects.isNull(selectorData)) {
                 reportDecision(Decision.SELECTOR_UNMATCHED, null, null, false,
                         selectorCache, CacheResolution.NOT_CONSULTED);
@@ -145,7 +139,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
                     selectorCache, CacheResolution.NOT_CONSULTED);
             return executeWithCachePolicy(exchange, chain, selectorData, defaultRuleData(selectorData));
         }
-        return matchRuleAndExecute(exchange, chain, pluginName, selectors, generation + path, selectorData, selectorCache);
+        return matchRuleAndExecute(exchange, chain, pluginName, selectors, path, selectorData, selectorCache);
     }
 
     /**
@@ -155,7 +149,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
      * @param chain the chain
      * @param pluginName the plugin name
      * @param selectors the plugin's selectors
-     * @param path the match cache key, which carries the configuration generation
+     * @param path the request path, from which the match cache key is derived
      * @param selectorData the selected selector
      * @param selectorCache how the selector was resolved
      * @return the completion of the plugin execution
@@ -318,11 +312,31 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
     }
     
     private SelectorData obtainSelectorDataCacheIfEnabled(final String path) {
-        return selectorMatchConfig.getCache().getEnabled() ? MatchDataCache.getInstance().obtainSelectorData(named(), path) : null;
+        // The key is built here and not at the call site, so a gateway that runs with the
+        // cache off reads no generation and builds no key.
+        return selectorMatchConfig.getCache().getEnabled()
+                ? MatchDataCache.getInstance().obtainSelectorData(named(), matchCacheKey(path)) : null;
     }
     
     private RuleData obtainRuleDataCacheIfEnabled(final String selectorId, final String path) {
-        return ruleMatchConfig.getCache().getEnabled() ? MatchDataCache.getInstance().obtainRuleData(named(), selectorId, path) : null;
+        return ruleMatchConfig.getCache().getEnabled()
+                ? MatchDataCache.getInstance().obtainRuleData(named(), selectorId, matchCacheKey(path)) : null;
+    }
+
+    /**
+     * Build the match cache key, which carries the configuration generation.
+     *
+     * <p>A match result is computed against a configuration that existed at a particular
+     * moment. The key carries the generation of that configuration, so a configuration
+     * change moves the key and a result computed against the previous configuration can
+     * never be read again. The rule cache adds the selector id to this path itself, so
+     * both caches use the same path part.</p>
+     *
+     * @param path the request path
+     * @return the match cache key
+     */
+    private String matchCacheKey(final String path) {
+        return BaseDataCache.getInstance().getVersion() + ":" + path;
     }
 
     private void cacheSelectorData(final String path, final SelectorData selectorData) {
@@ -516,7 +530,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
      * @param exchange the exchange
      * @param candidates the candidates the winner is chosen from
      * @param allSelectors the plugin's complete selector list
-     * @param path the request path
+     * @param path the request path, from which the match cache key is derived
      * @return the matching selector, or {@code null}
      */
     private SelectorData defaultMatchSelector(final ServerWebExchange exchange, final List<SelectorData> candidates,
@@ -526,11 +540,14 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         if (Boolean.FALSE.equals(selectorMatchConfig.getCache().getEnabled())) {
             return selectorData;
         }
+        // The key is built here, after the cache-off exit, so a gateway that runs with the
+        // cache off reads no generation and builds no key.
+        final String cacheKey = matchCacheKey(path);
         if (Objects.nonNull(selectorData)) {
             // cache selector data
             if (matchSelectorPair.getLeft() && allSelectors.stream().filter(SelectorData::getEnabled)
                     .allMatch(selector -> !Boolean.TRUE.equals(selector.getMatchRestful()) && pathOnlyConditions(selector.getConditionList()))) {
-                cacheSelectorData(path, selectorData);
+                cacheSelectorData(cacheKey, selectorData);
             }
             return selectorData;
         } else {
@@ -538,30 +555,42 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             // enabled candidate is decided by the path.
             if (matchSelectorPair.getLeft() && pathOnlySelectorSet(allSelectors)) {
                 SelectorData emptySelectorData = SelectorData.builder().pluginName(named()).build();
-                cacheSelectorData(path, emptySelectorData);
+                cacheSelectorData(cacheKey, emptySelectorData);
             }
             return null;
         }
     }
     
+    /**
+     * Match the rules of a selector and cache the result when the cache is enabled.
+     *
+     * @param exchange the exchange
+     * @param rules the rules of the selected selector
+     * @param selectorId the selected selector id
+     * @param path the request path, from which the match cache key is derived
+     * @return the matching rule, or {@code null}
+     */
     private RuleData defaultMatchRule(final ServerWebExchange exchange, final List<RuleData> rules, final String selectorId, final String path) {
         Pair<Boolean, RuleData> matchRulePair = matchRule(exchange, rules);
         RuleData ruleData = matchRulePair.getRight();
         if (Boolean.FALSE.equals(ruleMatchConfig.getCache().getEnabled())) {
             return ruleData;
         }
+        // The key is built here, after the cache-off exit, so a gateway that runs with the
+        // cache off reads no generation and builds no key.
+        final String cacheKey = matchCacheKey(path);
         if (Objects.nonNull(ruleData)) {
             // cache rule data
             if (matchRulePair.getLeft() && rules.stream().filter(RuleData::getEnabled)
                     .allMatch(rule -> !Boolean.TRUE.equals(rule.getMatchRestful()) && pathOnlyConditions(rule.getConditionDataList()))) {
-                cacheRuleData(selectorId, path, ruleData);
+                cacheRuleData(selectorId, cacheKey, ruleData);
             }
             return ruleData;
         } else {
             // Selector identity is in the key; all rule candidates must still be path-only.
             if (matchRulePair.getLeft() && pathOnlyRuleSet(rules)) {
                 RuleData emptyRuleData = RuleData.builder().pluginName(named()).selectorId(selectorId).build();
-                cacheRuleData(selectorId, path, emptyRuleData);
+                cacheRuleData(selectorId, cacheKey, emptyRuleData);
             }
             return null;
         }

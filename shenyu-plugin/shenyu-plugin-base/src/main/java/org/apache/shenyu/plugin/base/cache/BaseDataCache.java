@@ -282,6 +282,12 @@ public final class BaseDataCache {
      * @return the number of cached rows actually removed
      */
     int removeSelectDataBatch(final List<SelectorData> selectorDataList) {
+        // The generation moves even when the batch carries no usable row, because the
+        // caller asked for a removal. A match cache entry is indexed by the request
+        // path and not by the selector id, so an entry that holds a selector which is
+        // already gone from the selector cache is still reachable until the generation
+        // moves.
+        bumpVersion();
         if (selectorDataList.isEmpty()) {
             return 0;
         }
@@ -375,7 +381,25 @@ public final class BaseDataCache {
     }
 
     boolean removeRuleIfPresent(final RuleData data) {
-        return Objects.nonNull(data) && removeRules(data.getSelectorId(), row -> Objects.equals(row.getId(), data.getId())) > 0;
+        if (Objects.isNull(data)) {
+            return false;
+        }
+        // A rule without a selector id may be present in any selector bucket, because
+        // the rule id is what identifies it and the selector id is what it was cached
+        // under. The removal therefore sweeps every bucket, the same way the removal
+        // of a selector without a plugin name does.
+        if (StringUtils.isBlank(data.getSelectorId())) {
+            return removeDanglingRules(data.getId()) > 0;
+        }
+        return removeRules(data.getSelectorId(), row -> Objects.equals(row.getId(), data.getId())) > 0;
+    }
+
+    private int removeDanglingRules(final String ruleId) {
+        int removed = 0;
+        for (String selectorId : ruleMap.keySet()) {
+            removed += removeRules(selectorId, row -> Objects.equals(row.getId(), ruleId));
+        }
+        return removed;
     }
 
     /**
@@ -436,6 +460,9 @@ public final class BaseDataCache {
      * @return the number of cached rows actually removed
      */
     int removeRuleDataBatch(final List<RuleData> ruleDataList) {
+        // The generation moves even when the batch carries no usable row, because the
+        // caller asked for a removal.
+        bumpVersion();
         if (ruleDataList.isEmpty()) {
             return 0;
         }
