@@ -58,13 +58,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.web.context.WebServerInitializedEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.http.HttpStatus;
 import org.springframework.util.Assert;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.io.IOException;
-import java.net.HttpURLConnection;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -344,7 +344,7 @@ public class HttpSyncDataService implements SyncDataService {
     }
 
     private void discardRejectedToken(final Request request, final Response response) {
-        if (response.code() == HttpURLConnection.HTTP_UNAUTHORIZED) {
+        if (response.code() == HttpStatus.UNAUTHORIZED.value()) {
             accessTokenManager.discard(request.header(Constants.X_ACCESS_TOKEN));
         }
     }

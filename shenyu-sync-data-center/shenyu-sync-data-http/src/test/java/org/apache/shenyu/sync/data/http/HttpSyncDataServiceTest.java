@@ -71,12 +71,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.absent;
 import static com.github.tomakehurst.wiremock.client.WireMock.any;
+import static com.github.tomakehurst.wiremock.client.WireMock.anyRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.moreThanOrExactly;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
-import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options;
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -114,6 +114,8 @@ public final class HttpSyncDataServiceTest {
 
     private HttpSyncDataService httpSyncDataService;
 
+    private AccessTokenManager accessTokenManager;
+
     private ShenyuConfig shenyuConfig;
 
     @BeforeEach
@@ -128,7 +130,7 @@ public final class HttpSyncDataServiceTest {
         wireMockServer.stubFor(post(urlPathEqualTo("/platform/login"))
                 .willReturn(aResponse()
                         .withHeader(HttpHeaders.CONTENT_TYPE, ContentType.APPLICATION_JSON.toString())
-                        .withBody(this.mockLoginResponseJson())
+                        .withBody(this.mockLoginResponseJson("token"))
                         .withStatus(200))
         );
         wireMockServer.stubFor(get(urlPathEqualTo("/configs/fetch"))
@@ -172,7 +174,7 @@ public final class HttpSyncDataServiceTest {
                 .writeTimeout(Duration.ofMillis(Objects.isNull(httpConfig.getWriteTimeout()) ? (int) HttpConstants.CLIENT_POLLING_WRITE_TIMEOUT : httpConfig.getWriteTimeout()))
                 .build();
 
-        AccessTokenManager accessTokenManager = new AccessTokenManager(okHttpClient, httpConfig);
+        this.accessTokenManager = new AccessTokenManager(okHttpClient, httpConfig);
         this.httpSyncDataService = new HttpSyncDataService(httpConfig, pluginDataSubscriber, new OkHttpClient(),
                 Collections.singletonList(metaDataSubscriber), Collections.singletonList(authDataSubscriber), Collections.singletonList(proxySelectorDataSubscriber),
                 Collections.singletonList(discoveryUpstreamDataSubscriber),
@@ -187,6 +189,7 @@ public final class HttpSyncDataServiceTest {
         } catch (Exception e) {
             LOG.error(e.getMessage(), e);
         }
+        accessTokenManager.close();
         AtomicBoolean running = (AtomicBoolean) ReflectionTestUtils.getField(httpSyncDataService, "RUNNING");
         assertFalse(Objects.requireNonNull(running).get());
         wireMockServer.stop();
@@ -282,22 +285,32 @@ public final class HttpSyncDataServiceTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"/configs/listener, 401, 2", "/configs/fetch, 401, 2", "/configs/listener, 500, 1", "/configs/fetch, 500, 1"})
-    void aTokenRejectedByTheAdminIsReplaced(final String path, final int status, final int logins) {
+    @CsvSource({"/configs/listener, 401, new-token", "/configs/fetch, 401, new-token", "/configs/listener, 500, token", "/configs/fetch, 500, token"})
+    void aTokenRejectedByTheAdminIsReplaced(final String path, final int status, final String nextToken) {
         startService(false);
         httpSyncDataService.close();
-        wireMockServer.stubFor(any(urlPathEqualTo(path)).atPriority(1).willReturn(aResponse().withStatus(status)));
-
-        if (path.endsWith("listener")) {
-            assertThrows(ShenyuException.class, () -> ReflectionTestUtils.invokeMethod(httpSyncDataService, "doLongPolling", getMockServerUrl(), ConfigLifecycleRecorder.Channel.NONE));
-        } else {
-            assertThrows(ShenyuException.class, () -> ReflectionTestUtils.invokeMethod(httpSyncDataService, "doFetchGroupConfig", getMockServerUrl(),
-                    ConfigLifecycleRecorder.Channel.NONE, new ConfigGroupEnum[] {ConfigGroupEnum.PLUGIN}));
-        }
+        wireMockServer.stubFor(post(urlPathEqualTo("/platform/login")).atPriority(1).willReturn(aResponse()
+                .withHeader(HttpHeaders.CONTENT_TYPE, ContentType.APPLICATION_JSON.toString()).withBody(this.mockLoginResponseJson("new-token"))));
+        StubMapping failure = wireMockServer.stubFor(any(urlPathEqualTo(path)).atPriority(1).willReturn(aResponse().withStatus(status)));
+        assertThrows(ShenyuException.class, () -> requestConfigs(path));
         // the scheduled refresh of the token calls the same method
-        ((AccessTokenManager) Objects.requireNonNull(ReflectionTestUtils.getField(httpSyncDataService, "accessTokenManager"))).login();
+        accessTokenManager.login();
+        wireMockServer.removeStub(failure);
+        wireMockServer.resetRequests();
 
-        wireMockServer.verify(logins, postRequestedFor(urlPathEqualTo("/platform/login")));
+        requestConfigs(path);
+
+        assertEquals(nextToken, accessTokenManager.getAccessToken());
+        wireMockServer.verify(moreThanOrExactly(1), anyRequestedFor(urlPathEqualTo(path)).withHeader(Constants.X_ACCESS_TOKEN, equalTo(nextToken)));
+    }
+
+    private void requestConfigs(final String path) {
+        if (path.endsWith("listener")) {
+            ReflectionTestUtils.invokeMethod(httpSyncDataService, "doLongPolling", getMockServerUrl(), ConfigLifecycleRecorder.Channel.NONE);
+        } else {
+            ReflectionTestUtils.invokeMethod(httpSyncDataService, "doFetchGroupConfig", getMockServerUrl(),
+                    ConfigLifecycleRecorder.Channel.NONE, new ConfigGroupEnum[] {ConfigGroupEnum.PLUGIN});
+        }
     }
 
     private void assertLongPollingResponseIgnored(final String responseBody) {
@@ -355,10 +368,10 @@ public final class HttpSyncDataServiceTest {
     }
 
     // mock configs fetch api response
-    private String mockLoginResponseJson() {
+    private String mockLoginResponseJson(final String token) {
         Map<String, Object> result = new HashMap<>();
         Map<String, Object> data = new HashMap<>();
-        data.put("token", "token");
+        data.put("token", token);
         data.put("expiredTime", 24 * 60 * 60 * 1000);
         result.put("data", data);
         result.put("code", CommonErrorCode.SUCCESSFUL);
