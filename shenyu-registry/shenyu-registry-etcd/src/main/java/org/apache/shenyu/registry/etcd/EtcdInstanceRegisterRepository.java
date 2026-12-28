@@ -52,8 +52,6 @@ public class EtcdInstanceRegisterRepository implements ShenyuInstanceRegisterRep
 
     private static final Logger LOGGER = LoggerFactory.getLogger(EtcdInstanceRegisterRepository.class);
 
-    private static final String SEPARATOR = "/";
-
     private EtcdClient client;
 
     private final Multimap<String, Watch.Watcher> watchCache = ArrayListMultimap.create();
@@ -85,7 +83,7 @@ public class EtcdInstanceRegisterRepository implements ShenyuInstanceRegisterRep
 
     @Override
     public List<InstanceEntity> selectInstances(final String selectKey) {
-        final String prefix = toPrefix(InstancePathConstants.buildInstanceParentPath(selectKey));
+        final String prefix = toPrefix(buildInstancePath(selectKey));
         return client.getKeysMapByPrefix(prefix).values().stream().map(x -> {
             InstanceEntity instanceEntity = GsonUtils.getInstance().fromJson(x, InstanceEntity.class);
             instanceEntity.setUri(getURI(x, instanceEntity.getPort(), instanceEntity.getHost()));
@@ -105,7 +103,7 @@ public class EtcdInstanceRegisterRepository implements ShenyuInstanceRegisterRep
     @Override
     public void watchInstances(final String watchKey, final ChangedEventListener listener) {
         try {
-            final String prefix = toPrefix(watchKey);
+            final String prefix = toPrefix(buildInstancePath(watchKey));
             Map<String, String> serverNodes = client.getKeysMapByPrefix(prefix);
             serverNodes.forEach((k, v) -> listener.onEvent(k, v, ChangedEventListener.Event.ADDED));
             final Watch.Watcher watcher = this.client.watchKeyChanges(prefix, Watch.listener(response -> {
@@ -158,8 +156,12 @@ public class EtcdInstanceRegisterRepository implements ShenyuInstanceRegisterRep
         return String.join(Constants.COLONS, host, Integer.toString(port));
     }
 
+    private static String buildInstancePath(final String key) {
+        return key.startsWith(InstancePathConstants.SEPARATOR) ? key : InstancePathConstants.buildInstanceParentPath(key);
+    }
+
     private static String toPrefix(final String path) {
-        return path.endsWith(SEPARATOR) ? path : path + SEPARATOR;
+        return path.endsWith(InstancePathConstants.SEPARATOR) ? path : path + InstancePathConstants.SEPARATOR;
     }
 
     @Override

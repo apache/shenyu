@@ -41,6 +41,7 @@ import org.mockito.MockedStatic;
 
 import java.lang.reflect.Field;
 import java.net.URI;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -160,10 +161,12 @@ public final class EtcdInstanceRegisterRepositoryTest {
      */
     @Test
     public void testSelectInstancesDoesNotCreateWatcher() {
-        assertTrue(repository.selectInstances("shenyu-test").isEmpty());
-        assertTrue(repository.selectInstances("shenyu-test").isEmpty());
-
-        verify(etcdClient, times(2)).getKeysMapByPrefix(InstancePathConstants.buildInstanceParentPath("shenyu-test") + "/");
+        String servicePath = InstancePathConstants.buildInstanceParentPath("shenyu-test");
+        for (String selectKey : Arrays.asList("shenyu-test", servicePath)) {
+            assertTrue(repository.selectInstances(selectKey).isEmpty());
+            assertTrue(repository.selectInstances(selectKey).isEmpty());
+        }
+        verify(etcdClient, times(4)).getKeysMapByPrefix(servicePath + "/");
         verify(etcdClient, never()).watchKeyChanges(anyString(), any(Watch.Listener.class));
     }
 
@@ -213,7 +216,8 @@ public final class EtcdInstanceRegisterRepositoryTest {
     }
 
     /**
-     * Test selecting instances preserves an explicit watcher and its notifications.
+     * Test selecting instances preserves an explicit watcher and its notifications even when
+     * both methods receive the full register path sent by the client.
      */
     @Test
     public void testSelectInstancesPreservesExplicitWatcher() {
@@ -223,9 +227,10 @@ public final class EtcdInstanceRegisterRepositoryTest {
         when(etcdClient.watchKeyChanges(eq(key + "/"), any(Watch.Listener.class))).thenReturn(watcher);
 
         repository.watchInstances(key, listener);
-        repository.selectInstances("shenyu-test");
+        assertTrue(repository.selectInstances(key).isEmpty());
         ArgumentCaptor<Watch.Listener> captor = ArgumentCaptor.forClass(Watch.Listener.class);
         verify(etcdClient).watchKeyChanges(eq(key + "/"), captor.capture());
+        verify(etcdClient, times(2)).getKeysMapByPrefix(key + "/");
         verify(watcher, never()).close();
         String node = key + "/shenyu-host:9195";
         String value = "instance-data";
@@ -244,16 +249,7 @@ public final class EtcdInstanceRegisterRepositoryTest {
      */
     @Test
     public void testSelectInstancesIgnoresSiblingServiceWithSameNamePrefix() {
-        when(etcdClient.getKeysMapByPrefix(anyString())).thenAnswer(invocation -> {
-            String prefix = invocation.getArgument(0);
-            Map<String, String> matched = new HashMap<>();
-            etcdBroker.forEach((key, value) -> {
-                if (key.startsWith(prefix)) {
-                    matched.put(key, value);
-                }
-            });
-            return matched;
-        });
+        stubPrefixLookup();
 
         InstanceEntity sibling = InstanceEntity.builder()
                 .appName("orders-v2")
@@ -284,26 +280,80 @@ public final class EtcdInstanceRegisterRepositoryTest {
     }
 
     /**
+     * Test both methods treat a bare service name and the full register path the same way.
+     */
+    @Test
+    public void testSelectAndWatchAcceptBareNameAndFullRegisterPath() {
+        stubPrefixLookup();
+        String servicePath = InstancePathConstants.buildInstanceParentPath("orders");
+        String prefix = servicePath + "/";
+        String targetNode = InstancePathConstants.buildRealNode(servicePath, "127.0.0.1:9195");
+        InstanceEntity target = InstanceEntity.builder()
+                .appName("orders")
+                .host("127.0.0.1")
+                .port(9195)
+                .build();
+        InstanceEntity sibling = InstanceEntity.builder()
+                .appName("orders-v2")
+                .host("127.0.0.1")
+                .port(9196)
+                .build();
+        repository.persistInstance(target);
+        repository.persistInstance(sibling);
+        Watch.Watcher watcher = mock(Watch.Watcher.class);
+        when(etcdClient.watchKeyChanges(eq(prefix), any(Watch.Listener.class))).thenReturn(watcher);
+
+        for (String key : Arrays.asList("orders", servicePath)) {
+            List<InstanceEntity> instances = repository.selectInstances(key);
+            assertEquals(1, instances.size());
+            assertEquals(9195, instances.get(0).getPort());
+
+            ChangedEventListener listener = mock(ChangedEventListener.class);
+            repository.watchInstances(key, listener);
+            verify(listener).onEvent(targetNode, GsonUtils.getInstance().toJson(target), ChangedEventListener.Event.ADDED);
+            repository.unWatchInstances(key);
+        }
+        verify(etcdClient, times(4)).getKeysMapByPrefix(prefix);
+        verify(etcdClient, times(2)).watchKeyChanges(eq(prefix), any(Watch.Listener.class));
+        verify(watcher, times(2)).close();
+    }
+
+    /**
      * Test the watch prefix does not include sibling services sharing the same name prefix.
      */
     @Test
     public void testWatchInstancesUsesServiceScopedPrefix() {
         String parentPath = InstancePathConstants.buildInstanceParentPath("orders");
+        String prefix = parentPath + "/";
         String node = InstancePathConstants.buildRealNode(parentPath, "127.0.0.1:9195");
         Map<String, String> serverNodes = new HashMap<>();
         serverNodes.put(node, "orders-data");
-        when(etcdClient.getKeysMapByPrefix(parentPath + "/")).thenReturn(serverNodes);
+        when(etcdClient.getKeysMapByPrefix(prefix)).thenReturn(serverNodes);
         Watch.Watcher watcher = mock(Watch.Watcher.class);
-        when(etcdClient.watchKeyChanges(eq(parentPath + "/"), any(Watch.Listener.class))).thenReturn(watcher);
-        ChangedEventListener listener = mock(ChangedEventListener.class);
+        when(etcdClient.watchKeyChanges(eq(prefix), any(Watch.Listener.class))).thenReturn(watcher);
 
-        repository.watchInstances(parentPath, listener);
+        for (String key : Arrays.asList("orders", parentPath)) {
+            ChangedEventListener listener = mock(ChangedEventListener.class);
+            repository.watchInstances(key, listener);
+            verify(listener).onEvent(node, "orders-data", ChangedEventListener.Event.ADDED);
+            repository.unWatchInstances(key);
+        }
 
-        verify(etcdClient).getKeysMapByPrefix(parentPath + "/");
-        verify(etcdClient).watchKeyChanges(eq(parentPath + "/"), any(Watch.Listener.class));
-        verify(listener).onEvent(node, "orders-data", ChangedEventListener.Event.ADDED);
+        verify(etcdClient, times(2)).getKeysMapByPrefix(prefix);
+        verify(etcdClient, times(2)).watchKeyChanges(eq(prefix), any(Watch.Listener.class));
+        verify(watcher, times(2)).close();
+    }
 
-        repository.unWatchInstances(parentPath);
-        verify(watcher).close();
+    private void stubPrefixLookup() {
+        when(etcdClient.getKeysMapByPrefix(anyString())).thenAnswer(invocation -> {
+            String prefix = invocation.getArgument(0);
+            Map<String, String> matched = new HashMap<>();
+            etcdBroker.forEach((key, value) -> {
+                if (key.startsWith(prefix)) {
+                    matched.put(key, value);
+                }
+            });
+            return matched;
+        });
     }
 }
