@@ -35,7 +35,6 @@ import org.apache.shenyu.plugin.mcp.server.request.BodyWriterExchange;
 import org.apache.shenyu.plugin.mcp.server.request.ParameterFormatter;
 import org.apache.shenyu.plugin.mcp.server.request.RequestConfig;
 import org.apache.shenyu.plugin.mcp.server.request.RequestConfigHelper;
-import org.apache.shenyu.plugin.mcp.server.response.ShenyuMcpResponseDecorator;
 import org.apache.shenyu.plugin.mcp.server.response.NonCommittingMcpResponseDecorator;
 import org.apache.shenyu.plugin.mcp.server.session.McpSessionHelper;
 import org.slf4j.Logger;
@@ -625,13 +624,14 @@ public class ShenyuToolCallback implements ToolCallback {
     }
 
     /**
-     * Creates appropriate response decorator based on protocol type.
+     * Creates a non-committing response decorator for capturing MCP tool call results while
+     * preserving the existing transport-specific {@code responseTemplate} contract.
      *
      * @param originExchange the original exchange
      * @param sessionId      the session identifier
      * @param responseFuture the response future
      * @param configStr      the configuration string (for response template)
-     * @return the appropriate response decorator
+     * @return the non-committing response decorator
      */
     private ServerHttpResponseDecorator createResponseDecorator(final ServerWebExchange originExchange,
                                                                 final String sessionId,
@@ -640,16 +640,14 @@ public class ShenyuToolCallback implements ToolCallback {
 
         final RequestConfigHelper configHelper = new RequestConfigHelper(configStr);
         final JsonObject responseTemplate = configHelper.getResponseTemplate();
-
-        if (isStreamableHttpProtocol(originExchange)) {
-            LOG.debug("Using non-committing decorator for Streamable HTTP protocol, session: {}", sessionId);
-            return new NonCommittingMcpResponseDecorator(
-                    originExchange.getResponse(), sessionId, responseFuture, responseTemplate);
-        } else {
-            LOG.debug("Using standard decorator for SSE protocol, session: {}", sessionId);
-            return new ShenyuMcpResponseDecorator(
-                    originExchange.getResponse(), sessionId, responseFuture, responseTemplate);
-        }
+        final NonCommittingMcpResponseDecorator.ResponseTemplateMode templateMode =
+                isStreamableHttpProtocol(originExchange)
+                        ? NonCommittingMcpResponseDecorator.ResponseTemplateMode.CONTENT
+                        : NonCommittingMcpResponseDecorator.ResponseTemplateMode.BODY;
+        LOG.debug("Using non-committing MCP response decorator for session: {}, mode: {}",
+                sessionId, templateMode);
+        return new NonCommittingMcpResponseDecorator(
+                originExchange.getResponse(), sessionId, responseFuture, responseTemplate, templateMode);
     }
 
     /**

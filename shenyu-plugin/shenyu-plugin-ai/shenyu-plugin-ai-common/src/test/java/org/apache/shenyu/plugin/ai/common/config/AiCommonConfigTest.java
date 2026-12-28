@@ -31,6 +31,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AiCommonConfigTest {
 
     @Test
+    void onlyAnExplicitBlankProtocolOptsIntoDetection() {
+        AiCommonConfig config = new AiCommonConfig();
+        assertEquals("openai-chat", config.getProtocol());
+
+        AiCommonConfig overlay = new AiCommonConfig();
+        overlay.setProtocol(null);
+        assertEquals("openai-chat", config.mergeWith(overlay).getProtocol());
+        overlay.setProtocol("");
+        assertEquals("", config.mergeWith(overlay).getProtocol());
+    }
+
+    @Test
     void copyConstructorDoesNotShareTheEvaluationRouteSwitch() {
         AiEvaluationRouteConfig route = new AiEvaluationRouteConfig();
         route.setEnabled(true);

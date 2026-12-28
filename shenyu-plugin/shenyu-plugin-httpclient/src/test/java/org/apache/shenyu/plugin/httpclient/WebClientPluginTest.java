@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.httpclient;
 
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.convert.rule.RequestHandle;
 import org.apache.shenyu.common.enums.HeaderUniqueStrategyEnum;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
@@ -30,6 +31,7 @@ import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
+import org.apache.shenyu.plugin.base.utils.DeferredRequestHeader;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -67,6 +69,8 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -196,6 +200,30 @@ public final class WebClientPluginTest {
     }
 
     /**
+     * Test that a byte-like request body streams past maxInMemorySize without aggregation.
+     */
+    @Test
+    public void testByteRequestBodyStreamsBeyondMaxInMemorySize() {
+        final int maxInMemorySize = 4;
+        final WebClientPlugin plugin = new WebClientPlugin(mockWebClientOK(), maxInMemorySize);
+        final DataBuffer body = DefaultDataBufferFactory.sharedInstance
+                .wrap("12345".getBytes(StandardCharsets.UTF_8));
+        final ServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/test")
+                .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .build());
+
+        plugin.doRequest(exchange, HttpMethod.POST.name(), URI.create("/test"), Flux.just(body)).subscribe();
+        final ClientRequest request = captor.getValue();
+        final MockClientHttpRequest outputMessage = new MockClientHttpRequest(HttpMethod.POST, URI.create("/test"));
+        final BodyInserter.Context context = mock(BodyInserter.Context.class);
+        when(context.messageWriters()).thenReturn(Collections.emptyList());
+
+        StepVerifier.create(request.body().insert(outputMessage, context))
+                .verifyComplete();
+        assertEquals("12345", outputMessage.getBodyAsString().block());
+    }
+
+    /**
      * Test that request headers use the configured deduplication strategy.
      */
     @Test
@@ -283,6 +311,103 @@ public final class WebClientPluginTest {
         assertEquals(List.of("first", "last", "last"), exchange.getRequest().getHeaders().get("X-Duplicate"));
         assertFalse(captor.getValue().headers().containsKey(HttpHeaders.HOST));
         assertEquals("preserved", exchange.getResponse().getHeaders().getFirst("X-Gateway"));
+    }
+
+    @Test
+    public void testUpstreamSetCookiePreservesGatewayCookie() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/test").build());
+        exchange.getResponse().getHeaders().add(HttpHeaders.SET_COOKIE, "gateway=1");
+        exchange.getResponse().getHeaders().set("X-Gateway", "keep");
+        ClientResponse response = ClientResponse.create(HttpStatus.OK)
+                .header(HttpHeaders.SET_COOKIE, "upstream=1", "upstream=2")
+                .header("X-Multi", "upstream")
+                .build();
+        when(exchangeFunction.exchange(captor.capture())).thenReturn(Mono.just(response));
+        WebClientPlugin plugin = new WebClientPlugin(WebClient.builder().exchangeFunction(exchangeFunction).build(), Constants.BYTES_PER_MB);
+        StepVerifier.create(plugin.doRequest(exchange, "GET", URI.create("http://upstream.example/test"), Flux.empty()))
+                .expectNextCount(1).verifyComplete();
+        assertEquals(List.of("gateway=1", "upstream=1", "upstream=2"),
+                exchange.getResponse().getHeaders().get(HttpHeaders.SET_COOKIE));
+        assertEquals("keep", exchange.getResponse().getHeaders().getFirst("X-Gateway"));
+        assertEquals(List.of("upstream"), exchange.getResponse().getHeaders().get("X-Multi"));
+    }
+
+    @Test
+    public void testAnyOriginOfTheUpstreamKeepsTheOriginOfTheGateway() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/test").build());
+        exchange.getResponse().getHeaders().setAccessControlAllowOrigin("https://frontend.example");
+        exchange.getResponse().getHeaders().setAccessControlAllowCredentials(true);
+        exchange.getResponse().getHeaders().set(HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS, "GET,POST");
+        ClientResponse response = ClientResponse.create(HttpStatus.OK)
+                .header(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header(HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS, "*")
+                .build();
+        when(exchangeFunction.exchange(captor.capture())).thenReturn(Mono.just(response));
+        WebClientPlugin plugin = new WebClientPlugin(WebClient.builder().exchangeFunction(exchangeFunction).build(), Constants.BYTES_PER_MB);
+        StepVerifier.create(plugin.doRequest(exchange, "GET", URI.create("http://upstream.example/test"), Flux.empty()))
+                .expectNextCount(1).verifyComplete();
+        assertEquals(List.of("https://frontend.example"), exchange.getResponse().getHeaders().get(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN));
+        assertEquals(List.of("true"), exchange.getResponse().getHeaders().get(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS));
+        assertEquals(List.of("GET,POST"), exchange.getResponse().getHeaders().get(HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS));
+    }
+
+    @Test
+    public void testResponseHeaderPolicyRunsOnUpstreamCookiesBeforeGatewayCookieMerge() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/test").build());
+        exchange.getAttributes().put(UniqueHeaderEnum.RESP_UNIQUE_HEADER.getName(), "Set-Cookie");
+        exchange.getAttributes().put(UniqueHeaderEnum.RESP_UNIQUE_HEADER.getStrategy(), HeaderUniqueStrategyEnum.RETAIN_LAST);
+        exchange.getResponse().getHeaders().add(HttpHeaders.SET_COOKIE, "gateway=1");
+        ClientResponse response = ClientResponse.create(HttpStatus.OK)
+                .header(HttpHeaders.SET_COOKIE, "upstream=1", "upstream=2")
+                .build();
+        when(exchangeFunction.exchange(captor.capture())).thenReturn(Mono.just(response));
+        WebClientPlugin plugin = new WebClientPlugin(WebClient.builder().exchangeFunction(exchangeFunction).build(), Constants.BYTES_PER_MB);
+        StepVerifier.create(plugin.doRequest(exchange, "GET", URI.create("http://upstream.example/test"), Flux.empty()))
+                .expectNextCount(1).verifyComplete();
+        assertEquals(List.of("gateway=1", "upstream=2"), exchange.getResponse().getHeaders().get(HttpHeaders.SET_COOKIE));
+    }
+
+    @Test
+    public void testRepeatedDoRequestIsIdempotentForGatewayAndUpstreamCookies() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/test").build());
+        exchange.getResponse().getHeaders().add(HttpHeaders.SET_COOKIE, "gateway=1");
+        ClientResponse first = ClientResponse.create(HttpStatus.OK)
+                .header(HttpHeaders.SET_COOKIE, "attempt=1")
+                .build();
+        ClientResponse second = ClientResponse.create(HttpStatus.OK)
+                .header(HttpHeaders.SET_COOKIE, "attempt=2")
+                .build();
+        when(exchangeFunction.exchange(captor.capture())).thenReturn(Mono.just(first), Mono.just(second));
+        WebClientPlugin plugin = new WebClientPlugin(WebClient.builder().exchangeFunction(exchangeFunction).build(), Constants.BYTES_PER_MB);
+
+        StepVerifier.create(plugin.doRequest(exchange, "GET", URI.create("http://upstream.example/test"), Flux.empty()))
+                .expectNextCount(1).verifyComplete();
+        assertEquals(List.of("gateway=1", "attempt=1"),
+                exchange.getResponse().getHeaders().get(HttpHeaders.SET_COOKIE));
+
+        StepVerifier.create(plugin.doRequest(exchange, "GET", URI.create("http://upstream.example/test"), Flux.empty()))
+                .expectNextCount(1).verifyComplete();
+        assertEquals(List.of("gateway=1", "attempt=2"),
+                exchange.getResponse().getHeaders().get(HttpHeaders.SET_COOKIE));
+    }
+
+    @Test
+    public void testDeferredRequestHeaderModificationAppliedToUpstream() {
+        final MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/test")
+                .header("X-Mode", "original").header("X-Remove", "value").build());
+        RequestHandle.ShenyuRequestHeader header = new RequestHandle().new ShenyuRequestHeader();
+        header.setSetHeaders(Map.of("X-Mode", "rewritten"));
+        header.setAddHeaders(Map.of("X-Added", "added"));
+        header.setRemoveHeaderKeys(Set.of("X-Remove"));
+        DeferredRequestHeader.defer(exchange, header);
+        when(exchangeFunction.exchange(captor.capture())).thenReturn(Mono.just(ClientResponse.create(HttpStatus.OK).build()));
+        WebClientPlugin plugin = new WebClientPlugin(WebClient.builder().exchangeFunction(exchangeFunction).build(), Constants.BYTES_PER_MB);
+        StepVerifier.create(plugin.doRequest(exchange, "GET", URI.create("http://upstream.example/test"), Flux.empty()))
+                .expectNextCount(1).verifyComplete();
+        assertEquals(List.of("rewritten"), captor.getValue().headers().get("X-Mode"));
+        assertEquals(List.of("added"), captor.getValue().headers().get("X-Added"));
+        assertFalse(captor.getValue().headers().containsKey("X-Remove"));
+        assertEquals(List.of("original"), exchange.getRequest().getHeaders().get("X-Mode"));
     }
 
     @Test

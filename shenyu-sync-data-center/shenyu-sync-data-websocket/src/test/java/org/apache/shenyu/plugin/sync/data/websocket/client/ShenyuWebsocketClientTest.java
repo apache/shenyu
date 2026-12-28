@@ -17,8 +17,13 @@
 
 package org.apache.shenyu.plugin.sync.data.websocket.client;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.google.gson.JsonElement;
 import org.apache.shenyu.common.constant.RunningModeConstants;
+import org.apache.shenyu.common.dto.NamespaceConfigRevision;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -36,16 +41,24 @@ import org.apache.shenyu.common.utils.InitialSyncApplication;
 import org.apache.shenyu.plugin.sync.data.websocket.LegacyPluginDataSubscriber;
 import org.apache.shenyu.plugin.sync.data.websocket.handler.WebsocketDataHandler;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Channel;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Delivery;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
+import org.apache.shenyu.sync.data.api.NamespaceRevisionSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.java_websocket.handshake.ServerHandshake;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
@@ -63,6 +76,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -145,6 +159,52 @@ public class ShenyuWebsocketClientTest {
         assertTrue(messages.contains(WebsocketRuleAcknowledgement.RESULT_PREFIX + GsonUtils.getInstance().toJson(expected)));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void trackedRuleReplaySharesOneApplicationWithDiagnostics(final boolean success) {
+        ShenyuWebsocketClient client = spy(shenyuWebsocketClient);
+        List<String> messages = new ArrayList<>();
+        doAnswer(invocation -> messages.add(invocation.getArgument(0))).when(client).send(anyString());
+        doReturn(true).when(client).isOpen();
+        client.onOpen(mock(ServerHandshake.class));
+        Channel channel = mock(Channel.class);
+        Delivery first = mock(Delivery.class);
+        Delivery replay = mock(Delivery.class);
+        setField(client, "channel", channel);
+        doReturn(first, replay).when(channel).begin(ConfigGroupEnum.RULE, DataEventTypeEnum.UPDATE, false);
+        CompletableFuture<Void> completion = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            InitialSyncApplication.register(completion);
+            return null;
+        }).when(pluginDataSubscriber).onRuleSubscribe(any(RuleData.class));
+
+        WebsocketData<RuleData> update = new WebsocketData<>("RULE", "UPDATE",
+                List.of(RuleData.builder().id("tracked-rule").pluginName("divide").build()));
+        for (String updateId : List.of("first", "replay")) {
+            update.setRuleUpdateId(updateId);
+            client.onMessage(GsonUtils.getInstance().toJson(update));
+        }
+        verify(pluginDataSubscriber).onRuleSubscribe(any(RuleData.class));
+        ArgumentCaptor<CompletableFuture<Boolean>> observed = ArgumentCaptor.captor();
+        verify(first).application(observed.capture(), eq(false));
+        verify(replay).application(observed.getValue(), true);
+        verify(first).close();
+        verify(replay).close();
+        assertFalse(observed.getValue().isDone());
+        assertTrue(messages.stream().noneMatch(message -> message.startsWith(WebsocketRuleAcknowledgement.RESULT_PREFIX)));
+
+        if (success) {
+            completion.complete(null);
+        } else {
+            completion.completeExceptionally(new IllegalStateException("rule rejected"));
+        }
+        assertEquals(success, observed.getValue().join());
+        for (String updateId : List.of("first", "replay")) {
+            WebsocketRuleAcknowledgement expected = new WebsocketRuleAcknowledgement(updateId, success);
+            verify(client).send(WebsocketRuleAcknowledgement.RESULT_PREFIX + GsonUtils.getInstance().toJson(expected));
+        }
+    }
+
     @Test
     public void testOnOpen() {
         shenyuWebsocketClient = spy(shenyuWebsocketClient);
@@ -154,6 +214,25 @@ public class ShenyuWebsocketClientTest {
         shenyuWebsocketClient.onOpen(serverHandshake);
         verify(shenyuWebsocketClient).send(DataEventTypeEnum.RUNNING_MODE.name());
         verify(shenyuWebsocketClient).send(DataEventTypeEnum.MYSELF.name());
+    }
+
+    @Test
+    void rejectedAssignmentDoesNotInvalidateTheIndependentInitialSync() throws Exception {
+        AtomicBoolean ready = new AtomicBoolean();
+        InitialSyncState state = new InitialSyncState(ready);
+        NamespaceRevisionSubscriber assignments = mock(NamespaceRevisionSubscriber.class);
+        setField(shenyuWebsocketClient, "initialSyncState", state);
+        setField(shenyuWebsocketClient, "revisionSubscriber", assignments);
+        setField(shenyuWebsocketClient, "revisionTarget", "blue");
+        doThrow(new IllegalArgumentException("invalid revision")).when(assignments).applyNamespaceRevision(any());
+        final String request = state.begin();
+        String event = NamespaceConfigRevision.EVENT_TYPE;
+        shenyuWebsocketClient.onMessage(GsonUtils.getInstance().toJson(Map.of("eventType", event, "target", "green")));
+        verify(assignments, never()).applyNamespaceRevision(any());
+        shenyuWebsocketClient.onMessage(GsonUtils.getInstance().toJson(Map.of("eventType", event, "target", "blue")));
+        verify(assignments).applyNamespaceRevision(any());
+        sendSyncFrame(shenyuWebsocketClient, request, 0, null);
+        assertTrue(ready.get());
     }
 
     @Test
@@ -276,6 +355,36 @@ public class ShenyuWebsocketClientTest {
         String json = GsonUtils.getInstance().toJson(websocketData);
         shenyuWebsocketClient.onMessage(json);
         verify(pluginDataSubscriber).onPluginRefresh(any());
+    }
+
+    @Test
+    void testOnMessageDoesNotLogRawFrame() {
+        List<PluginData> list = new ArrayList<>(1);
+        list.add(PluginData.builder().enabled(true).name("shenyu-plugin-grpc").id("shenyu-plugin-grpc")
+                .config("{\"password\":\"fake-password\"}").build());
+        WebsocketData<PluginData> data = new WebsocketData<>();
+        data.setEventType(DataEventTypeEnum.UPDATE.name());
+        data.setGroupType(ConfigGroupEnum.PLUGIN.name());
+        data.setData(list);
+        String json = GsonUtils.getInstance().toJson(data);
+
+        Logger logger = (Logger) LoggerFactory.getLogger(ShenyuWebsocketClient.class);
+        Level previous = logger.getLevel();
+        logger.setLevel(Level.DEBUG);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.setContext(logger.getLoggerContext());
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            shenyuWebsocketClient.onMessage(json);
+            String logs = appender.list.stream().map(ILoggingEvent::getFormattedMessage).collect(Collectors.joining("\n"));
+            assertFalse(logs.contains("fake-password"), "the raw websocket frame must not be logged");
+            assertTrue(logs.contains("received config message"));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+            logger.setLevel(previous);
+        }
     }
 
     @Test
@@ -708,6 +817,55 @@ public class ShenyuWebsocketClientTest {
     }
 
     // ---------- sync failure recovery tests ----------
+
+    @Test
+    void malformedSyncFrameInvalidatesPendingAttemptWithoutChangingRetryPolicy() {
+        ShenyuWebsocketClient client = createSyncTestClient();
+        Channel channel = mock(Channel.class);
+        InitialSyncState state = new InitialSyncState(new AtomicBoolean(), () -> { }, channel);
+        setField(client, "initialSyncState", state);
+        setField(client, "channel", channel);
+        String id = state.begin();
+        client.onMessage("{\"eventType\":\"INITIAL_SYNC_V1\",\"requestId\":\"" + id + "\",\"sequence\":\"oops\"}");
+        assertTrue(state.needsReconnect());
+        verify(channel).signal(Signal.PARSE_ERROR, 0);
+        verify(channel).signal(Signal.INVALIDATED, 0);
+        verify(client, never()).close();
+    }
+
+    @Test
+    void foreignPluginSnapshotReportsNamespaceMismatchBeforeDispatch() {
+        ShenyuWebsocketClient client = createSyncTestClient();
+        Channel channel = mock(Channel.class);
+        final Delivery delivery = mock(Delivery.class);
+        setField(client, "channel", channel);
+        setField(client, "namespaceId", "ns");
+        doReturn(false).when(client).isOpen();
+        doReturn(delivery).when(channel).begin(ConfigGroupEnum.PLUGIN, DataEventTypeEnum.REFRESH, true);
+        WebsocketData<Object> snapshot = new WebsocketData<>("PLUGIN", "REFRESH", List.of());
+        snapshot.setFullSnapshot(true);
+        snapshot.setNamespaceId("foreign");
+        client.onMessage(GsonUtils.getInstance().toJson(snapshot));
+        verify(delivery).signal(Signal.NAMESPACE_MISMATCH, 0);
+        verify(delivery, never()).signal(Signal.FAILED, 0);
+    }
+
+    @Test
+    void rejectionIsPublishedBeforeRecoveryDisconnects() {
+        ShenyuWebsocketClient client = createSyncTestClient();
+        Channel channel = mock(Channel.class);
+        Delivery delivery = mock(Delivery.class);
+        setField(client, "channel", channel);
+        doReturn(false).when(client).isOpen();
+        doReturn(delivery).when(channel).begin(ConfigGroupEnum.RULE, DataEventTypeEnum.UPDATE, true);
+        WebsocketData<Object> snapshot = new WebsocketData<>("RULE", "UPDATE", List.of());
+        snapshot.setFullSnapshot(true);
+        client.onMessage(GsonUtils.getInstance().toJson(snapshot));
+        var order = org.mockito.Mockito.inOrder(channel, delivery);
+        order.verify(delivery).signal(Signal.SNAPSHOT_EVENT_MISMATCH, 0);
+        order.verify(delivery).close();
+        order.verify(channel).signal(Signal.DISCONNECTED, 0);
+    }
 
     private void sendNamespaceSnapshot(final ShenyuWebsocketClient client, final ConfigGroupEnum group, final Object row) {
         WebsocketData<Object> snapshot =

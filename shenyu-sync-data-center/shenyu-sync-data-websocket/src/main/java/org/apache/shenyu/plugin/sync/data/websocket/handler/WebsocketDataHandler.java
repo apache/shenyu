@@ -28,6 +28,8 @@ import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.utils.DigestUtils;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Delivery;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamDataSubscriber;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
@@ -103,28 +105,36 @@ public class WebsocketDataHandler {
      * @param namespaceId namespace of the established connection
      */
     public void executor(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId) {
-        applyIncremental(type, json, eventType, namespaceId);
+        executor(type, json, eventType, namespaceId, Delivery.NONE);
+    }
+
+    public void executor(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId, final Delivery delivery) {
+        applyIncremental(type, json, eventType, namespaceId, delivery);
     }
 
     /**
-     * Apply an incremental configuration payload and observe subscriber completion.
+     * Observe the same subscriber completion for the delivery and the rule acknowledgement.
      *
      * @param type configuration group
      * @param json configuration rows
      * @param eventType change type
      * @param namespaceId namespace of the established connection
+     * @param delivery lifecycle diagnostics for this frame
      * @return whether the payload was applied
      */
-    public CompletableFuture<Boolean> applyIncremental(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId) {
+    public CompletableFuture<Boolean> applyIncremental(final ConfigGroupEnum type, final String json, final String eventType,
+                                                       final String namespaceId, final Delivery delivery) {
         final String fingerprint = fingerprintOf(json, eventType);
         PayloadApplication previous = lastApplications.get(type);
         if (Objects.nonNull(previous) && previous.matchesAppliedOrPending(fingerprint)) {
+            delivery.application(previous.applied() == APPLIED ? null : previous.applied(), true);
             LOG.info("skip {} event of group {} because the same payload is applied or pending", eventType, type);
             return previous.applied();
         }
         try {
             CompletableFuture<Boolean> result = apply(type, json, eventType, namespaceId);
             lastApplications.put(type, new PayloadApplication(fingerprint, result));
+            delivery.application(result == APPLIED ? null : result, false);
             return result;
         } catch (RuntimeException ex) {
             // The failed payload may have modified the cache before throwing.
@@ -170,7 +180,7 @@ public class WebsocketDataHandler {
                          final String snapshotNamespace, final String connectionNamespace) {
         if (Objects.isNull(snapshotNamespace) || snapshotNamespace.isEmpty()
                 || !snapshotNamespace.equals(connectionNamespace)) {
-            throw new IllegalArgumentException("Snapshot namespace does not match the connection");
+            throw new AbstractDataHandler.SnapshotRejection(Signal.NAMESPACE_MISMATCH, "Snapshot namespace does not match the connection");
         }
         // The snapshot may replace previously applied rows, even if its application fails partway through.
         lastApplications.remove(type);

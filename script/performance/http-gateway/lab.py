@@ -95,14 +95,16 @@ class Lab:
         query = urlencode(dict(currentPage=1, pageSize=100, namespaceId=namespace, **params))
         return self.api("GET", f"/{resource}?{query}")["dataList"]
 
-    def register(self, namespace):
+    def register(self, namespace, app="http-benchmark", context="/bench", rule_name="live"):
         plugins = self.api("GET", "/namespace-plugin/all/" + namespace)
         divide = next(p["id"] for p in plugins if p["name"] == "divide")
-        reg = dict(appName="http-benchmark", contextPath="/bench", rpcType="http",
+        reg = dict(appName=app, contextPath=context, rpcType="http",
                    namespaceId=namespace, host="backend", port=8080)
         self.api("POST", "/shenyu-client/register-metadata",
-                 dict(reg, path="/bench/**", ruleName="live", enabled=True, registerMetaData=False, pluginNames=[]))
-        selectors = wait_for(lambda: self.rows("selector", namespace, name="/bench", pluginId=divide))
+                 dict(reg, path=context + "/**", ruleName=rule_name, enabled=True, registerMetaData=False,
+                      pluginNames=[]))
+        selectors = wait_for(lambda: [s for s in self.rows("selector", namespace, name=context, pluginId=divide)
+                                      if s["name"] == context])
         selector, = selectors
         self.api("POST", "/shenyu-client/register-uri", dict(reg, protocol="http://", eventType="REGISTER"))
         rule, = wait_for(lambda: self.rows("rule", namespace, selectorId=selector["id"]))

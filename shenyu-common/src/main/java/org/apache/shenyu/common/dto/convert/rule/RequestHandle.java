@@ -38,6 +38,13 @@ public class RequestHandle {
 
     private Boolean preserveHost = Boolean.FALSE;
 
+    /**
+     * When true, header modifications are stored on the exchange and applied by the upstream
+     * HTTP client after route selection, so selector and rule conditions still match the
+     * unmodified request headers. Defaults to false (headers are rewritten immediately).
+     */
+    private Boolean deferHeaderModification = Boolean.FALSE;
+
     private HeaderUniqueStrategyEnum requestHeaderUniqueStrategy = HeaderUniqueStrategyEnum.RETAIN_FIRST;
 
     private String requestUniqueHeaders;
@@ -116,6 +123,24 @@ public class RequestHandle {
      */
     public void setPreserveHost(final Boolean preserveHost) {
         this.preserveHost = preserveHost;
+    }
+
+    /**
+     * get deferHeaderModification.
+     *
+     * @return deferHeaderModification
+     */
+    public Boolean getDeferHeaderModification() {
+        return deferHeaderModification;
+    }
+
+    /**
+     * set deferHeaderModification.
+     *
+     * @param deferHeaderModification deferHeaderModification
+     */
+    public void setDeferHeaderModification(final Boolean deferHeaderModification) {
+        this.deferHeaderModification = deferHeaderModification;
     }
 
     /**

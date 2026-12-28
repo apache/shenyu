@@ -28,6 +28,7 @@ import org.apache.shenyu.admin.service.AppAuthService;
 import org.apache.shenyu.admin.service.DiscoveryUpstreamService;
 import org.apache.shenyu.admin.service.MetaDataService;
 import org.apache.shenyu.admin.service.NamespacePluginService;
+import org.apache.shenyu.admin.service.NamespaceRevisionAssignmentService;
 import org.apache.shenyu.admin.service.ProxySelectorService;
 import org.apache.shenyu.admin.service.RuleService;
 import org.apache.shenyu.admin.service.SelectorService;
@@ -40,6 +41,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 
 import java.io.IOException;
 import java.io.StringWriter;
@@ -55,6 +58,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -107,6 +111,8 @@ public class WebsocketDataReconciler implements InitializingBean, DisposableBean
 
     private final AiProxyApiKeyService aiProxyApiKeyService;
 
+    private Predicate<String> managedNamespace = namespace -> false;
+
     /**
      * Digest of the last pushed configuration group, keyed by {@code namespaceId:group}.
      * The cursor is in-memory only: after an admin restart the first cycle pushes a
@@ -139,6 +145,11 @@ public class WebsocketDataReconciler implements InitializingBean, DisposableBean
         this.proxySelectorService = proxySelectorService;
         this.discoveryUpstreamService = discoveryUpstreamService;
         this.aiProxyApiKeyService = aiProxyApiKeyService;
+    }
+
+    @Autowired
+    void setRevisionAssignments(@Lazy final NamespaceRevisionAssignmentService assignments) {
+        this.managedNamespace = assignments::isRevisionManaged;
     }
 
     @Override
@@ -181,6 +192,7 @@ public class WebsocketDataReconciler implements InitializingBean, DisposableBean
         }
         Set<String> namespaceIds = activeNamespaceIds();
         for (String namespaceId : namespaceIds) {
+            WebsocketCollector.refreshConfigRevision(namespaceId);
             for (ConfigGroupEnum group : List.of(ConfigGroupEnum.PLUGIN, ConfigGroupEnum.SELECTOR, ConfigGroupEnum.RULE)) {
                 reconcileGroup(namespaceId, group);
             }
@@ -207,7 +219,7 @@ public class WebsocketDataReconciler implements InitializingBean, DisposableBean
     private void reconcileGroup(final String namespaceId, final ConfigGroupEnum group) {
         String cursorKey = namespaceId + ":" + group.name();
         try {
-            List<String> rows = load(namespaceId, group).stream()
+            List<String> rows = NamespaceRevisionDraftFilter.visible(group, namespaceId, load(namespaceId, group), managedNamespace).stream()
                     .map(GsonUtils.getInstance()::toJson)
                     .sorted()
                     .collect(Collectors.toList());

@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.cache.cache;
 
+import org.apache.shenyu.plugin.cache.ICache;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
 
@@ -40,8 +41,8 @@ import java.util.function.Supplier;
  * coalescing.</p>
  *
  * <p>Coordination is per gateway instance. Replicas may still fill the same key independently, and no
- * distributed lock is taken. Keys are exactly the response cache keys, so coalescing never widens cache
- * eligibility or merges responses that the cache would have kept apart.</p>
+ * distributed lock is taken. The same response cache key can be filling on two different backends
+ * during a configuration change. Each backend has its own followers within the same capacity limit.</p>
  */
 public final class ResponseSingleFlight {
 
@@ -57,7 +58,7 @@ public final class ResponseSingleFlight {
 
     private final long fillTimeoutMillis;
 
-    private final ConcurrentMap<String, Fill> fills = new ConcurrentHashMap<>();
+    private final ConcurrentMap<FillKey, Fill> fills = new ConcurrentHashMap<>();
 
     /**
      * Instantiates a coordinator.
@@ -93,6 +94,17 @@ public final class ResponseSingleFlight {
      * @return the owned fill, or empty when the key is already filling or this instance is at capacity
      */
     public Optional<Fill> lead(final String key) {
+        return lead(key, null);
+    }
+
+    /**
+     * Try to lead a fill on the backend that handled the lookup.
+     *
+     * @param key the response cache key
+     * @param cache the selected backend, or null for an unscoped fill
+     * @return a new fill if this backend and key are free and capacity permits
+     */
+    public Optional<Fill> lead(final String key, final ICache cache) {
         if (maxKeys <= 0) {
             return Optional.empty();
         }
@@ -104,8 +116,9 @@ public final class ResponseSingleFlight {
                 return Optional.empty();
             }
         }
-        final Fill candidate = new Fill(this, key, System.nanoTime());
-        final Fill existing = fills.putIfAbsent(key, candidate);
+        final FillKey fillKey = new FillKey(key, cache);
+        final Fill candidate = new Fill(this, fillKey, System.nanoTime());
+        final Fill existing = fills.putIfAbsent(fillKey, candidate);
         return Objects.isNull(existing) ? Optional.of(candidate) : Optional.empty();
     }
 
@@ -116,12 +129,26 @@ public final class ResponseSingleFlight {
      * @return a signal resolving to the reusable response packet, or empty when there is nothing to follow
      */
     public Optional<Mono<Optional<byte[]>>> follow(final String key) {
+        return follow(key, null);
+    }
+
+    /**
+     * Follow only a fill started on the same backend instance.
+     *
+     * @param key the response cache key
+     * @param cache the selected backend, or null for an unscoped fill
+     * @return the matching fill's signal if a waiter slot is available
+     */
+    public Optional<Mono<Optional<byte[]>>> follow(final String key, final ICache cache) {
+        if (maxKeys <= 0) {
+            return Optional.empty();
+        }
         // Sweep here as well as in lead(), so a fill whose leader vanished on an otherwise idle key is
         // released by time rather than waiting for the next request to reach the key limit.
         expireStale();
         // A fill that has already published stays visible until it is removed, so a request arriving in
         // that window still replays the packet instead of filling the key again.
-        final Fill fill = fills.get(key);
+        final Fill fill = fills.get(new FillKey(key, cache));
         if (Objects.isNull(fill)) {
             return Optional.empty();
         }
@@ -233,6 +260,20 @@ public final class ResponseSingleFlight {
                 .forEach(this::release);
     }
 
+    // Cache providers may compare equal even when a refresh has replaced the instance.
+    private record FillKey(String key, ICache cache) {
+
+        @Override
+        public boolean equals(final Object other) {
+            return other instanceof FillKey that && cache == that.cache && key.equals(that.key);
+        }
+
+        @Override
+        public int hashCode() {
+            return key.hashCode() ^ System.identityHashCode(cache);
+        }
+    }
+
     /**
      * One upstream fill owned by a single request.
      */
@@ -240,7 +281,7 @@ public final class ResponseSingleFlight {
 
         private final ResponseSingleFlight owner;
 
-        private final String key;
+        private final FillKey key;
 
         private final long createdAtNanos;
 
@@ -250,7 +291,7 @@ public final class ResponseSingleFlight {
 
         private final AtomicBoolean finished = new AtomicBoolean();
 
-        private Fill(final ResponseSingleFlight owner, final String key, final long createdAtNanos) {
+        private Fill(final ResponseSingleFlight owner, final FillKey key, final long createdAtNanos) {
             this.owner = owner;
             this.key = key;
             this.createdAtNanos = createdAtNanos;

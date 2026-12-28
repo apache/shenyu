@@ -53,7 +53,7 @@ public class InstanceRegisterListener implements ApplicationListener<ContextRefr
 
     private final ShenyuDiscoveryConfig shenyuDiscoveryConfig;
 
-    private ShenyuInstanceRegisterRepository discoveryService;
+    private volatile ShenyuInstanceRegisterRepository discoveryService;
 
     private final String path;
 
@@ -75,17 +75,22 @@ public class InstanceRegisterListener implements ApplicationListener<ContextRefr
     }
 
     @Override
-    public void onApplicationEvent(final ContextRefreshedEvent event) {
+    public synchronized void onApplicationEvent(final ContextRefreshedEvent event) {
+        // After successful registration this listener already owns a live repository across child and parent refreshes.
+        if (Objects.nonNull(discoveryService)) {
+            return;
+        }
+        ShenyuInstanceRegisterRepository repository = null;
         try {
             if (StringUtils.isBlank(discoveryConfig.getRegisterType()) || StringUtils.equalsIgnoreCase(discoveryConfig.getRegisterType(), "local")) {
                 return;
             }
-            this.discoveryService = ExtensionLoader.getExtensionLoader(ShenyuInstanceRegisterRepository.class).getJoin(discoveryConfig.getRegisterType());
+            repository = ExtensionLoader.getExtensionLoader(ShenyuInstanceRegisterRepository.class).getJoin(discoveryConfig.getRegisterType());
             boolean zookeeper = StringUtils.equalsIgnoreCase(discoveryConfig.getRegisterType(), "zookeeper");
             if (!zookeeper) {
                 discoveryConfig.getProps().put("watchPath", path);
             }
-            discoveryService.init(discoveryConfig);
+            repository.init(discoveryConfig);
             InstanceEntity instance = new InstanceEntity();
             instance.setStatus(currentInstanceUpstream.getStatus());
             instance.setWeight(currentInstanceUpstream.getWeight());
@@ -93,14 +98,27 @@ public class InstanceRegisterListener implements ApplicationListener<ContextRefr
             instance.setPort(uri.getPort());
             instance.setHost(uri.getHost());
             instance.setAppName(discoveryConfig.getProps().getProperty("name"));
-            discoveryService.persistInstance(instance);
+            repository.persistInstance(instance);
             if (zookeeper) {
                 shenyuDiscoveryConfig.setRegisterPath(InstancePathConstants.buildInstanceParentPath(instance.getAppName()));
             }
+            discoveryService = repository;
             LOGGER.info("shenyu register into ShenyuDiscoveryService {} success", discoveryConfig.getRegisterType());
         } catch (Exception e) {
+            closeFailedRegistration(repository, e);
             LOGGER.error("shenyu register into ShenyuDiscoveryService  {} type find error", discoveryConfig.getRegisterType(), e);
-            throw new ShenyuException(String.format("shenyu register into ShenyuDiscoveryService %s type find error", discoveryConfig.getRegisterType()));
+            throw new ShenyuException(String.format("shenyu register into ShenyuDiscoveryService %s type find error", discoveryConfig.getRegisterType()), e);
+        }
+    }
+
+    private void closeFailedRegistration(final ShenyuInstanceRegisterRepository repository, final Exception failure) {
+        if (Objects.isNull(repository)) {
+            return;
+        }
+        try {
+            repository.close();
+        } catch (RuntimeException closeFailure) {
+            failure.addSuppressed(closeFailure);
         }
     }
 

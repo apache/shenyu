@@ -63,8 +63,12 @@ final class ResponseBodyIdleTimeoutHandler extends ChannelInboundHandlerAdapter 
     }
 
     static void addReadTimeout(final Connection connection, final long millis) {
-        if (Objects.nonNull(connection.channel().pipeline().get(NettyPipeline.H2MultiplexHandler))) {
-            connection.addHandlerLast(READ_TIMEOUT, new Http2ReadTimeoutHandler(millis));
+        ChannelPipeline pipeline = connection.channel().pipeline();
+        if (Objects.nonNull(pipeline.get(NettyPipeline.H2MultiplexHandler))) {
+            // Count physical reads before HTTP/2 dispatch consumes the frames on child streams.
+            if (Objects.isNull(pipeline.get(READ_TIMEOUT))) {
+                pipeline.addBefore(NettyPipeline.HttpCodec, READ_TIMEOUT, new Http2ReadTimeoutHandler(millis));
+            }
         } else {
             connection.addHandlerLast(READ_TIMEOUT, new ReadTimeoutHandler(millis, TimeUnit.MILLISECONDS));
         }

@@ -18,6 +18,7 @@
 package org.apache.shenyu.admin.listener.etcd;
 
 import org.apache.shenyu.admin.listener.AbstractDataChangedInit;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.constant.DefaultPathConstants;
 import org.apache.shenyu.infra.etcd.client.EtcdClient;
 
@@ -47,6 +48,18 @@ public class EtcdDataChangedInit extends AbstractDataChangedInit {
                 DefaultPathConstants.APP_AUTH_PARENT,
                 DefaultPathConstants.META_DATA,
                 DefaultPathConstants.PROXY_SELECTOR,
-                DefaultPathConstants.DISCOVERY_UPSTREAM).noneMatch(etcdClient::exists);
+                DefaultPathConstants.DISCOVERY_UPSTREAM)
+                .map(EtcdDataChangedInit::inDefaultNamespace)
+                .noneMatch(etcdClient::exists);
+    }
+
+    /**
+     * The listener writes every key under its namespace, as in {@link DefaultPathConstants#buildPluginPath(String, String)}.
+     *
+     * @param path the path without namespace
+     * @return the path in the default namespace
+     */
+    private static String inDefaultNamespace(final String path) {
+        return Constants.PATH_SEPARATOR + Constants.SYS_DEFAULT_NAMESPACE_ID + path;
     }
 }

@@ -57,7 +57,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class HttpPoolCircuitBreakerTest {
 
-    private static final Duration TEST_TIMEOUT = Duration.ofSeconds(10);
+    // The assertions cover pool/breaker semantics only, never speed; on loaded shared CI
+    // runners the fixture (connection handover, queued acquire, final verification request)
+    // legitimately needs tens of seconds, which the former 10s/8s budgets turned into
+    // 504 ResponseStatusExceptions unrelated to what is being asserted.
+    private static final Duration TEST_TIMEOUT = Duration.ofSeconds(30);
 
     @Test
     void poolRejectionsDoNotOpenBreakerAndRequestsRecoverWhenConnectionReturns() throws Exception {
@@ -76,8 +80,8 @@ class HttpPoolCircuitBreakerTest {
             assertTrue(fixture.breaker.isRequestAllowed(fixture.key), "a full local queue must not open the upstream breaker");
 
             fixture.release.tryEmitEmpty();
-            active.get(10, SECONDS);
-            pending.get(10, SECONDS);
+            active.get(TEST_TIMEOUT.toSeconds(), SECONDS);
+            pending.get(TEST_TIMEOUT.toSeconds(), SECONDS);
             fixture.forward("/ok").block(TEST_TIMEOUT);
             assertEquals(previousCount + 3, registry.get(metricName).functionCounter().count());
         } finally {
@@ -114,8 +118,8 @@ class HttpPoolCircuitBreakerTest {
             await(() -> !"PROBE_IN_FLIGHT".equals(fixture.breaker.inspectAdmission(fixture.key).phase()));
             assertEquals("PROBE_ELIGIBLE", fixture.breaker.inspectAdmission(fixture.key).phase());
             fixture.release.tryEmitEmpty();
-            active.get(10, SECONDS);
-            pending.get(10, SECONDS);
+            active.get(TEST_TIMEOUT.toSeconds(), SECONDS);
+            pending.get(TEST_TIMEOUT.toSeconds(), SECONDS);
 
             // The next acquired probe can confirm recovery as soon as the pool is available.
             assertTrue(fixture.breaker.isBlocking(fixture.key));
@@ -153,7 +157,9 @@ class HttpPoolCircuitBreakerTest {
                 .maxConnections(1).pendingAcquireMaxCount(1).pendingAcquireTimeout(TEST_TIMEOUT)
                 .metrics(true, () -> (name, id, address, measured) -> metrics.set(measured)).build();
 
-        private final NettyHttpClientPlugin plugin = new NettyHttpClientPlugin(HttpClient.create(pool).disableRetry(true), 1024);
+        // Keep the recovery request independent of the global client event loops used by other tests.
+        private final NettyHttpClientPlugin plugin = new NettyHttpClientPlugin(
+                HttpClient.create(pool).runOn(loopResources, false).disableRetry(true), 1024);
 
         private final DisposableServer server = HttpServer.create().host("127.0.0.1").port(0)
                 // On Linux the native test server can stall reading the next keep-alive request until the client times out.
@@ -182,7 +188,7 @@ class HttpPoolCircuitBreakerTest {
             MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get(path).build());
             exchange.getAttributes().put(Constants.CONTEXT, new ShenyuContext());
             exchange.getAttributes().put(Constants.HTTP_URI, URI.create(baseUrl + path));
-            exchange.getAttributes().put(Constants.HTTP_TIME_OUT, 8000L);
+            exchange.getAttributes().put(Constants.HTTP_TIME_OUT, TEST_TIMEOUT.toMillis());
             exchange.getAttributes().put(UpstreamCircuitBreaker.HALF_OPEN_PROBE, probe);
             return plugin.execute(exchange, response -> {
                 Connection connection = Objects.requireNonNull(response.getAttribute(Constants.CLIENT_RESPONSE_CONN_ATTR));

@@ -96,6 +96,16 @@ shenyu:
   # Set to true to prefer lower sort values when multiple selectors or conditional rules match.
   # Equal sort values use condition specificity. Restart gateways with the same value on every replica.
   match-sort-first: false
+  # Set to true to narrow the selector candidates with the configuration-time index.
+  # Off by default: the request path is the original linear path while this is false.
+  # The value is read once at startup, so it takes effect on restart. Restart gateways
+  # with the same value on every replica.
+  # A selector is bucketed only when it is CUSTOM_FLOW, its conditions are in AND mode,
+  # and it carries exactly one "=" condition on one header or query parameter. Every
+  # other selector stays a candidate for every request.
+  # The index covers the selector decision of AbstractShenyuPlugin only; other
+  # selector consumers keep scanning the whole list.
+  selector-index-enabled: false
   selectorMatchCache:
     ## selector match cache
     cache:
