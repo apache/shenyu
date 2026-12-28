@@ -105,6 +105,12 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             return chain.execute(exchange);
         }
         final String path = getRawPath(exchange);
+        // The configuration generation is read once and put into every match cache key
+        // this request writes. A configuration change increments the generation, so a
+        // request that finishes on the old configuration writes an entry under the old
+        // generation, and that entry can never be read again: every later request uses a
+        // higher generation and therefore a different key.
+        final String generation = BaseDataCache.getInstance().getVersion() + ":";
         // The snapshot carries the selector list and the index built from it. Taking it
         // once means the list and the index always come from the same configuration
         // state, so a concurrent reload cannot pair a new index with an old list.
@@ -115,7 +121,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
                     CacheResolution.NOT_CONSULTED, CacheResolution.NOT_CONSULTED);
             return handleSelectorIfNull(pluginName, exchange, chain);
         }
-        SelectorData selectorData = obtainSelectorDataCacheIfEnabled(path);
+        SelectorData selectorData = obtainSelectorDataCacheIfEnabled(generation + path);
         CacheResolution selectorCache = Objects.nonNull(selectorData) ? CacheResolution.POSITIVE_HIT
                 : cacheResolution(selectorMatchConfig.getCache().getEnabled());
         // handle Selector
@@ -125,7 +131,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             return handleSelectorIfNull(pluginName, exchange, chain);
         }
         if (Objects.isNull(selectorData)) {
-            selectorData = defaultMatchSelector(exchange, candidates(snapshot, exchange), selectors, path);
+            selectorData = defaultMatchSelector(exchange, candidates(snapshot, exchange), selectors, generation + path);
             if (Objects.isNull(selectorData)) {
                 reportDecision(Decision.SELECTOR_UNMATCHED, null, null, false,
                         selectorCache, CacheResolution.NOT_CONSULTED);
@@ -139,9 +145,21 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
                     selectorCache, CacheResolution.NOT_CONSULTED);
             return executeWithCachePolicy(exchange, chain, selectorData, defaultRuleData(selectorData));
         }
-        return matchRuleAndExecute(exchange, chain, pluginName, selectors, path, selectorData, selectorCache);
+        return matchRuleAndExecute(exchange, chain, pluginName, selectors, generation + path, selectorData, selectorCache);
     }
 
+    /**
+     * Match the rules of the selected selector and execute the plugin.
+     *
+     * @param exchange the exchange
+     * @param chain the chain
+     * @param pluginName the plugin name
+     * @param selectors the plugin's selectors
+     * @param path the match cache key, which carries the configuration generation
+     * @param selectorData the selected selector
+     * @param selectorCache how the selector was resolved
+     * @return the completion of the plugin execution
+     */
     private Mono<Void> matchRuleAndExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain,
                                            final String pluginName, final List<SelectorData> selectors,
                                            final String path, final SelectorData selectorData,
