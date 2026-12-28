@@ -64,6 +64,7 @@ import org.springframework.util.MultiValueMap;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.io.IOException;
+import java.net.HttpURLConnection;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -221,6 +222,7 @@ public class HttpSyncDataService implements SyncDataService {
         Request request = builder.get().build();
         try (Response response = okHttpClient.newCall(request).execute()) {
             if (!response.isSuccessful()) {
+                discardRejectedToken(request, response);
                 source.signal(Signal.TRANSPORT_ERROR, 0);
                 String message = String.format("fetch config fail from server[%s], http status code[%s]", url, response.code());
                 LOG.warn(message);
@@ -311,6 +313,7 @@ public class HttpSyncDataService implements SyncDataService {
         JsonArray groupJson;
         try (Response response = okHttpClient.newCall(request).execute()) {
             if (!response.isSuccessful()) {
+                discardRejectedToken(request, response);
                 source.signal(Signal.TRANSPORT_ERROR, 0);
                 String message = String.format("listener configs fail, server:[%s], http status code[%s]", server, response.code());
                 throw new ShenyuException(message);
@@ -338,6 +341,12 @@ public class HttpSyncDataService implements SyncDataService {
         }
 
         fetchChanges(server, source, groupJson);
+    }
+
+    private void discardRejectedToken(final Request request, final Response response) {
+        if (response.code() == HttpURLConnection.HTTP_UNAUTHORIZED) {
+            accessTokenManager.discard(request.header(Constants.X_ACCESS_TOKEN));
+        }
     }
 
     private void fetchChanges(final String server, final Channel source, final JsonArray groupJson) {

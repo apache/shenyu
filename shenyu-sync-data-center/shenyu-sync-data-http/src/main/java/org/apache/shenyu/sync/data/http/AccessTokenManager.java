@@ -185,6 +185,18 @@ public class AccessTokenManager {
     }
 
     /**
+     * Discard a token that an admin rejected, for example because it was revoked, so the next refresh logs in again.
+     *
+     * @param rejectedToken the token of the rejected request
+     */
+    public synchronized void discard(final String rejectedToken) {
+        // another request may have replaced the token in the meantime
+        if (Objects.equals(rejectedToken, this.accessToken)) {
+            this.lastRefreshTime = 0;
+        }
+    }
+
+    /**
      * Parse the configured admin addresses.
      *
      * @param url the comma separated admin addresses.

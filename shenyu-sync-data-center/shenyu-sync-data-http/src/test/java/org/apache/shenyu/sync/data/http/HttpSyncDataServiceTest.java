@@ -30,6 +30,7 @@ import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.exception.CommonErrorCode;
+import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
 import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
@@ -46,6 +47,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -68,11 +70,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.absent;
+import static com.github.tomakehurst.wiremock.client.WireMock.any;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.moreThanOrExactly;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options;
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -275,6 +279,25 @@ public final class HttpSyncDataServiceTest {
                 () -> assertLongPollingResponseIgnored("null"),
                 () -> assertLongPollingResponseIgnored("")
         );
+    }
+
+    @ParameterizedTest
+    @CsvSource({"/configs/listener, 401, 2", "/configs/fetch, 401, 2", "/configs/listener, 500, 1", "/configs/fetch, 500, 1"})
+    void aTokenRejectedByTheAdminIsReplaced(final String path, final int status, final int logins) {
+        startService(false);
+        httpSyncDataService.close();
+        wireMockServer.stubFor(any(urlPathEqualTo(path)).atPriority(1).willReturn(aResponse().withStatus(status)));
+
+        if (path.endsWith("listener")) {
+            assertThrows(ShenyuException.class, () -> ReflectionTestUtils.invokeMethod(httpSyncDataService, "doLongPolling", getMockServerUrl(), ConfigLifecycleRecorder.Channel.NONE));
+        } else {
+            assertThrows(ShenyuException.class, () -> ReflectionTestUtils.invokeMethod(httpSyncDataService, "doFetchGroupConfig", getMockServerUrl(),
+                    ConfigLifecycleRecorder.Channel.NONE, new ConfigGroupEnum[] {ConfigGroupEnum.PLUGIN}));
+        }
+        // the scheduled refresh of the token calls the same method
+        ((AccessTokenManager) Objects.requireNonNull(ReflectionTestUtils.getField(httpSyncDataService, "accessTokenManager"))).login();
+
+        wireMockServer.verify(logins, postRequestedFor(urlPathEqualTo("/platform/login")));
     }
 
     private void assertLongPollingResponseIgnored(final String responseBody) {

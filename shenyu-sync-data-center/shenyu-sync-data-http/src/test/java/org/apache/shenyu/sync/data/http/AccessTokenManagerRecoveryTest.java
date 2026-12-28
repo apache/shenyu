@@ -91,6 +91,25 @@ class AccessTokenManagerRecoveryTest {
     }
 
     @Test
+    void aDiscardedTokenIsReplacedByTheNextRefresh() {
+        stub(PRIMARY, success("revoked-token"));
+        try (MockedConstruction<ScheduledThreadPoolExecutor> schedules = mockConstruction(ScheduledThreadPoolExecutor.class)) {
+            AccessTokenManager manager = manager(client, config());
+            Runnable refresh = refreshTask(schedules);
+            stub(PRIMARY, success("new-token"));
+
+            // a late answer to a request with an older token must not discard the current one
+            manager.discard("older-token");
+            refresh.run();
+            assertEquals("revoked-token", manager.getAccessToken());
+
+            manager.discard("revoked-token");
+            refresh.run();
+            assertEquals("new-token", manager.getAccessToken());
+        }
+    }
+
+    @Test
     void allMalformedInitialResponsesStillScheduleLaterRecovery() {
         stub(PRIMARY, "{broken-json");
         stub(SECONDARY, "[]");
