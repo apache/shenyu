@@ -21,13 +21,17 @@ import ch.qos.logback.classic.LoggerContext;
 import ch.qos.logback.classic.joran.JoranConfigurator;
 import ch.qos.logback.core.CoreConstants;
 import ch.qos.logback.core.joran.spi.JoranException;
+import ch.qos.logback.core.status.Status;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -52,7 +56,9 @@ class LoggingShutdownTest {
         "shenyu-dist/shenyu-bootstrap-dist/src/main/resources"
     })
     void testLogbackDoesNotStopItselfDuringTheShutdown(final String directory) throws JoranException {
-        Path file = Path.of("..", directory, "logback.xml");
+        Path fromModule = Path.of("..", directory, "logback.xml");
+        // Maven runs the test in the module, an IDE may run it in the root of the repository
+        Path file = Files.isRegularFile(fromModule) ? fromModule : Path.of(directory, "logback.xml");
         assertTrue(Files.isRegularFile(file), () -> "No logging configuration at " + file.toAbsolutePath().normalize());
         LoggerContext context = new LoggerContext();
         context.putProperty("log.home", logHome.toString());
@@ -61,6 +67,11 @@ class LoggingShutdownTest {
         try {
             configurator.doConfigure(file.toFile());
 
+            // Logback reports most mistakes in a configuration as a status only and goes on with the rest of the file
+            List<Status> errors = context.getStatusManager().getCopyOfStatusList().stream()
+                    .filter(status -> status.getEffectiveLevel() == Status.ERROR)
+                    .collect(Collectors.toList());
+            assertEquals(List.of(), errors);
             assertNotNull(context.getLogger("ROOT").iteratorForAppenders().next());
             assertNull(context.getObject(CoreConstants.SHUTDOWN_HOOK_THREAD));
         } finally {
