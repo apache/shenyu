@@ -727,10 +727,15 @@ result metadata.
 
 Both outbound profiles count serialized UTF-8 request bodies before sending.
 Response limits count raw body bytes, including the envelope and SSE framing,
-for discovery, handshake, pagination and calls. Native progress counts the
-whole stream, including updates and the final frame. Its independent limits of
-8 KiB per normalized frame, 64 KiB total and 128 events still apply. Entry
-`maxRequestBytes` and `maxResponseBytes` remain independent limits.
+for discovery, handshake, pagination and calls. For a native progress call the
+configured `remoteResponseBytes` bounds the whole raw stream, that is every
+`notifications/progress` update plus the terminal result, SSE framing
+included. The effective cap is therefore the smaller of `remoteResponseBytes`
+and the independent 64 KiB stream limit. The 8 KiB per normalized frame,
+64 KiB total and 128-event limits still apply inside that budget, so a legacy
+configuration that omits `remoteResponseBytes` keeps 8192 bytes for a native
+progress stream until it raises the field. Entry `maxRequestBytes` and
+`maxResponseBytes` remain independent limits.
 
 Rejection happens at the earliest layer that can decide:
 

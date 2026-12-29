@@ -395,6 +395,100 @@ class RemotePayloadBudgetTest {
         }
     }
 
+    @Test
+    void defaultResponseBudgetBoundsTheWholeNativeProgressStream() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.stateless = true;
+            RemoteMcpEndpoint client = defaultStatelessClient(fixture);
+            try {
+                client.initialize().block(WAIT);
+                AgentMcpProgress progress = org.mockito.Mockito.mock(AgentMcpProgress.class);
+                // Only one frame here: its SSE framing is 8 bytes, so 8184 payload bytes fill the 8192-byte default.
+                assertTrue(progressCall(client, progress, 8184).block(WAIT).has("content"));
+                assertEquals("Response byte limit", message(assertThrows(IllegalArgumentException.class,
+                        () -> progressCall(client, progress, 8185).block(WAIT))));
+            } finally {
+                client.closeGracefully().block(WAIT);
+            }
+        }
+    }
+
+    @Test
+    void raisedResponseBudgetDeliversMultiUpdateNativeProgressStreams() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.stateless = true;
+            fixture.progressFrames = 8;
+            fixture.progressFrameBytes = 4000;
+            RemoteMcpEndpoint client = client(fixture, 8192, 65536);
+            try {
+                client.initialize().block(WAIT);
+                AgentMcpProgress progress = org.mockito.Mockito.mock(AgentMcpProgress.class);
+                ObjectNode result = progressCall(client, progress, 0).block(WAIT);
+                assertEquals("done", result.at("/content/0/text").textValue());
+                // The whole raw stream, updates included, exceeds the legacy default and stays inside the raised budget.
+                assertTrue(fixture.streamedBytes.get() > 8192);
+                assertTrue(fixture.streamedBytes.get() < 65536);
+            } finally {
+                client.closeGracefully().block(WAIT);
+            }
+        }
+    }
+
+    @Test
+    void independentFrameStreamAndEventLimitsStillApplyAboveTheConfiguredBudget() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.stateless = true;
+            RemoteMcpEndpoint client = client(fixture, 8192, 65536);
+            try {
+                client.initialize().block(WAIT);
+                AgentMcpProgress progress = org.mockito.Mockito.mock(AgentMcpProgress.class);
+                // One oversized update trips the independent 8 KiB normalized frame limit well inside the budget.
+                fixture.progressFrames = 1;
+                fixture.progressFrameBytes = 8200;
+                assertEquals("Upstream progress byte limit", message(assertThrows(IllegalArgumentException.class,
+                        () -> progressCall(client, progress, 0).block(WAIT))));
+            } finally {
+                client.closeGracefully().block(WAIT);
+            }
+        }
+        try (Fixture fixture = new Fixture()) {
+            fixture.stateless = true;
+            fixture.progressFrames = 10;
+            fixture.progressFrameBytes = 7000;
+            RemoteMcpEndpoint client = client(fixture, 8192, 1048576);
+            try {
+                client.initialize().block(WAIT);
+                AgentMcpProgress progress = org.mockito.Mockito.mock(AgentMcpProgress.class);
+                // The budget is above 64 KiB, so the independent whole-stream limit still stops the stream.
+                assertEquals("Upstream progress byte limit", message(assertThrows(IllegalArgumentException.class,
+                        () -> progressCall(client, progress, 0).block(WAIT))));
+            } finally {
+                client.closeGracefully().block(WAIT);
+            }
+        }
+        try (Fixture fixture = new Fixture()) {
+            fixture.stateless = true;
+            fixture.progressFrames = 129;
+            RemoteMcpEndpoint client = client(fixture, 8192, 1048576);
+            try {
+                client.initialize().block(WAIT);
+                AgentMcpProgress progress = org.mockito.Mockito.mock(AgentMcpProgress.class);
+                // 129 frames stay inside the byte limits but exceed the independent 128-event limit.
+                assertEquals("Unexpected upstream progress event", message(assertThrows(IllegalArgumentException.class,
+                        () -> progressCall(client, progress, 0).block(WAIT))));
+            } finally {
+                client.closeGracefully().block(WAIT);
+            }
+        }
+    }
+
+    private static RemoteMcpEndpoint defaultStatelessClient(final Fixture fixture) {
+        URI uri = fixture.endpoint();
+        RemoteServerBinding.Config target = new RemoteServerBinding.Config("orders", uri, "service/orders", "v1");
+        assertEquals(8192, target.responseBytes());
+        return statelessClient(target, uri);
+    }
+
     private static Mono<ObjectNode> progressCall(final RemoteMcpEndpoint client, final AgentMcpProgress progress, final int bytes) {
         return client.callRaw(call(bytes)).contextWrite(context -> context.put(AgentMcpProgress.class, progress));
     }
@@ -436,6 +530,10 @@ class RemotePayloadBudgetTest {
         private final AtomicInteger streamedBytes = new AtomicInteger();
 
         private volatile boolean streaming;
+
+        private volatile int progressFrames;
+
+        private volatile int progressFrameBytes;
 
         private volatile boolean gzip;
 
@@ -495,6 +593,10 @@ class RemotePayloadBudgetTest {
                 }
                 if (streaming) {
                     stream(exchange, request);
+                    return;
+                }
+                if (progressFrames > 0) {
+                    progress(exchange, request);
                     return;
                 }
                 boolean resource = "resources/read".equals(method);
@@ -609,6 +711,41 @@ class RemotePayloadBudgetTest {
             } finally {
                 streamingStop.countDown();
             }
+        }
+
+        private void progress(final HttpExchange exchange, final ObjectNode request) throws Exception {
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            OutputStream output = exchange.getResponseBody();
+            String id = request.get("id").asText();
+            for (int index = 0; index < progressFrames; index++) {
+                writeChunk(output, progressFrame(id, index));
+            }
+            writeChunk(output, terminalFrame(request, id));
+        }
+
+        private void writeChunk(final OutputStream output, final byte[] chunk) throws Exception {
+            output.write(chunk);
+            output.flush();
+            streamedBytes.addAndGet(chunk.length);
+        }
+
+        private byte[] progressFrame(final String id, final int index) {
+            return ("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":\"" + id
+                    + "\",\"progress\":" + (index + 1) + ",\"message\":\"" + "y".repeat(progressFrameBytes) + "\"}}\n\n")
+                    .getBytes(StandardCharsets.UTF_8);
+        }
+
+        private byte[] terminalFrame(final ObjectNode request, final String id) {
+            ObjectNode result = JSON.createObjectNode();
+            result.putArray("content").addObject().put("type", "text").put("text", "done");
+            if (stateless) {
+                result.put("resultType", "complete");
+            }
+            ObjectNode envelope = JSON.createObjectNode().put("jsonrpc", "2.0");
+            envelope.set("id", request.get("id"));
+            envelope.set("result", result);
+            return ("data: " + envelope + "\n\n").getBytes(StandardCharsets.UTF_8);
         }
 
         @Override
