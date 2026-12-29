@@ -37,6 +37,7 @@ import java.time.Duration;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class AiStreamRetirementTest {
@@ -46,6 +47,69 @@ class AiStreamRetirementTest {
     private final RuleData rule = new RuleData().setId("rule").setSelectorId("chat").setNamespaceId("a");
 
     private final SelectorData replacement = SelectorData.builder().id("chat").namespaceId("a").handle("{\"model\":\"next\"}").build();
+
+    @Test
+    void onlyTheNamespaceWhoseDefaultsChangedEntersGrace() {
+        try (AiStreamRetirement registry = new AiStreamRetirement(Duration.ofMinutes(1), 2)) {
+            AiProxyPluginHandler handler = new AiProxyPluginHandler(new AiProxyProviderFactory(List.of()), new AiProxyProtocolFactory(List.of(new OpenAiChat())), null, registry);
+            PluginData first = PluginData.builder().namespaceId("a").enabled(true).config("{\"model\":\"first\",\"maxTokens\":42}").build();
+            PluginData second = PluginData.builder().namespaceId("b").enabled(true).config("{\"model\":\"second\"}").build();
+            SelectorData other = SelectorData.builder().id("chat").namespaceId("b").handle("{}").build();
+            RuleData otherRule = new RuleData().setId("rule").setSelectorId("chat").setNamespaceId("b");
+            handler.handlerPlugin(first);
+            handler.handlerPlugin(second);
+            Mono<Void> otherCall = registry.track(other, otherRule, session -> Mono.never()).onErrorComplete(AiProxyException.class);
+            StepVerifier.create(Mono.when(registry.track(selector, rule, session -> Mono.never()), otherCall))
+                    .then(() -> {
+                        first.setConfig("{\"maxTokens\":42,\"model\":\"first\"}");
+                        handler.handlerPlugin(first);
+                        assertEquals(0, registry.snapshot().retiring());
+                        second.setConfig("{\"model\":\"updated\"}");
+                        handler.handlerPlugin(second);
+                        handler.handlerPlugin(first);
+                        assertEquals(1, registry.snapshot().retiring());
+                        assertEquals("updated", handler.getGlobalConfig("b").getModel());
+                        handler.removePlugin(second);
+                        assertNull(handler.getGlobalConfig("b"));
+                        assertEquals("first", handler.getGlobalConfig("a").getModel());
+                        assertEquals(1, registry.size());
+                        assertEquals(0, registry.snapshot().retiring());
+                        handler.handlerPlugin(first);
+                        assertEquals(0, registry.snapshot().retiring());
+                        handler.onPluginSnapshotAbsent("a");
+                    })
+                    .expectError(AiProxyException.class).verify(Duration.ofSeconds(2));
+            assertEquals(0, registry.size());
+            assertNull(handler.getGlobalConfig("a"));
+        }
+    }
+
+    @Test
+    void clearingDisablingAndRemovingDefaultsAreScopedToTheirNamespace() {
+        AiProxyPluginHandler handler = new AiProxyPluginHandler();
+        PluginData first = PluginData.builder().namespaceId("a").config("{\"model\":\"first\"}").build();
+        PluginData second = PluginData.builder().namespaceId("b").config("{\"model\":\"second\"}").build();
+        handler.handlerPlugin(first);
+        handler.handlerPlugin(second);
+        assertNull(handler.getGlobalConfig());
+        assertNull(handler.getGlobalConfig(null));
+        handler.getGlobalConfig("a").setModel("local");
+        first.setConfig("{\"maxTokens\":-1}");
+        handler.handlerPlugin(first);
+        assertEquals("first", handler.getGlobalConfig("a").getModel());
+        for (String clear : List.of("", "null")) {
+            handler.handlerPlugin(PluginData.builder().namespaceId("b").config(clear).build());
+            assertNull(handler.getGlobalConfig("b"));
+            assertEquals("first", handler.getGlobalConfig("a").getModel());
+            handler.handlerPlugin(second);
+        }
+        second.setEnabled(false);
+        handler.handlerPlugin(second);
+        assertNull(handler.getGlobalConfig("b"));
+        assertEquals("first", handler.getGlobalConfig("a").getModel());
+        handler.removePlugin(first);
+        assertNull(handler.getGlobalConfig("a"));
+    }
 
     @Test
     void replayRejectedDefaultsAndOtherScopesLeaveTheStreamAlone() {

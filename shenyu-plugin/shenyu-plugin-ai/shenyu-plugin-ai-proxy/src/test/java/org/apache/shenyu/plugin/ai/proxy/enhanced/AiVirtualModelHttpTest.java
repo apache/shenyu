@@ -40,6 +40,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiProxyApiKeyCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiModelTargetCredentials;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiSelectorCredentials;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiStreamRetirement;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiChat;
@@ -170,9 +171,21 @@ class AiVirtualModelHttpTest {
         first = vendor("a");
         second = vendor("b");
         credentials = new AiSelectorCredentials(new MountedOutboundCredentialProvider(mount));
+        configureProxy(null);
+        selector = new SelectorData();
+        selector.setId("model-router");
+        selector.setNamespaceId("orders");
+        selector.setPluginName(handler.pluginNamed());
+        selector.setEnabled(true);
+        selector.setSort(1);
+        writeCredential("a", "openai", first);
+        writeCredential("b", "deepseek", second);
+    }
+
+    private void configureProxy(final AiStreamRetirement retirement) {
         AiProxyProviderFactory providers = new AiProxyProviderFactory(List.of(new OpenAi(), new OpenAiCompatible("DeepSeek")));
         AiProxyProtocolFactory protocols = new AiProxyProtocolFactory(List.of(new OpenAiChat(), new OpenAiResponses()));
-        handler = new AiProxyPluginHandler(providers, protocols, credentials);
+        handler = new AiProxyPluginHandler(providers, protocols, credentials, retirement);
         sync = new CommonPluginDataSubscriber(List.of(handler), new SelectorMatchCache(), new RuleMatchCache());
         AiCallObserver observer = new AiCallObserver() {
             @Override
@@ -189,14 +202,6 @@ class AiVirtualModelHttpTest {
         AiProxyEngine engine = AiProxyEngine.builder(protocols, providers, protocolRouteResolver(), transport)
                 .retryProperties(new AiProxyRetryProperties(3, 1, Duration.ZERO)).observer(observer).build();
         plugin = new AiProxyPlugin(new AiProxyConfigService(handler), engine, handler, observer);
-        selector = new SelectorData();
-        selector.setId("model-router");
-        selector.setNamespaceId("orders");
-        selector.setPluginName(handler.pluginNamed());
-        selector.setEnabled(true);
-        selector.setSort(1);
-        writeCredential("a", "openai", first);
-        writeCredential("b", "deepseek", second);
     }
 
     @AfterEach
@@ -533,6 +538,28 @@ class AiVirtualModelHttpTest {
         verifyNoInteractions(transport);
         assertEquals(200, status(CHAT, "alpha"));
         assertEquals(List.of("a:/v1/chat/completions:a-model:Bearer a-key"), calls);
+    }
+
+    @Test
+    void discoveryStillChecksAuthorizationWhenStreamCapacityIsFull() throws IOException {
+        try (AiStreamRetirement retirement = new AiStreamRetirement(Duration.ZERO, 1)) {
+            configureProxy(retirement);
+            publish(1, true, Map.of("a", 1));
+            enableDiscovery(handler.scopedHandle(selector).getModelRouting());
+            handler.handlerPlugin(PluginData.builder().namespaceId("other").config("{\"protocol\":\"openai-responses\"}").build());
+            StepVerifier.create(retirement.track(selector, new RuleData(), session -> Mono.never()))
+                    .then(() -> {
+                        assertEquals(503, status(CHAT, "alpha"));
+                        assertEquals(403, discover(null).getResponse().getStatusCode().value());
+                        MockServerWebExchange exchange = discover("alpha");
+                        assertEquals(200, exchange.getResponse().getStatusCode().value());
+                        assertTrue(exchange.getResponse().getBodyAsString().block(TIMEOUT).contains(ALIAS));
+                        assertEquals(1, retirement.size());
+                        verifyNoInteractions(transport);
+                    })
+                    .thenCancel().verify(TIMEOUT);
+            assertEquals(0, retirement.size());
+        }
     }
 
     @Test

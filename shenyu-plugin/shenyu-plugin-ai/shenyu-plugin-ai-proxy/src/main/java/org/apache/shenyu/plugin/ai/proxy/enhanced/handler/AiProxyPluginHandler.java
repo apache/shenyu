@@ -45,6 +45,8 @@ import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -74,7 +76,8 @@ public class AiProxyPluginHandler implements PluginDataHandler {
 
     private final AiStreamRetirement streamRetirement;
 
-    private volatile AiCommonConfig globalConfig;
+    // Legacy plugin and selector rows can both have a null namespace.
+    private final Map<String, AiCommonConfig> defaultsByNamespace = Collections.synchronizedMap(new HashMap<>());
 
     /**
      * Create a handler without registries for programmatic compatibility.
@@ -142,7 +145,6 @@ public class AiProxyPluginHandler implements PluginDataHandler {
             if (Objects.nonNull(credentials)) {
                 credentials.suspendNamespace(pluginData.getNamespaceId());
             }
-            globalConfig = null;
             onPluginSnapshotAbsent(pluginData.getNamespaceId());
             LOG.info("AI proxy defaults action=disabled pluginId={} namespaceId={}", pluginData.getId(), pluginData.getNamespaceId());
             return;
@@ -177,12 +179,20 @@ public class AiProxyPluginHandler implements PluginDataHandler {
     }
 
     private void publishDefaults(final PluginData plugin, final AiCommonConfig candidate) {
-        // AiCommonConfig.equals omits structured output settings.
-        if (Objects.isNull(streamRetirement) || GsonUtils.getGson().toJsonTree(globalConfig).equals(GsonUtils.getGson().toJsonTree(candidate))) {
-            globalConfig = candidate;
+        String namespace = plugin.getNamespaceId();
+        if (Objects.isNull(streamRetirement)) {
+            storeDefaults(namespace, candidate);
             return;
         }
-        streamRetirement.replaceDefaults(plugin.getNamespaceId(), () -> globalConfig = candidate);
+        streamRetirement.updateDefaults(namespace, false, () -> {
+            AiCommonConfig previous = storeDefaults(namespace, candidate);
+            // AiCommonConfig.equals omits structured output and evaluation settings.
+            return !GsonUtils.getGson().toJsonTree(previous).equals(GsonUtils.getGson().toJsonTree(candidate));
+        });
+    }
+
+    private AiCommonConfig storeDefaults(final String namespace, final AiCommonConfig candidate) {
+        return Objects.isNull(candidate) ? defaultsByNamespace.remove(namespace) : defaultsByNamespace.put(namespace, candidate);
     }
 
     private void logRejectedConfig(final RuntimeException error, final PluginData pluginData) {
@@ -218,17 +228,20 @@ public class AiProxyPluginHandler implements PluginDataHandler {
         if (Objects.nonNull(pluginData)) {
             routedSelectors.keySet().removeIf(owner -> Objects.equals(owner.namespace(), pluginData.getNamespaceId()));
             onPluginSnapshotAbsent(pluginData.getNamespaceId());
+        } else {
+            defaultsByNamespace.clear();
         }
         removeCredentials(pluginData);
-        globalConfig = null;
         LOG.info("AI proxy defaults action=removed pluginId={} namespaceId={}",
                 Objects.isNull(pluginData) ? null : pluginData.getId(), Objects.isNull(pluginData) ? null : pluginData.getNamespaceId());
     }
 
     @Override
     public void onPluginSnapshotAbsent(final String namespaceId) {
-        if (Objects.nonNull(streamRetirement)) {
-            streamRetirement.pluginRemoved(namespaceId);
+        if (Objects.isNull(streamRetirement)) {
+            defaultsByNamespace.remove(namespaceId);
+        } else {
+            streamRetirement.updateDefaults(namespaceId, true, () -> Objects.nonNull(defaultsByNamespace.remove(namespaceId)));
         }
     }
 
@@ -310,12 +323,23 @@ public class AiProxyPluginHandler implements PluginDataHandler {
     }
 
     /**
-     * Return a request-local copy of the latest plugin defaults.
+     * Return plugin defaults for callers managing a single namespace.
      *
-     * @return global configuration, or null when cleared or disabled
+     * @return a copy of the sole configuration, or null when absent or ambiguous
      */
     public AiCommonConfig getGlobalConfig() {
-        AiCommonConfig snapshot = globalConfig;
+        synchronized (defaultsByNamespace) {
+            return defaultsByNamespace.size() == 1 ? new AiCommonConfig(defaultsByNamespace.values().iterator().next()) : null;
+        }
+    }
+
+    /**
+     * Read the last accepted plugin defaults for a matched selector.
+     * @param namespaceId selector namespace
+     * @return a request-local copy, or null when absent, cleared or disabled
+     */
+    public AiCommonConfig getGlobalConfig(final String namespaceId) {
+        AiCommonConfig snapshot = defaultsByNamespace.get(namespaceId);
         return Objects.isNull(snapshot) ? null : new AiCommonConfig(snapshot);
     }
 

@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -85,18 +86,16 @@ public final class AiStreamRetirement implements AutoCloseable {
         });
     }
 
-    void replaceDefaults(final String namespace, final Runnable publish) {
+    void updateDefaults(final String namespace, final boolean withdrawn, final BooleanSupplier publish) {
         final List<Session> previous;
         synchronized (this) {
             // No admission can see the new defaults and then be included in the old set.
-            publish.run();
+            if (!publish.getAsBoolean() && !withdrawn) {
+                return;
+            }
             previous = sessions.stream().filter(session -> Objects.equals(namespace, session.namespace)).toList();
         }
-        retire(previous, false);
-    }
-
-    void pluginRemoved(final String namespace) {
-        retire(session -> Objects.equals(namespace, session.namespace), true);
+        retire(previous, withdrawn);
     }
 
     void selectorChanged(final SelectorData selector, final boolean force) {

@@ -388,6 +388,13 @@ shenyu:
 #          streaming-max-retries: 1
 #          # Initial backoff for non-streaming retries. Subsequent delays double. Default: 1s.
 #          initial-backoff: 1s
+#        stream-retirement:
+#          # Set to true to opt in to retiring SSE streams on configuration changes. Default: false.
+#          enabled: false
+#          # Time for existing streams to finish after the first replacement. Zero closes them immediately. Default: 30s.
+#          grace: 30s
+#          # Maximum pending and streaming requests per gateway. Excess requests receive HTTP 503. Default: 1024.
+#          max-sessions: 1024
 #        transport:
 #          # Maximum time allowed to establish a connection to the AI upstream.
 #          # Default: 30s.

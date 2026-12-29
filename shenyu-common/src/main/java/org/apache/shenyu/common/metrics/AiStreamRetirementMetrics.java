@@ -17,6 +17,9 @@
 
 package org.apache.shenyu.common.metrics;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -27,9 +30,13 @@ import java.util.function.Supplier;
 /** Live, numeric AI Proxy stream retirement measurements, scoped to the owning gateway. */
 public final class AiStreamRetirementMetrics implements AutoCloseable {
 
+    private static final Logger LOG = LoggerFactory.getLogger(AiStreamRetirementMetrics.class);
+
     private static final int MAX_SOURCES = 16;
 
     private static final Set<AiStreamRetirementMetrics> SOURCES = ConcurrentHashMap.newKeySet();
+
+    private static boolean warnedAtCapacity;
 
     private final Supplier<Snapshot> source;
 
@@ -39,6 +46,7 @@ public final class AiStreamRetirementMetrics implements AutoCloseable {
 
     /**
      * Register a bounded source for the lifetime of a retirement policy.
+     * At capacity, additional policies continue to run without exporting their measurements.
      * @param source current session count and nearest deadline
      * @return registration to close with the policy
      */
@@ -47,6 +55,10 @@ public final class AiStreamRetirementMetrics implements AutoCloseable {
         synchronized (SOURCES) {
             if (SOURCES.size() < MAX_SOURCES) {
                 SOURCES.add(registration);
+                warnedAtCapacity = false;
+            } else if (!warnedAtCapacity) {
+                warnedAtCapacity = true;
+                LOG.warn("AI Proxy stream retirement metrics reached the limit of {} sources. Additional policies will be omitted from metrics.", MAX_SOURCES);
             }
         }
         return registration;

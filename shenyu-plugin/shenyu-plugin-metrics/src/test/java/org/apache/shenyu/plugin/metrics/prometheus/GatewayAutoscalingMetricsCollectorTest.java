@@ -29,6 +29,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -92,6 +93,28 @@ public final class GatewayAutoscalingMetricsCollectorTest {
         }
         assertEquals(0.0, registry.getSampleValue(LabelNames.AI_PROXY_STREAMS_RETIRING));
         assertEquals(0.0, registry.getSampleValue(LabelNames.AI_PROXY_STREAM_RETIREMENT_GRACE_REMAINING_SECONDS));
+    }
+
+    @Test
+    public void testRetirementSourceLimitAndSlotReuse() {
+        List<AiStreamRetirementMetrics> sources = new ArrayList<>();
+        try {
+            for (int i = 0; i < 16; i++) {
+                sources.add(AiStreamRetirementMetrics.register(() -> new Snapshot(1, 1000)));
+            }
+            try (AiStreamRetirementMetrics overflow = AiStreamRetirementMetrics.register(() -> new Snapshot(2, 100))) {
+                assertEquals(16.0, registry.getSampleValue(LabelNames.AI_PROXY_STREAMS_RETIRING));
+                assertEquals(1.0, registry.getSampleValue(LabelNames.AI_PROXY_STREAM_RETIREMENT_GRACE_REMAINING_SECONDS));
+            }
+            sources.remove(0).close();
+            try (AiStreamRetirementMetrics replacement = AiStreamRetirementMetrics.register(() -> new Snapshot(2, 100))) {
+                assertEquals(17.0, registry.getSampleValue(LabelNames.AI_PROXY_STREAMS_RETIRING));
+                assertEquals(0.1, registry.getSampleValue(LabelNames.AI_PROXY_STREAM_RETIREMENT_GRACE_REMAINING_SECONDS));
+            }
+        } finally {
+            sources.forEach(AiStreamRetirementMetrics::close);
+        }
+        assertTrue(AiStreamRetirementMetrics.snapshots().isEmpty());
     }
 
     @Test

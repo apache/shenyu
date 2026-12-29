@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced;
 
 import io.netty.channel.ChannelOption;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.ProxyApiKeyData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -106,6 +107,34 @@ class AiProxyDownstreamDisconnectHttpTest {
     private static final String TERMINAL_CHUNK = "data: [DONE]\n\n";
 
     private static final String REQUEST_BODY = "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}";
+
+    @Test
+    void anotherNamespacesDefaultsCannotRedirectOrInterruptTheStream() {
+        Sinks.One<String> finish = Sinks.one();
+        try (AiStreamRetirement retirement = new AiStreamRetirement(Duration.ZERO, 1);
+                Probe probe = new Probe(Flux.just(FIRST_CHUNK).concatWith(finish.asMono()), null, null, retirement)) {
+            PluginData original = PluginData.builder().namespaceId("test").enabled(true).config(probe.selector.getHandle()).build();
+            probe.handler.handlerPlugin(original);
+            probe.selector.setHandle("{}");
+            probe.handler.handlerSelector(probe.selector);
+            PluginData other = PluginData.builder().namespaceId("other").enabled(true).config("{\"model\":\"other\"}").build();
+            probe.handler.handlerPlugin(other);
+            StepVerifier.create(probe.events())
+                    .expectNextMatches(event -> event.contains("hello"))
+                    .then(() -> {
+                        other.setConfig("{\"model\":\"updated\"}");
+                        probe.handler.handlerPlugin(other);
+                        probe.handler.handlerPlugin(original);
+                        assertEquals(1, retirement.size());
+                        finish.tryEmitValue(TERMINAL_CHUNK);
+                    })
+                    .expectNext("[DONE]").expectComplete().verify(TIMEOUT);
+            probe.awaitTerminal();
+            assertEquals(AiCallOutcome.SUCCESS, probe.terminal().outcome());
+            assertEquals(1, probe.upstreamCalls());
+            await().atMost(TIMEOUT).until(() -> retirement.size() == 0);
+        }
+    }
 
     @Test
     void replacementRoutesNewRequestsWhileTheOriginalStreamFinishes() {
