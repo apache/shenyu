@@ -206,9 +206,13 @@ public final class ShenyuPluginClassLoader extends ClassLoader implements Closea
      * in-flight requests still reference its plugin instances.
      *
      * @return idempotent closeable handle releasing this lease
+     * @throws IllegalStateException when this loader has already been retired or closed
      */
     public AutoCloseable acquireLease() {
         synchronized (leaseMonitor) {
+            if (retired || closed.get()) {
+                throw new IllegalStateException("Plugin class loader has been retired and can no longer execute plugins");
+            }
             activeLeases++;
         }
         AtomicBoolean released = new AtomicBoolean();
