@@ -166,6 +166,17 @@ class DiscoverySyncRetryerTest {
     }
 
     @Test
+    void testRetryNowRetriesOnlyTheSelectedDiscoveryImmediately() throws InterruptedException {
+        retryer.retryLater(Arrays.asList("busy", "healthy"));
+        takeScheduledDelay();
+        CountDownLatch retryStarted = new CountDownLatch(1);
+        duringRetry = retryStarted::countDown;
+        retryer.retryNow("busy");
+        assertTrue(retryStarted.await(1, TimeUnit.SECONDS));
+        assertEquals(Collections.singletonList("busy"), synchronizedIds);
+    }
+
+    @Test
     void testCloseDuringARetryStopsRetrying() {
         retryer.retryLater(Collections.singletonList("busy"));
         duringRetry = retryer::close;

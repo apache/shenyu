@@ -766,7 +766,12 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
 
         @Override
         public Mono<ObjectNode> readResource(final String uri, final AgentMcpExecutionContext context) {
-            return directory.resources().read(uri, context.getAllowedResources())
+            return readResource(uri, context, () -> { });
+        }
+
+        @Override
+        public Mono<ObjectNode> readResource(final String uri, final AgentMcpExecutionContext context, final Runnable onAttempt) {
+            return directory.resources().read(uri, context.getAllowedResources(), onAttempt)
                     .contextWrite(value -> value.put(McpTransportContext.KEY, McpTransportContext.create(Map.of(DEADLINE_CONTEXT_KEY, context.getDeadline()))));
         }
 

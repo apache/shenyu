@@ -27,6 +27,8 @@ import org.springframework.core.NestedRuntimeException;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -57,6 +59,8 @@ public class DiscoverySyncRetryer {
      * The number of failed attempts by discovery id.
      */
     private final Map<String, Integer> pendingDiscoveries = new ConcurrentHashMap<>();
+
+    private final Set<String> immediateDiscoveries = ConcurrentHashMap.newKeySet();
 
     private final AtomicBoolean scheduled = new AtomicBoolean();
 
@@ -129,6 +133,23 @@ public class DiscoverySyncRetryer {
     }
 
     /**
+     * Retry a pending discovery immediately.
+     *
+     * @param discoveryId discovery id
+     */
+    public void retryNow(final String discoveryId) {
+        Integer failedAttempts = pendingDiscoveries.remove(discoveryId);
+        if (Objects.nonNull(failedAttempts)) {
+            immediateDiscoveries.add(discoveryId);
+            executor.execute(() -> {
+                if (immediateDiscoveries.remove(discoveryId) && !synchronize(discoveryId)) {
+                    keepPending(discoveryId, failedAttempts + 1);
+                }
+            });
+        }
+    }
+
+    /**
      * Synchronize the pending discoveries, and keep those that have to be tried again.
      *
      * <p>The delay doubles as long as discoveries are pending.
@@ -136,6 +157,9 @@ public class DiscoverySyncRetryer {
     void retry() {
         try {
             Map.copyOf(pendingDiscoveries).forEach((discoveryId, failedAttempts) -> {
+                if (immediateDiscoveries.contains(discoveryId)) {
+                    return;
+                }
                 // keep the new count of a synchronization that failed since this round started
                 pendingDiscoveries.remove(discoveryId, failedAttempts);
                 if (!synchronize(discoveryId)) {

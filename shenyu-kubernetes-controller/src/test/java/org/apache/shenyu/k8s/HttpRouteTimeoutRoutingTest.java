@@ -47,6 +47,7 @@ import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.divide.DividePlugin;
 import org.apache.shenyu.plugin.divide.handler.DividePluginDataHandler;
 import org.apache.shenyu.plugin.httpclient.AbstractHttpClientPlugin;
@@ -306,6 +307,7 @@ public final class HttpRouteTimeoutRoutingTest {
             backend.disposeNow();
         }
         UpstreamCacheManager.getInstance().removeByKey(id);
+        UpstreamCircuitBreaker.getInstance().resetSelector(id);
         handler.removeRule(rule);
     }
 
@@ -314,6 +316,9 @@ public final class HttpRouteTimeoutRoutingTest {
     }
 
     private void configure(final String request, final String backend) {
+        // Since #8253, each failed retry attempt charges UpstreamCircuitBreaker (default threshold 3),
+        // so isolate each reconfigured timeout scenario from breaker state opened by the previous sub-case.
+        UpstreamCircuitBreaker.getInstance().resetSelector(id);
         JsonObject route = JsonParser.parseString("""
                 {"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"test","namespace":"ns"},
                  "spec":{"rules":[{"backendRefs":[{"name":"service","port":80}]}]}}

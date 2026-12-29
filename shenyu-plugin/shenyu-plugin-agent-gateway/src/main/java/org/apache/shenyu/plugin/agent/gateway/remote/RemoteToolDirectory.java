@@ -122,12 +122,11 @@ public final class RemoteToolDirectory {
         }
         return Mono.defer(() -> target.pages().apply(cursor)).flatMap(reply -> {
             for (McpSchema.Tool tool : reply.tools()) {
-                if (Objects.isNull(tool.name()) || tool.name().isBlank() || Objects.isNull(tool.description()) || tool.description().isBlank()) {
+                if (Objects.isNull(tool) || Objects.isNull(tool.name()) || tool.name().isBlank() || Objects.isNull(tool.inputSchema())) {
                     return Mono.error(new IllegalArgumentException("Invalid tool definition"));
                 }
-                org.apache.shenyu.plugin.agent.gateway.tool.AgentToolRegistry.validateDefinition(
-                    target.name() + "." + tool.name(),
-                    tool.description(),
+                // Remote MCP tools may omit description per the MCP spec; local providers remain strictly non-blank.
+                org.apache.shenyu.plugin.agent.gateway.tool.AgentToolDefinition.validateInputSchema(
                     com.google.gson.JsonParser.parseString(JSON.valueToTree(tool.inputSchema()).toString()).getAsJsonObject()
                 );
                 // SDK records contain nested mutable maps; the directory owns an independent copy.

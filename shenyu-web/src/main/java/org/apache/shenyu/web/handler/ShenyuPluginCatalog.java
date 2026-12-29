@@ -187,6 +187,10 @@ public final class ShenyuPluginCatalog {
      * <p>Returns {@link PluginExecutionLease#NOOP} without allocating when all plugins come from
      * non-extension class loaders.</p>
      *
+     * <p>Acquisition is all-or-nothing: when any extension class loader rejects the lease (for
+     * example because it was retired concurrently), every lease already acquired for earlier
+     * loaders is released before the failure is rethrown.</p>
+     *
      * @param plugins plugins participating in an execution snapshot
      * @return idempotent lease handle to close when the execution terminates
      */
@@ -211,10 +215,26 @@ public final class ShenyuPluginCatalog {
             return PluginExecutionLease.NOOP;
         }
         List<AutoCloseable> leases = new ArrayList<>(loaders.size());
-        for (ShenyuPluginClassLoader loader : loaders) {
-            leases.add(loader.acquireLease());
+        try {
+            for (ShenyuPluginClassLoader loader : loaders) {
+                leases.add(loader.acquireLease());
+            }
+        } catch (RuntimeException ex) {
+            releaseLeases(leases, ex);
+            throw ex;
         }
         return new CompositeExecutionLease(leases);
+    }
+
+    private static void releaseLeases(final List<AutoCloseable> leases, final RuntimeException failure) {
+        for (AutoCloseable lease : leases) {
+            try {
+                lease.close();
+            } catch (Exception releaseFailure) {
+                LOG.warn("Failed to release partially acquired plugin execution lease", releaseFailure);
+                failure.addSuppressed(releaseFailure);
+            }
+        }
     }
 
     /**

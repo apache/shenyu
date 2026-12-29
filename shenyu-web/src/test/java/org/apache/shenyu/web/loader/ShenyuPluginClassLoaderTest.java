@@ -21,12 +21,17 @@ import org.apache.shenyu.spi.ExtensionLoader;
 import org.apache.shenyu.spi.Join;
 import org.apache.shenyu.spi.SPI;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ShenyuPluginClassLoaderTest {
 
@@ -44,6 +49,36 @@ class ShenyuPluginClassLoaderTest {
         classLoader.close();
         ExtensionLoader<TestSPI> secondLoader = ExtensionLoader.getExtensionLoader(TestSPI.class, classLoader);
         assertNotSame(firstLoader, secondLoader);
+    }
+
+    @Test
+    void shouldRejectLeaseAfterRetire() throws Exception {
+        PluginJarParser.PluginJar pluginJar = new PluginJarParser.PluginJar();
+        pluginJar.setResourceMap(Collections.emptyMap());
+        ShenyuPluginClassLoader classLoader = new ShenyuPluginClassLoader(pluginJar);
+
+        final AutoCloseable lease = classLoader.acquireLease();
+        assertEquals(1, classLoader.getActiveLeaseCount());
+
+        classLoader.retire();
+        assertThrows(IllegalStateException.class, classLoader::acquireLease);
+        assertEquals(1, classLoader.getActiveLeaseCount());
+
+        lease.close();
+        assertTrue(classLoader.isClosed());
+        assertThrows(IllegalStateException.class, classLoader::acquireLease);
+    }
+
+    @Test
+    void shouldRejectLeaseWhileClosing() {
+        PluginJarParser.PluginJar pluginJar = new PluginJarParser.PluginJar();
+        pluginJar.setResourceMap(Collections.emptyMap());
+        ShenyuPluginClassLoader classLoader = new ShenyuPluginClassLoader(pluginJar);
+        AtomicBoolean closed = (AtomicBoolean) ReflectionTestUtils.getField(classLoader, "closed");
+        closed.set(true);
+        assertFalse(classLoader.isRetired());
+        assertThrows(IllegalStateException.class, classLoader::acquireLease);
+        assertEquals(0, classLoader.getActiveLeaseCount());
     }
 
     @SPI

@@ -500,6 +500,7 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         try {
             DiscoveryProcessor discoveryProcessor = discoveryProcessorHolder.chooseProcessor(d.getDiscoveryType());
             discoveryProcessor.createDiscovery(d);
+            discoveryProcessor.setRecoveryListener(d.getId(), () -> syncRetryer.retryNow(d.getId()));
             forEachSelector(d, (discoveryHandlerDTO, proxySelectorDTO) -> {
                 discoveryProcessor.createProxySelector(discoveryHandlerDTO, proxySelectorDTO);
                 discoveryProcessor.fetchAll(discoveryHandlerDTO, proxySelectorDTO);
@@ -620,6 +621,7 @@ public class DiscoveryServiceImpl implements DiscoveryService {
     private boolean createRegistryClient(final DiscoveryProcessor discoveryProcessor, final DiscoveryDO discoveryDO) {
         try {
             discoveryProcessor.createDiscovery(discoveryDO);
+            discoveryProcessor.setRecoveryListener(discoveryDO.getId(), () -> syncRetryer.retryNow(discoveryDO.getId()));
             return true;
         } catch (ShenyuException e) {
             if (DiscoveryMode.EUREKA.name().equalsIgnoreCase(discoveryDO.getDiscoveryType())) {
