@@ -202,6 +202,17 @@ class AgentGatewayHttpToolConfigTest {
     }
 
     @Test
+    void boundsPlainIntegerQueriesBeforeExpandingExponents() {
+        JsonObject source = plans("GET", "/orders/status");
+        source.getAsJsonObject("lookup").getAsJsonObject("inputSchema").getAsJsonObject("properties").getAsJsonObject("id").addProperty("type", "integer");
+        AgentGatewayHttpToolConfig.Tool tool = parse(source);
+        assertEquals("/orders/status?id=-100", tool.requestPath(JsonParser.parseString("{\"id\":-1.00e2}").getAsJsonObject()));
+        assertEquals("/orders/status?id=1" + "0".repeat(2047), tool.requestPath(JsonParser.parseString("{\"id\":1e2047}").getAsJsonObject()));
+        assertThrows(IllegalArgumentException.class, () -> tool.requestPath(JsonParser.parseString("{\"id\":-1e2047}").getAsJsonObject()));
+        assertThrows(IllegalArgumentException.class, () -> tool.validate(JsonParser.parseString("{\"id\":1e9999}").getAsJsonObject()));
+    }
+
+    @Test
     void validatesIntegerNumberAndBooleanWithoutCoercion() {
         JsonObject source = plans("POST", "/orders/status");
         source.getAsJsonObject("lookup").getAsJsonObject("inputSchema").getAsJsonObject("properties").getAsJsonObject("id").addProperty("type", "integer");

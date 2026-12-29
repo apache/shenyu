@@ -22,6 +22,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpProgress;
 
 import java.io.ByteArrayOutputStream;
+import java.math.BigDecimal;
 import java.net.HttpURLConnection;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
@@ -54,7 +55,7 @@ final class ProgressBody implements HttpResponse.BodySubscriber<byte[]> {
 
     private byte[] terminal;
 
-    private double previous = Double.NEGATIVE_INFINITY;
+    private BigDecimal previous;
 
     private int bytes;
 
@@ -157,13 +158,13 @@ final class ProgressBody implements HttpResponse.BodySubscriber<byte[]> {
     private void emit(final JsonNode params) {
         JsonNode amount = params.path("progress");
         JsonNode total = params.get("total");
-        if (!id.equals(params.path("progressToken").textValue()) || !finite(amount) || amount.doubleValue() <= previous) {
+        if (!id.equals(params.path("progressToken").textValue()) || !finite(amount) || Objects.nonNull(previous) && amount.decimalValue().compareTo(previous) <= 0) {
             throw new IllegalArgumentException("Invalid upstream progress");
         }
         if (Objects.nonNull(total) && !finite(total)) {
             throw new IllegalArgumentException("Invalid upstream progress total");
         }
-        previous = amount.doubleValue();
+        previous = amount.decimalValue();
         progress.publish(amount, total);
     }
 

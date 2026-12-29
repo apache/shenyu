@@ -244,6 +244,23 @@ class AgentHttpToolRoutingTest {
         assertEquals(1, calls.get());
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"100.0", "1e2", "0.01e4"})
+    void integerQueryValuesWorkWithDecimalIntegerParsers(final String literal) {
+        AtomicReference<String> received = new AtomicReference<>();
+        Fixture fixture = new Fixture("json", child -> {
+            received.set(child.getRequest().getQueryParams().getFirst("id"));
+            return write(child, "{}");
+        });
+        JsonObject settings = config("json", "/orders/status");
+        settings.getAsJsonObject("mcp").getAsJsonObject("httpTools").getAsJsonObject("lookup").getAsJsonObject("inputSchema")
+                .getAsJsonObject("properties").getAsJsonObject("id").addProperty("type", "integer");
+        fixture.update(settings);
+        MockServerWebExchange exchange = requestWithLiteral("tools/call", literal, false);
+        StepVerifier.create(fixture.handler.handle(exchange)).verifyComplete();
+        assertEquals("100", received.get());
+    }
+
     @Test
     void ordinaryHttpTrafficStillPassesThroughTheOriginalChain() {
         Fixture fixture = new Fixture("json", child -> write(child, "{\"ordinary\":true}"));
