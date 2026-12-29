@@ -123,6 +123,21 @@ class AgentResourceRegistryTest {
     }
 
     @Test
+    void repeatedVariablesMustAgreeBeforeReadOrObservation() {
+        AtomicInteger reads = new AtomicInteger();
+        AtomicInteger attempts = new AtomicInteger();
+        AgentResourceRegistry registry = new AgentResourceRegistry(List.of(provider("pair", "test://pair/{id}/{id}", true, reads)));
+        StepVerifier.create(registry.read("test://pair/a/b", Set.of("pair"), () -> context("owner"), attempts::incrementAndGet))
+                .expectError(SecurityException.class).verify();
+        assertEquals(0, attempts.get());
+        assertEquals(0, reads.get());
+        StepVerifier.create(registry.read("test://pair/a/a", Set.of("pair"), () -> context("owner"), attempts::incrementAndGet))
+                .assertNext(result -> assertEquals("owner:a", result.get(0).getAsJsonObject().get("text").getAsString())).verifyComplete();
+        assertEquals(1, attempts.get());
+        assertEquals(1, reads.get());
+    }
+
+    @Test
     void shouldNotExposeMutableTemplateVariables() {
         AgentResourceDefinition definition = new AgentResourceDefinition("template", "test://template/{id}/data", "Local", null, true);
         assertThrows(UnsupportedOperationException.class, () -> definition.variables("test://template/123/data").put("id", "other"));

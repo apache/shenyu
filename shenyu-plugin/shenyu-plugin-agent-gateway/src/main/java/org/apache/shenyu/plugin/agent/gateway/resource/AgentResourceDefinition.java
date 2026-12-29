@@ -95,7 +95,7 @@ public final class AgentResourceDefinition {
      * @return whether the definition matches
      */
     public boolean matches(final String requested) {
-        return isTemplate() ? template.matches(requested) : uri.equals(requested);
+        return isTemplate() ? AgentResourceNamespace.match(uri, requested).isPresent() : uri.equals(requested);
     }
 
     /**
@@ -104,7 +104,7 @@ public final class AgentResourceDefinition {
      * @return variables, empty for direct resources
      */
     public Map<String, String> variables(final String requested) {
-        return isTemplate() ? Map.copyOf(template.match(requested)) : Map.of();
+        return isTemplate() ? AgentResourceNamespace.match(uri, requested).orElse(Map.of()) : Map.of();
     }
 
     /**

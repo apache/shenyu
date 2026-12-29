@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -38,7 +39,7 @@ import java.util.regex.Pattern;
  */
 public final class AgentResourceNamespace {
 
-    private static final Pattern VARIABLE = Pattern.compile("\\{[A-Za-z_][A-Za-z0-9_]*\\}");
+    private static final Pattern VARIABLE = Pattern.compile("\\{([A-Za-z_][A-Za-z0-9_]*)\\}");
 
     private AgentResourceNamespace() {
     }
@@ -99,46 +100,77 @@ public final class AgentResourceNamespace {
         if (Objects.isNull(server) || Objects.isNull(exposed) || Objects.isNull(originalTemplate) || !exposed.startsWith(prefix)) {
             throw new IllegalArgumentException("Resource target mismatch");
         }
-        StringBuilder regex = new StringBuilder();
-        List<String> segments = new ArrayList<>();
-        List<String> variables = new ArrayList<>();
-        Matcher matcher = VARIABLE.matcher(originalTemplate);
-        int offset = 0;
-        while (matcher.find()) {
-            String literal = originalTemplate.substring(offset, matcher.start());
-            segments.add(literal);
-            regex.append(Pattern.quote(UriUtils.encode(literal, StandardCharsets.UTF_8)));
-            String token = matcher.group();
-            variables.add(token.substring(1, token.length() - 1));
-            regex.append("([^/]*)");
-            offset = matcher.end();
-        }
-        String tail = originalTemplate.substring(offset);
-        segments.add(tail);
-        regex.append(Pattern.quote(UriUtils.encode(tail, StandardCharsets.UTF_8)));
-        if (variables.isEmpty()) {
+        if (!VARIABLE.matcher(originalTemplate).find()) {
             return original(server, exposed);
         }
-        Matcher matched = Pattern.compile(regex.toString()).matcher(exposed.substring(prefix.length()));
-        if (!matched.matches()) {
-            throw new IllegalArgumentException("Noncanonical resource identifier");
-        }
-        Map<String, String> captured = new LinkedHashMap<>();
-        StringBuilder reconstructed = new StringBuilder();
-        for (int i = 0; i < variables.size(); i++) {
-            String name = variables.get(i);
-            String value = matched.group(i + 1);
-            validateEncodedVariable(value);
-            String previous = captured.putIfAbsent(name, value);
-            if (Objects.nonNull(previous) && !previous.equals(value)) {
-                throw new IllegalArgumentException("Inconsistent template variable value");
-            }
-            reconstructed.append(segments.get(i)).append(value);
-        }
-        reconstructed.append(tail);
-        String original = reconstructed.toString();
+        Map<String, String> values = match(expose(server, originalTemplate, true), exposed)
+                .orElseThrow(() -> new IllegalArgumentException("Invalid or ambiguous resource identifier"));
+        values.values().forEach(AgentResourceNamespace::validateEncodedVariable);
+        String original = VARIABLE.matcher(originalTemplate).replaceAll(variable -> Matcher.quoteReplacement(values.get(variable.group(1))));
         AgentResourceContent.text(original, null, "");
         return original;
+    }
+
+    static Optional<Map<String, String>> match(final String template, final String requested) {
+        Matcher matcher = VARIABLE.matcher(template);
+        List<String> segments = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        int offset = 0;
+        while (matcher.find()) {
+            segments.add(template.substring(offset, matcher.start()));
+            names.add(matcher.group(1));
+            offset = matcher.end();
+        }
+        String tail = template.substring(offset);
+        if (names.isEmpty() || !requested.startsWith(segments.get(0)) || !requested.endsWith(tail)) {
+            return Optional.empty();
+        }
+        return capture(requested, names, segments, requested.length() - tail.length());
+    }
+
+    private static Optional<Map<String, String>> capture(final String requested, final List<String> names, final List<String> segments, final int tailStart) {
+        int[] ends = boundaries(requested, segments, tailStart);
+        Map<String, String> captured = new LinkedHashMap<>();
+        int start = segments.get(0).length();
+        for (int i = 0; i < names.size(); i++) {
+            if (ends[i] < start) {
+                return Optional.empty();
+            }
+            String value = requested.substring(start, ends[i]);
+            String previous = captured.putIfAbsent(names.get(i), value);
+            if (value.contains("/") || Objects.nonNull(previous) && !previous.equals(value)) {
+                return Optional.empty();
+            }
+            if (i + 1 < names.size()) {
+                start = ends[i] + segments.get(i + 1).length();
+            }
+        }
+        return Optional.of(Map.copyOf(captured));
+    }
+
+    // A separator such as %2F can also occur inside a variable. The earliest and latest
+    // possible placements must agree, otherwise the advertised URI cannot identify one resource.
+    private static int[] boundaries(final String requested, final List<String> segments, final int tailStart) {
+        int[] ends = new int[segments.size()];
+        ends[ends.length - 1] = tailStart;
+        int start = segments.get(0).length();
+        for (int i = 1; i < segments.size(); i++) {
+            String separator = segments.get(i);
+            int end = requested.indexOf(separator, start);
+            ends[i - 1] = end;
+            if (end < 0) {
+                return ends;
+            }
+            start = end + separator.length();
+        }
+        for (int i = segments.size() - 1; i > 0; i--) {
+            String separator = segments.get(i);
+            if (requested.lastIndexOf(separator, ends[i] - separator.length()) != ends[i - 1]) {
+                ends[i - 1] = -1;
+                break;
+            }
+        }
+        return ends;
     }
 
     private static void validateEncodedVariable(final String value) {
