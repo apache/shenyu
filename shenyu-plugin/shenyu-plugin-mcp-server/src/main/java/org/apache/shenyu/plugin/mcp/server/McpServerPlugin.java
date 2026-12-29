@@ -399,10 +399,11 @@ public class McpServerPlugin extends AbstractShenyuPlugin {
      * @param chain    the plugin chain
      */
     private void setupSessionContext(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
+        // a tool call without a session id runs in a temporary session and needs the chain too
+        exchange.getAttributes().put(Constants.CHAIN, chain);
         final String sessionId = extractSessionId(exchange);
         if (Objects.nonNull(sessionId)) {
             exchange.getAttributes().put(MCP_SESSION_ID_ATTR, sessionId);
-            exchange.getAttributes().put(Constants.CHAIN, chain);
             LOG.debug("Set up session context for sessionId: {}", sessionId);
         }
     }
