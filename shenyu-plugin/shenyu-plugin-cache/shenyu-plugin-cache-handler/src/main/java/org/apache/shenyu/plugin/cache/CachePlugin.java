@@ -48,6 +48,7 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 import reactor.util.annotation.NonNull;
 
+import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -58,6 +59,8 @@ import java.util.concurrent.atomic.AtomicReference;
 public class CachePlugin extends AbstractShenyuPlugin {
 
     private static final Logger LOG = LoggerFactory.getLogger(CachePlugin.class);
+
+    private static final Duration READ_TIMEOUT = Duration.ofSeconds(3);
 
     private final CacheResourceLeases resourceLeases;
 
@@ -116,7 +119,14 @@ public class CachePlugin extends AbstractShenyuPlugin {
         if (Objects.isNull(request.cache())) {
             return fillCache(exchange, chain, request);
         }
-        return request.cache().getData(request.key())
+        return Mono.defer(() -> request.cache().getData(request.key()))
+                // a Redis client that lost its connection reports an error only after a minute
+                .timeout(READ_TIMEOUT)
+                .onErrorResume(error -> {
+                    // the upstream can still answer when the cache backend cannot
+                    LOG.warn("Failed to read response cache entry: {}", error.toString());
+                    return Mono.empty();
+                })
                 .map(CachedResponse::decode)
                 .defaultIfEmpty(Optional.empty())
                 .flatMap(data -> data.filter(cached -> cached.matches(exchange.getRequest()))

@@ -35,6 +35,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -50,8 +51,10 @@ import reactor.core.scheduler.Schedulers;
 import reactor.test.StepVerifier;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -141,6 +144,43 @@ public class CachePluginTest {
                 60L).subscribeOn(Schedulers.boundedElastic()).subscribe();
         final Mono<Void> result3 = cachePlugin.doExecute(exchange, shenyuPluginChain, selectorData, ruleData);
         StepVerifier.create(result3).expectSubscription().verifyComplete();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"throws", "fails", "hangs"})
+    public void testUnavailableCacheBackendDoesNotFailTheRequest(final String behavior) {
+        final MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/cache-backend-down").build());
+        final ICache unavailable = mock(ICache.class);
+        final IllegalStateException failure = new IllegalStateException("backend is down");
+        if ("throws".equals(behavior)) {
+            when(unavailable.getData(any())).thenThrow(failure);
+        } else {
+            when(unavailable.getData(any())).thenReturn("hangs".equals(behavior) ? Mono.never() : Mono.error(failure));
+        }
+        when(unavailable.cacheData(any(), any(), anyLong())).thenReturn(Mono.error(failure));
+        final RuleData ruleData = new RuleData();
+        ruleData.setSelectorId("cache-backend-down-selector");
+        ruleData.setId("cache-backend-down-rule");
+        final String key = CacheKeyUtils.INST.getKey(ruleData);
+        CachePluginDataHandler.CACHED_HANDLE.get().cachedHandle(key, new CacheRuleHandle());
+        final SelectorData selectorData = new SelectorData();
+        selectorData.setId("cache-backend-down-selector");
+        final ShenyuPluginChain chain = mock(ShenyuPluginChain.class);
+        when(chain.execute(any())).thenAnswer(invocation -> {
+            final ServerWebExchange downstream = invocation.getArgument(0);
+            return downstream.getResponse().writeWith(Mono.just(
+                    downstream.getResponse().bufferFactory().wrap("body".getBytes(StandardCharsets.UTF_8))));
+        });
+        try (MockedStatic<CacheUtils> cacheUtils = Mockito.mockStatic(CacheUtils.class, Mockito.CALLS_REAL_METHODS)) {
+            cacheUtils.when(CacheUtils::getCache).thenReturn(unavailable);
+            StepVerifier.withVirtualTime(() -> new CachePlugin().doExecute(exchange, chain, selectorData, ruleData))
+                    .thenAwait(Duration.ofSeconds(5))
+                    .expectComplete()
+                    .verify(Duration.ofSeconds(10));
+            Assertions.assertEquals("body", exchange.getResponse().getBodyAsString().block());
+        } finally {
+            CachePluginDataHandler.CACHED_HANDLE.get().removeHandle(key);
+        }
     }
 
     @Test
