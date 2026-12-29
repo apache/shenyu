@@ -261,6 +261,18 @@ final class RemoteMcpHttpSupport {
         return mediaType;
     }
 
+    static void validateRawToolMetadata(final JsonNode tool) {
+        if (Objects.isNull(tool) || !tool.isObject()) {
+            throw new IllegalArgumentException("Invalid upstream tool definition");
+        }
+        JsonNode description = tool.get("description");
+        if (!tool.path("name").isTextual()
+                || Objects.nonNull(description) && !description.isNull() && !description.isTextual()
+                || !"object".equals(tool.path("inputSchema").path("type").textValue())) {
+            throw new IllegalArgumentException("Invalid upstream tool definition");
+        }
+    }
+
     private static int skipOws(final String text, final int start) {
         int index = start;
         while (index < text.length() && (text.charAt(index) == ' ' || text.charAt(index) == '\t')) {

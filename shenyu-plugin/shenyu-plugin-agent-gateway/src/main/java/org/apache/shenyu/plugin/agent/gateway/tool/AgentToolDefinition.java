@@ -56,11 +56,7 @@ public final class AgentToolDefinition {
             throw new IllegalArgumentException("Tool description must not be blank");
         }
         this.inputSchema = Objects.requireNonNull(inputSchema, "inputSchema").deepCopy();
-        JsonElement type = this.inputSchema.get("type");
-        if (Objects.isNull(type) || !type.isJsonPrimitive() || !type.getAsJsonPrimitive().isString() || !"object".equals(type.getAsString())) {
-            throw new IllegalArgumentException("Tool input schema must have object type");
-        }
-        validateSchema(this.inputSchema, true);
+        validateInputSchema(this.inputSchema);
         this.requiredClientCapabilities = Objects.requireNonNull(requiredClientCapabilities, "requiredClientCapabilities").deepCopy();
         validateCapabilities(this.requiredClientCapabilities, 0);
     }
@@ -118,6 +114,20 @@ public final class AgentToolDefinition {
                 throw new IllegalArgumentException("Capability requirements must be objects or nested true markers");
             }
         });
+    }
+
+    /**
+     * Validate a tool input schema against the bounded local schema contract.
+     *
+     * @param schema tool input schema
+     */
+    public static void validateInputSchema(final JsonObject schema) {
+        Objects.requireNonNull(schema, "inputSchema");
+        JsonElement type = schema.get("type");
+        if (Objects.isNull(type) || !type.isJsonPrimitive() || !type.getAsJsonPrimitive().isString() || !"object".equals(type.getAsString())) {
+            throw new IllegalArgumentException("Tool input schema must have object type");
+        }
+        validateSchema(schema, true);
     }
 
     /**

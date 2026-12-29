@@ -30,6 +30,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -142,6 +143,17 @@ class DiscoverySyncRetryerTest {
         assertEquals(Collections.singletonList("healthy"), retry());
         assertEquals(1, scheduledRetries().getQueue().size());
         assertEquals(Collections.singletonList("late"), retry());
+    }
+
+    @Test
+    void testRetryNowRetriesOnlyTheSelectedDiscoveryImmediately() throws InterruptedException {
+        retryer.retryLater(Arrays.asList("busy", "healthy"));
+        takeScheduledDelay();
+        CountDownLatch retryStarted = new CountDownLatch(1);
+        duringRetry = retryStarted::countDown;
+        retryer.retryNow("busy");
+        assertTrue(retryStarted.await(1, TimeUnit.SECONDS));
+        assertEquals(Collections.singletonList("busy"), synchronizedIds);
     }
 
     @Test
