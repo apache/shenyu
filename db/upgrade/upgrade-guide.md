@@ -4,16 +4,22 @@
 
 ## To Shenyu Users
 
-### Upgrading a 2.7.2 database to 2.7.3
+### Upgrading from 2.7.1 or 2.7.2 to 2.7.3
 
-Whether you installed 2.7.2 directly or upgraded from 2.7.1, follow these steps.
+Use the scripts from the target release for your database dialect.
 
 1. Stop all Admin writers and back up the database.
-2. Run the complete `2.7.2-upgrade-2.7.3-<dialect>.sql` script once. Use the H2
+2. For 2.7.1, run `2.7.1-upgrade-2.7.2-<dialect>.sql` first. Skip this step
+   if you already upgraded to 2.7.2 or installed 2.7.2 directly.
+3. Run `2.7.2-upgrade-2.7.3-<dialect>.sql` in full. Use the H2
    script for persistent H2 databases. For Oracle, use a client such as SQL*Plus
    that executes PL/SQL blocks terminated by a slash on its own line.
-3. After the script succeeds, start the updated Admin. Upgrade all bootstrap
+4. After the script succeeds, start the updated Admin. Upgrade all bootstrap
    instances before or together with Admin so they can read the `logged` field.
+
+You can rerun the same sequence while Admin is stopped. Existing seed IDs
+are skipped. The lock migration sets only missing `SHENYU_LOCK.EXPIRED_AFTER`
+values to the Unix epoch and preserves recorded deadlines.
 
 The 2.7.2 release schema already includes `selector.logged`, `rule.logged`,
 `dashboard_user.token_version` and the instance identity constraint. The
@@ -105,7 +111,7 @@ syntax for tables that still have `loged`.
 The `2.7.2-upgrade-2.7.3-<dialect>.sql` scripts also enforce one
 `instance_info` row per `(namespace_id, instance_ip, instance_port, instance_type)`.
 Stop **all** Admin writers and back up `instance_info` before running the
-one-time migration. Existing duplicate rows are deleted, retaining the complete
+migration. Existing duplicate rows are deleted, retaining the complete
 row with the greatest heartbeat timestamp, then greatest `date_updated`,
 `date_created`, and finally `id`. Distinct identities and namespaces are preserved;
 there are no references from gateway configuration to these diagnostic row IDs.
@@ -189,8 +195,8 @@ rows.
 ### Data permission uniqueness in 2.7.2
 
 Stop Admin instances before running the `2.7.1-upgrade-2.7.2-<dialect>.sql`
-script, then restart them after it completes. Run the version upgrade script
-once. It removes duplicate `data_permission` rows with the same
+script. Keep them stopped until the final upgrade step completes. The script
+removes duplicate `data_permission` rows with the same
 `(user_id, data_type, data_id)`, retaining the complete row with the smallest
 existing `id`, and creates the unique `idx_data_permission_user_type` index.
 Each distinct grant is preserved. Fresh installations create the same unique
@@ -203,6 +209,8 @@ The same `2.7.1-upgrade-2.7.2-<dialect>.sql` script adds a
 reported heartbeat survives Admin restarts and master handover. Existing rows
 are backfilled with `0`, which means "no durable observation yet"; the real
 timestamp is stored on the next heartbeat report.
+
+- 2.7.1-upgrade-2.7.2-h2.sql
 
 - 2.7.1-upgrade-2.7.2-mysql.sql
 

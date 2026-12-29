@@ -267,9 +267,14 @@ public final class InstanceInfoUpsertTest {
             root = root.getParent();
         }
         assertNotNull(root);
-        new ResourceDatabasePopulator(new FileSystemResource(root.resolve("db/upgrade/2.7.2-upgrade-2.7.3-h2.sql")))
-                .execute(Objects.requireNonNull(jdbc.getDataSource()));
+        ResourceDatabasePopulator migration = new ResourceDatabasePopulator(new FileSystemResource(root.resolve("db/upgrade/2.7.2-upgrade-2.7.3-h2.sql")));
+        migration.execute(Objects.requireNonNull(jdbc.getDataSource()));
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM SHENYU_LOCK WHERE LOCK_KEY = 'old-lock' AND EXPIRED_AFTER < CURRENT_TIMESTAMP", Integer.class));
+
+        Timestamp lease = Timestamp.valueOf("2099-01-01 00:00:00");
+        jdbc.update("UPDATE SHENYU_LOCK SET EXPIRED_AFTER = ? WHERE LOCK_KEY = 'old-lock'", lease);
+        migration.execute(Objects.requireNonNull(jdbc.getDataSource()));
+        assertEquals(lease, jdbc.queryForObject("SELECT EXPIRED_AFTER FROM SHENYU_LOCK WHERE LOCK_KEY = 'old-lock'", Timestamp.class));
     }
 
     private void assertMigratedSchema(final int expectedTokenVersion) {

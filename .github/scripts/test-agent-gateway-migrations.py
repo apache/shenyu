@@ -68,6 +68,11 @@ class MigrationConsistencyTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate seed"):
             CHECK.check_pair(self.schema, self.migration + self.migration)
 
+    def test_seed_overwrite_is_detected(self):
+        changed = self.migration.replace("ON DUPLICATE KEY UPDATE id = id", "ON DUPLICATE KEY UPDATE enabled = 1")
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            CHECK.check_pair(self.schema, changed)
+
     def test_changed_permission_is_detected(self):
         changed = self.migration.replace("plugin:agentGatewayRule:delete", "plugin:agentGatewayRule:edit")
         with self.assertRaisesRegex(ValueError, "mismatch"):

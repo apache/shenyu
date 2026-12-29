@@ -8,7 +8,8 @@
   Elasticsearch 8.2.3 rejects the client's version 9 media type with HTTP 400.
 - Admin uses Spring Integration 7.2 for JDBC leader election. Stop all Admin
   instances before applying the 2.7.2 to 2.7.3 upgrade script for your database.
-  The script adds `EXPIRED_AFTER` to `SHENYU_LOCK` and expires existing leases.
+  The script adds `EXPIRED_AFTER` to `SHENYU_LOCK` and expires only
+  locks with no recorded deadline.
   Start the upgraded instances together and verify that one leader is elected.
   Restoring the old binaries also requires restoring the previous lock schema.
 - Spring MVC owns the paths on composed mapping annotations. ShenYu registers

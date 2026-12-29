@@ -51,6 +51,8 @@ def seeds(sql):
     for statement in re.finditer(
             r"INSERT\s+(?:/\*.*?\*/\s*)?INTO\s+(?:'(?:''|[^'])*'|[^;'])*;", sql, re.I | re.S):
         text = statement.group()
+        # MySQL and OceanBase keep existing seed rows on replay. Accept only the no-op assignment.
+        text = re.sub(r"\s+ON DUPLICATE KEY UPDATE id = id;$", ";", text)
         match = INSERT.match(text)
         if not match:
             continue

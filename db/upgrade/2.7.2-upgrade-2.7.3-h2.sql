@@ -29,7 +29,7 @@ UPDATE namespace_plugin_rel SET sort = 169
 WHERE sort = 198
   AND plugin_id IN (SELECT id FROM plugin WHERE name = 'agentGateway');
 
--- Stop all Admin writers and back up instance_info before this one-time migration.
+-- Stop all Admin writers and back up instance_info before migration.
 -- Retain the latest heartbeat, then latest update/create timestamp, then greatest id.
 -- Rows upgraded from 2.7.1 have heartbeat 0 and are ordered by timestamps and id.
 DELETE FROM instance_info duplicate_instance
@@ -58,8 +58,8 @@ ALTER TABLE instance_info ADD CONSTRAINT IF NOT EXISTS uk_instance_info_identity
 ALTER TABLE mock_request_record ALTER COLUMN header CLOB;
 
 -- Agent Gateway OpenAPI import ownership: Admin-only provenance, never synchronized to gateways.
--- Stop Admin writers and back up rule before this one-time migration: handle expands to CLOB.
-CREATE TABLE agent_gateway_import (
+-- Stop Admin writers and back up rule before migration: handle expands to CLOB.
+CREATE TABLE IF NOT EXISTS agent_gateway_import (
     id VARCHAR(128) NOT NULL PRIMARY KEY,
     rule_id VARCHAR(128) NOT NULL,
     namespace_id VARCHAR(50) NOT NULL,
@@ -67,7 +67,7 @@ CREATE TABLE agent_gateway_import (
     date_created TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     date_updated TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-CREATE UNIQUE INDEX uk_agent_gateway_import_rule ON agent_gateway_import (rule_id);
+CREATE UNIQUE INDEX IF NOT EXISTS uk_agent_gateway_import_rule ON agent_gateway_import (rule_id);
 ALTER TABLE rule ALTER COLUMN handle CLOB;
 
 CREATE TABLE IF NOT EXISTS registration_fencing_target (
@@ -200,7 +200,7 @@ CREATE TABLE IF NOT EXISTS rewrite_revision_target (
 );
 
 -- Stop all Admin instances before upgrading. Spring Integration 7 stores the expiry in UTC.
--- Retain existing lock keys but mark their former owners' leases as expired.
-ALTER TABLE SHENYU_LOCK ADD COLUMN EXPIRED_AFTER TIMESTAMP;
+-- Only backfill missing deadlines. A retry must preserve existing leases.
+ALTER TABLE SHENYU_LOCK ADD COLUMN IF NOT EXISTS EXPIRED_AFTER TIMESTAMP;
 UPDATE SHENYU_LOCK SET EXPIRED_AFTER = TIMESTAMP '1970-01-01 00:00:00' WHERE EXPIRED_AFTER IS NULL;
 ALTER TABLE SHENYU_LOCK ALTER COLUMN EXPIRED_AFTER SET NOT NULL;
