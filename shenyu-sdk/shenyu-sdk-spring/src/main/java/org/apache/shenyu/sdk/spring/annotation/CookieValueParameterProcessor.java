@@ -23,12 +23,14 @@ import org.apache.shenyu.sdk.core.common.RequestTemplate;
 import org.apache.shenyu.sdk.spring.factory.AnnotatedParameterProcessor;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.ValueConstants;
 
 import java.lang.annotation.Annotation;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Map;
+import java.util.Objects;
 
 import static org.apache.shenyu.sdk.core.util.Util.checkState;
 
@@ -51,6 +53,9 @@ public class CookieValueParameterProcessor implements AnnotatedParameterProcesso
         CookieValue cookie = ANNOTATION.cast(annotation);
         String name = StringUtils.defaultIfBlank(cookie.value(), StringUtils.defaultIfBlank(cookie.name(), StringUtils.EMPTY)).trim();
         checkState(StringUtils.isNotBlank(name), "Cookie.name() was empty on parameter %s", requestTemplate.getMethod());
+        if (Objects.isNull(arg) && (!cookie.required() || !ValueConstants.DEFAULT_NONE.equals(cookie.defaultValue()))) {
+            return true;
+        }
         // operate on the per-invocation header map only: never mutate collections owned by the shared request template
         Map<String, Collection<String>> headers = shenyuRequest.getHeaders();
         Collection<String> cookieExpression = new ArrayList<>(headers.getOrDefault(HttpHeaders.COOKIE, Collections.emptyList()));

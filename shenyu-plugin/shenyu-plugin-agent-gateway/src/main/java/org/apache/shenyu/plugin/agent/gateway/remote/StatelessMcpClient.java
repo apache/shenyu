@@ -134,10 +134,8 @@ final class StatelessMcpClient implements RemoteMcpEndpoint {
     }
 
     private void validateDefinition(final JsonNode tool, final McpSchema.Tool definition) {
+        RemoteMcpHttpSupport.validateRawToolMetadata(tool);
         JsonNode schema = tool.path("inputSchema");
-        if (!tool.path("name").isTextual() || !tool.path("description").isTextual() || !"object".equals(schema.path("type").textValue())) {
-            throw new IllegalArgumentException("Invalid upstream tool definition");
-        }
         AgentToolDefinition.validateParameterHeaders(JsonParser.parseString(schema.toString()));
         // The pinned catalog model represents only a subset of root JSON Schema keywords.
         // Never publish a tool with weaker constraints than those supplied by its upstream.
