@@ -301,3 +301,7 @@ CREATE TABLE rewrite_revision_target (
     revision NUMBER(19) NOT NULL,
     PRIMARY KEY (namespace_id, target_id)
 );
+
+-- Plugin anchor ordering
+ALTER TABLE plugin ADD (sort_after VARCHAR2(1024), sort_before VARCHAR2(1024));
+ALTER TABLE namespace_plugin_rel ADD (sort_after VARCHAR2(1024), sort_before VARCHAR2(1024));

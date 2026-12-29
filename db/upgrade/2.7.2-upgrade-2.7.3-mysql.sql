@@ -242,3 +242,9 @@ CREATE TABLE IF NOT EXISTS rewrite_revision_target (
     revision BIGINT NOT NULL,
     PRIMARY KEY (namespace_id, target_id)
 ) ENGINE=InnoDB;
+
+-- Plugin anchor ordering
+ALTER TABLE plugin ADD COLUMN sort_after varchar(1024) NULL DEFAULT NULL COMMENT 'plugin names to sort after';
+ALTER TABLE plugin ADD COLUMN sort_before varchar(1024) NULL DEFAULT NULL COMMENT 'plugin names to sort before';
+ALTER TABLE namespace_plugin_rel ADD COLUMN sort_after varchar(1024) NULL DEFAULT NULL COMMENT 'plugin names to sort after';
+ALTER TABLE namespace_plugin_rel ADD COLUMN sort_before varchar(1024) NULL DEFAULT NULL COMMENT 'plugin names to sort before';

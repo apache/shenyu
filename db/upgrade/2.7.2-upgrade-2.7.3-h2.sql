@@ -198,3 +198,9 @@ CREATE TABLE IF NOT EXISTS rewrite_revision_target (
     revision BIGINT NOT NULL,
     PRIMARY KEY (namespace_id, target_id)
 );
+
+-- Plugin anchor ordering
+ALTER TABLE plugin ADD COLUMN sort_after VARCHAR(1024);
+ALTER TABLE plugin ADD COLUMN sort_before VARCHAR(1024);
+ALTER TABLE namespace_plugin_rel ADD COLUMN sort_after VARCHAR(1024);
+ALTER TABLE namespace_plugin_rel ADD COLUMN sort_before VARCHAR(1024);
