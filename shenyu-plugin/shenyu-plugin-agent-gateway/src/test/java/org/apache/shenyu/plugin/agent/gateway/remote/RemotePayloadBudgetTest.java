@@ -23,6 +23,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.modelcontextprotocol.spec.McpSchema;
 import org.apache.shenyu.common.dto.AgentGatewayAggregationConfig;
+import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpProgress;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -64,7 +65,7 @@ class RemotePayloadBudgetTest {
     @Test
     void legacyBindingKeepsTheFixedEightKiBResponseLimit() throws Exception {
         try (Fixture fixture = new Fixture()) {
-            RequestScopedMcpClient client = client(fixture, 8192, 8192);
+            RemoteMcpEndpoint client = client(fixture, 8192, 8192);
             try {
                 client.initialize().block(WAIT);
                 IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
@@ -79,7 +80,7 @@ class RemotePayloadBudgetTest {
     @Test
     void explicitBudgetAllowsTwentyKiBToolAndResourceResults() throws Exception {
         try (Fixture fixture = new Fixture()) {
-            RequestScopedMcpClient client = client(fixture, 16384, 32768);
+            RemoteMcpEndpoint client = client(fixture, 16384, 32768);
             try {
                 client.initialize().block(WAIT);
                 ObjectNode tool = client.callRaw(call(20480)).block(WAIT);
@@ -98,7 +99,7 @@ class RemotePayloadBudgetTest {
     @ValueSource(ints = {16383, 16384})
     void acceptsResponsesAtAndJustBelowTheConfiguredBound(final int bytes) throws Exception {
         try (Fixture fixture = new Fixture()) {
-            RequestScopedMcpClient client = client(fixture, 8192, 16384);
+            RemoteMcpEndpoint client = client(fixture, 8192, 16384);
             try {
                 client.initialize().block(WAIT);
                 assertTrue(Objects.nonNull(client.callRaw(call(bytes)).block(WAIT)));
@@ -109,10 +110,12 @@ class RemotePayloadBudgetTest {
         }
     }
 
-    @Test
-    void rejectsResponseOneByteAboveTheConfiguredBound() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rejectsResponseOneByteAboveTheConfiguredBound(final boolean stateless) throws Exception {
         try (Fixture fixture = new Fixture()) {
-            RequestScopedMcpClient client = client(fixture, 8192, 16384);
+            fixture.stateless = stateless;
+            RemoteMcpEndpoint client = client(fixture, 8192, 16384);
             try {
                 client.initialize().block(WAIT);
                 IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
@@ -124,44 +127,50 @@ class RemotePayloadBudgetTest {
         }
     }
 
-    @Test
-    void requestBudgetAcceptsAtTheBoundAndRejectsOneByteAbove() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void requestBudgetAcceptsAtTheBoundAndRejectsOneByteAbove(final boolean stateless) throws Exception {
         try (Fixture fixture = new Fixture()) {
+            fixture.stateless = stateless;
             int observed;
-            RequestScopedMcpClient probe = client(fixture, 16384, 16384);
+            RemoteMcpEndpoint probe = client(fixture, 16384, 16384);
             try {
                 probe.initialize().block(WAIT);
-                probe.callRaw(call(1024, 1200)).block(WAIT);
+                probe.callRaw(call(1024, 9200)).block(WAIT);
                 observed = fixture.lastRequestBytes;
             } finally {
                 probe.closeGracefully().block(WAIT);
             }
-            assertTrue(observed >= 1024);
-            RequestScopedMcpClient atLimit = client(fixture, observed, 16384);
+            assertTrue(observed > 8192);
+            RemoteMcpEndpoint atLimit = client(fixture, observed, 16384);
             try {
                 atLimit.initialize().block(WAIT);
-                atLimit.callRaw(call(1024, 1200)).block(WAIT);
+                atLimit.callRaw(call(1024, 9200)).block(WAIT);
                 assertEquals(observed, fixture.lastRequestBytes);
             } finally {
                 atLimit.closeGracefully().block(WAIT);
             }
-            RequestScopedMcpClient above = client(fixture, observed, 16384);
+            RemoteMcpEndpoint above = client(fixture, observed, 16384);
             try {
                 above.initialize().block(WAIT);
+                int before = fixture.lastRequestBytes;
                 IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                        () -> above.callRaw(call(1024, 1201)).block(WAIT));
+                        () -> above.callRaw(call(1024, 9201)).block(WAIT));
                 assertEquals("Request byte limit", message(error));
+                assertEquals(before, fixture.lastRequestBytes);
             } finally {
                 above.closeGracefully().block(WAIT);
             }
         }
     }
 
-    @Test
-    void oversizedChunkedSseStopsReceivingBeforeTheWholeBody() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void oversizedChunkedSseStopsReceivingBeforeTheWholeBody(final boolean stateless) throws Exception {
         try (Fixture fixture = new Fixture()) {
+            fixture.stateless = stateless;
             fixture.streaming = true;
-            RequestScopedMcpClient client = client(fixture, 8192, 4096);
+            RemoteMcpEndpoint client = client(fixture, 8192, 4096);
             try {
                 client.initialize().block(WAIT);
                 IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
@@ -176,11 +185,13 @@ class RemotePayloadBudgetTest {
         }
     }
 
-    @Test
-    void compressedResponseIsRejectedWithoutInflatingIt() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void compressedResponseIsRejectedWithoutInflatingIt(final boolean stateless) throws Exception {
         try (Fixture fixture = new Fixture()) {
+            fixture.stateless = stateless;
             fixture.gzip = true;
-            RequestScopedMcpClient client = client(fixture, 8192, 8192);
+            RemoteMcpEndpoint client = client(fixture, 8192, 8192);
             try {
                 client.initialize().block(WAIT);
                 IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
@@ -192,11 +203,13 @@ class RemotePayloadBudgetTest {
         }
     }
 
-    @Test
-    void declaredLengthAboveTheBudgetIsRejectedBeforeTheBody() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void declaredLengthAboveTheBudgetIsRejectedBeforeTheBody(final boolean stateless) throws Exception {
         try (Fixture fixture = new Fixture()) {
+            fixture.stateless = stateless;
             fixture.declaredLength = 200000;
-            RequestScopedMcpClient client = client(fixture, 8192, 8192);
+            RemoteMcpEndpoint client = client(fixture, 8192, 8192);
             try {
                 client.initialize().block(WAIT);
                 IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
@@ -211,8 +224,8 @@ class RemotePayloadBudgetTest {
     @Test
     void concurrentLegacyAndLargeBudgetBindingsStayIsolated() throws Exception {
         try (Fixture fixture = new Fixture()) {
-            RequestScopedMcpClient legacy = client(fixture, 8192, 8192);
-            RequestScopedMcpClient large = client(fixture, 16384, 32768);
+            RemoteMcpEndpoint legacy = client(fixture, 8192, 8192);
+            RemoteMcpEndpoint large = client(fixture, 16384, 32768);
             try {
                 legacy.initialize().block(WAIT);
                 large.initialize().block(WAIT);
@@ -326,11 +339,31 @@ class RemotePayloadBudgetTest {
                 ignored -> new RemoteServerBinding.Credential(target, "fixed-test-token")), ignored -> { });
     }
 
-    @Test
-    void commaSeparatedContentEncodingIsRejected() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void commaSeparatedContentEncodingIsRejected(final boolean stateless) throws Exception {
         try (Fixture fixture = new Fixture()) {
+            fixture.stateless = stateless;
             fixture.encodings = new String[] {"identity, gzip"};
-            RequestScopedMcpClient client = client(fixture, 8192, 32768);
+            RemoteMcpEndpoint client = client(fixture, 8192, 32768);
+            try {
+                client.initialize().block(WAIT);
+                IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                        () -> client.callRaw(call(1024)).block(WAIT));
+                assertEquals("Unsupported upstream content encoding", message(error));
+            } finally {
+                client.closeGracefully().block(WAIT);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void duplicateContentEncodingHeadersAreRejected(final boolean stateless) throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.stateless = stateless;
+            fixture.encodings = new String[] {"identity", "gzip"};
+            RemoteMcpEndpoint client = client(fixture, 8192, 32768);
             try {
                 client.initialize().block(WAIT);
                 IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
@@ -343,19 +376,27 @@ class RemotePayloadBudgetTest {
     }
 
     @Test
-    void duplicateContentEncodingHeadersAreRejected() throws Exception {
+    void progressCountsFramingAndRejectsEncodedResponsesBeforeParsing() throws Exception {
         try (Fixture fixture = new Fixture()) {
-            fixture.encodings = new String[] {"identity", "gzip"};
-            RequestScopedMcpClient client = client(fixture, 8192, 32768);
+            fixture.stateless = true;
+            RemoteMcpEndpoint client = client(fixture, 8192, 1024);
             try {
                 client.initialize().block(WAIT);
-                IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
-                        () -> client.callRaw(call(1024)).block(WAIT));
-                assertEquals("Unsupported upstream content encoding", message(error));
+                AgentMcpProgress progress = org.mockito.Mockito.mock(AgentMcpProgress.class);
+                assertTrue(progressCall(client, progress, 1016).block(WAIT).has("content"));
+                assertEquals("Response byte limit", message(assertThrows(IllegalArgumentException.class,
+                        () -> progressCall(client, progress, 1017).block(WAIT))));
+                fixture.encodings = new String[] {"identity", "gzip"};
+                assertEquals("Unsupported upstream content encoding", message(assertThrows(IllegalArgumentException.class,
+                        () -> progressCall(client, progress, 512).block(WAIT))));
             } finally {
                 client.closeGracefully().block(WAIT);
             }
         }
+    }
+
+    private static Mono<ObjectNode> progressCall(final RemoteMcpEndpoint client, final AgentMcpProgress progress, final int bytes) {
+        return client.callRaw(call(bytes)).contextWrite(context -> context.put(AgentMcpProgress.class, progress));
     }
 
     private static McpSchema.CallToolRequest call(final int bytes) {
@@ -363,14 +404,17 @@ class RemotePayloadBudgetTest {
     }
 
     private static McpSchema.CallToolRequest call(final int bytes, final int requestPad) {
-        return new McpSchema.CallToolRequest("lookup", Map.of("bytes", bytes, "pad", "p".repeat(requestPad)));
+        return new McpSchema.CallToolRequest("lookup", Map.of("bytes", bytes, "pad", "客户" + "p".repeat(requestPad)));
     }
 
-    private static RequestScopedMcpClient client(final Fixture fixture, final int requestBytes, final int responseBytes) {
+    private static RemoteMcpEndpoint client(final Fixture fixture, final int requestBytes, final int responseBytes) {
         URI uri = fixture.endpoint();
         RemoteServerBinding.Config target = new RemoteServerBinding.Config("orders", uri, "service/orders", "v1", requestBytes, responseBytes);
-        return new RequestScopedMcpClient(RemoteServerBinding.resolve(target, Set.of(uri),
-                ignored -> new RemoteServerBinding.Credential(target, "fixed-test-token")), ignored -> { });
+        if (fixture.stateless) {
+            return statelessClient(target, uri);
+        }
+        return RemoteServerBinding.resolve(target, Set.of(uri),
+                ignored -> new RemoteServerBinding.Credential(target, "fixed-test-token")).newClient();
     }
 
     private static String message(final Throwable error) {
@@ -457,6 +501,14 @@ class RemotePayloadBudgetTest {
                 int target = resource
                     ? Integer.parseInt(request.path("params").path("uri").asText("file:///0").substring("file:///".length()))
                     : request.path("params").path("arguments").path("bytes").asInt();
+                if (request.path("params").path("_meta").has("progressToken") && Objects.isNull(encodings)) {
+                    exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+                    exchange.sendResponseHeaders(200, 0);
+                    exchange.getResponseBody().write("data: ".getBytes(StandardCharsets.UTF_8));
+                    exchange.getResponseBody().write(envelope(request, false, target));
+                    exchange.getResponseBody().write("\n\n".getBytes(StandardCharsets.UTF_8));
+                    return;
+                }
                 write(exchange, envelope(request, resource, target), true);
             } catch (Exception expected) {
                 // Cancelled bodies and fixture interruption are deliberately exercised.

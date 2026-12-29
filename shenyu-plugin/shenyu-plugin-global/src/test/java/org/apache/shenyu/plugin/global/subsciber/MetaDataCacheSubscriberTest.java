@@ -50,8 +50,7 @@ public final class MetaDataCacheSubscriberTest {
 
     @AfterEach
     public void tearDown() {
-        metaDataCache.getMetaDataMap().clear();
-        metaDataCache.getMetaDataCache().clear();
+        metaDataCache.removeAll();
     }
 
     @Test

@@ -26,6 +26,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -89,7 +90,7 @@ public final class AgentResourceAdmission implements AutoCloseable {
             }
             return acquired.wait.admission()
                     .timeout(Duration.between(Instant.now(), deadline))
-                    .onErrorMap(java.util.concurrent.TimeoutException.class,
+                    .onErrorMap(TimeoutException.class,
                             error -> AgentAdmissionException.deadline())
                     .then(Mono.defer(() -> Instant.now().isBefore(deadline) ? action : Mono.error(AgentAdmissionException.deadline())))
                     .doFinally(signal -> scope.release(acquired.wait));

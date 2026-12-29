@@ -18,6 +18,9 @@
 package org.apache.shenyu.springboot.starter.plugin.agent.gateway;
 
 import org.apache.shenyu.plugin.agent.gateway.AgentGatewayPlugin;
+import org.apache.shenyu.plugin.agent.gateway.prompt.AgentPromptDefinition;
+import org.apache.shenyu.plugin.agent.gateway.prompt.AgentPromptProvider;
+import org.apache.shenyu.plugin.agent.gateway.prompt.AgentPromptRegistry;
 import org.apache.shenyu.plugin.agent.gateway.governance.AgentMcpQuotaConfig;
 import org.apache.shenyu.plugin.agent.gateway.governance.AgentMcpQuotaGovernor;
 import org.apache.shenyu.plugin.agent.gateway.AgentTrafficContext;
@@ -27,6 +30,8 @@ import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpHttpHandler;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpCallTracer;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpDispatcher;
 import io.opentelemetry.api.OpenTelemetry;
+import org.apache.shenyu.common.audit.AgentInvocationAuditEvent;
+import org.apache.shenyu.common.audit.AgentInvocationAuditObserver;
 import org.springframework.boot.test.context.FilteredClassLoader;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.apache.shenyu.plugin.agent.gateway.security.AgentMcpIdentity;
@@ -83,6 +88,52 @@ class AgentGatewayPluginConfigurationTest {
 
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
             .withUserConfiguration(AgentGatewayPluginConfiguration.class);
+
+    @Test
+    void promptPermissionsCoexistWithTheUnifiedAuditSink() {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        AgentPromptProvider provider = mock(AgentPromptProvider.class);
+        when(provider.definition()).thenReturn(new AgentPromptDefinition(mapper.createObjectNode().put("name", "summary")));
+        var result = mapper.createObjectNode();
+        result.putArray("messages").addObject().put("role", "user").putObject("content").put("type", "text").put("text", "fixture");
+        when(provider.get(any())).thenReturn(Mono.just(result));
+        List<AgentInvocationAuditEvent> events = new java.util.concurrent.CopyOnWriteArrayList<>();
+        contextRunner.withPropertyValues("shenyu.plugins.agent.gateway.enabled=true")
+                .withBean(AgentPromptProvider.class, () -> provider)
+                .withBean(AgentInvocationAuditObserver.class, () -> events::add)
+                .withBean(AgentMcpSecurityResolver.class, () -> ignored -> Mono.just(
+                        new AgentMcpIdentity("tenant", "owner", Set.of(), Set.of()).withPromptPermissions(Set.of("summary"), Set.of())))
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    AgentMcpHttpHandler handler = (AgentMcpHttpHandler) ReflectionTestUtils.getField(context.getBean(AgentGatewayPlugin.class), "mcpHandler");
+                    String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"prompts/get\",\"params\":{\"name\":\"summary\",\"_meta\":{"
+                            + "\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
+                    MockServerWebExchange request = MockServerWebExchange.from(MockServerHttpRequest.post("/agent")
+                            .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream")
+                            .header("MCP-Protocol-Version", "2026-07-28").header("Mcp-Method", "prompts/get").header("Mcp-Name", "summary").body(body));
+                    AgentGatewayMcpConfig config = AgentGatewayMcpConfig.parse(JsonParser.parseString("{\"allowedPrompts\":[\"summary\"]}"), true);
+                    StepVerifier.create(handler.handle(request, config, new AgentTrafficContext("prompt-audit", "mcp", "selector", "rule"), 1)).verifyComplete();
+                    assertEquals(200, request.getResponse().getStatusCode().value());
+                    assertEquals(1, events.size());
+                    assertEquals(AgentInvocationAuditEvent.RecordType.LOGICAL, events.get(0).getRecordType());
+                    assertEquals("owner", events.get(0).getSubject().orElseThrow());
+                    assertEquals("SUCCESS", events.get(0).getOutcome());
+                });
+    }
+
+    @Test
+    void shouldAssembleExplicitPromptsWithoutInferringToolPermission() {
+        AgentPromptProvider provider = mock(AgentPromptProvider.class);
+        when(provider.definition()).thenReturn(new AgentPromptDefinition(new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode().put("name", "summary")));
+        contextRunner.withPropertyValues("shenyu.plugins.agent.gateway.enabled=true").withBean(AgentPromptProvider.class, () -> provider)
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    AgentMcpHttpHandler handler = (AgentMcpHttpHandler) ReflectionTestUtils.getField(context.getBean(AgentGatewayPlugin.class), "mcpHandler");
+                    AgentMcpDispatcher dispatcher = (AgentMcpDispatcher) ReflectionTestUtils.getField(handler, "dispatcher");
+                    AgentPromptRegistry prompts = (AgentPromptRegistry) ReflectionTestUtils.getField(dispatcher, "promptRegistry");
+                    assertEquals(Set.of("summary"), prompts.definitions().keySet());
+                });
+    }
 
     @Test
     void llmIdentityIsOptInAndRequiresOneAuthority() {
@@ -144,6 +195,17 @@ class AgentGatewayPluginConfigurationTest {
             assertFalse(context.containsBean("agentGatewayPlugin"));
             assertFalse(context.containsBean("agentGatewayPluginDataHandler"));
         });
+    }
+
+    @Test
+    void preservesPrimaryApplicationObserverWithoutLedger() {
+        contextRunner.withPropertyValues("shenyu.plugins.agent.gateway.enabled=true")
+                .withBean("primarySink", org.apache.shenyu.common.metrics.AiCallObserver.class, () -> event -> { }, bean -> bean.setPrimary(true))
+                .withBean("otherSink", org.apache.shenyu.common.metrics.AiCallObserver.class, () -> event -> { })
+                .run(context -> {
+                    assertNull(context.getStartupFailure());
+                    assertTrue(context.containsBean("agentGatewayPlugin"));
+                });
     }
 
     @Test
@@ -529,7 +591,7 @@ class AgentGatewayPluginConfigurationTest {
     @Test
     void shouldAssembleOptInCatalogAndWireTrustedPluginSync() {
         contextRunner.withPropertyValues("shenyu.plugins.agent.gateway.enabled=true", "shenyu.plugins.agent.gateway.aggregation.enabled=true",
-                        "shenyu.plugins.agent.gateway.aggregation.allowed-endpoints=https://192.0.2.10:443/mcp")
+                        "shenyu.plugins.agent.gateway.aggregation.allowed-routes=https://192.0.2.10:443/mcp=")
                 .withBean(org.apache.shenyu.plugin.agent.gateway.remote.RemoteServiceCredentialResolver.class, () -> reference -> {
                     throw new SecurityException("Missing fixture credentials");
                 }).run(context -> {
@@ -544,9 +606,21 @@ class AgentGatewayPluginConfigurationTest {
     }
 
     @Test
+    void fixedEndpointPropertyRemainsCompatible() {
+        contextRunner.withPropertyValues("shenyu.plugins.agent.gateway.enabled=true", "shenyu.plugins.agent.gateway.aggregation.enabled=true",
+                        "shenyu.plugins.agent.gateway.aggregation.allowed-endpoints=https://192.0.2.10:443/mcp")
+                .withBean(org.apache.shenyu.plugin.agent.gateway.remote.RemoteServiceCredentialResolver.class, () -> reference -> {
+                    throw new SecurityException("Missing fixture credentials");
+                }).run(context -> {
+                    assertTrue(context.containsBean("agentGatewayRemoteCatalog"));
+                    context.getBean(org.apache.shenyu.plugin.agent.gateway.remote.ManagedRemoteMcpCatalog.class).close();
+                });
+    }
+
+    @Test
     void shouldRejectDomainAllowlistWithoutRelaxingTlsPolicy() {
         contextRunner.withPropertyValues("shenyu.plugins.agent.gateway.enabled=true", "shenyu.plugins.agent.gateway.aggregation.enabled=true",
-                        "shenyu.plugins.agent.gateway.aggregation.allowed-endpoints=https://example.com:443/mcp")
+                        "shenyu.plugins.agent.gateway.aggregation.allowed-routes=https://example.com:443/mcp")
                 .withBean(org.apache.shenyu.plugin.agent.gateway.remote.RemoteServiceCredentialResolver.class, () -> reference -> {
                     throw new SecurityException("unused");
                 }).run(context -> assertNotNull(context.getStartupFailure()));

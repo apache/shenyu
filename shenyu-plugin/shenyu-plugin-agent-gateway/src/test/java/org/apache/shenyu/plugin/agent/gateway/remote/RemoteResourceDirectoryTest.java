@@ -92,6 +92,38 @@ class RemoteResourceDirectoryTest {
     }
 
     @Test
+    void templateReadsPreserveSingleEncodedTitleAndEchoExposedUri() {
+        List<String> receivedUris = new java.util.ArrayList<>();
+        var target = new RemoteResourceDirectory.Target("library",
+                cursor -> Mono.just(page("resources")),
+                cursor -> {
+                    ObjectNode result = page("resourceTemplates");
+                    result.withArray("resourceTemplates").addObject()
+                            .put("name", "book")
+                            .put("uriTemplate", "library://books/{title}");
+                    return Mono.just(result);
+                },
+                uri -> {
+                    receivedUris.add(uri);
+                    return Mono.just(contents(uri, "ok:" + uri));
+                });
+        var directory = RemoteResourceDirectory.discover(List.of(target)).block(WAIT);
+        String exposedTemplate = directory.definitions().get("library.book").path("uriTemplate").asText();
+        for (String expanded : List.of("Dune", "Little%20Prince", "%E4%B8%89%E4%BD%93", "100%25")) {
+            String requestUri = exposedTemplate.replace("{title}", expanded);
+            String expectedUpstream = "library://books/" + expanded;
+            ObjectNode result = directory.read(requestUri, Set.of("library.book")).block(WAIT);
+            assertEquals(requestUri, result.path("contents").get(0).path("uri").asText());
+            assertEquals("ok:" + expectedUpstream, result.path("contents").get(0).path("text").asText());
+        }
+        assertEquals(List.of(
+                "library://books/Dune",
+                "library://books/Little%20Prince",
+                "library://books/%E4%B8%89%E4%BD%93",
+                "library://books/100%25"), receivedUris);
+    }
+
+    @Test
     void repeatedAndUnboundedCursorsFailWithoutPublishingPartialMetadata() {
         for (boolean repeated : List.of(true, false)) {
             AtomicInteger pages = new AtomicInteger();

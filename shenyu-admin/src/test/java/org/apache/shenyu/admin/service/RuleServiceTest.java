@@ -64,6 +64,7 @@ import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shiro.authz.UnauthorizedException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -104,6 +105,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -426,6 +428,89 @@ public final class RuleServiceTest {
     }
 
     @Test
+    public void testImportDataPublishesEventsForSuccessfulRules() {
+        given(this.ruleMapper.selectAll()).willReturn(Collections.singletonList(buildRuleDO("existing", "456")));
+        given(this.ruleMapper.insertSelective(any())).willReturn(1);
+        given(this.selectorMapper.selectById("456")).willReturn(buildSelectorDO());
+        given(this.pluginMapper.selectById("789")).willReturn(buildPluginDO());
+
+        RuleDTO imported = buildRuleDTO("rule-1");
+        imported.setName("rule-a");
+        imported.setNamespaceId("ns-a");
+        RuleDTO duplicate = buildRuleDTO("rule-2");
+        duplicate.setName("456");
+        duplicate.setNamespaceId("ns-a");
+        RuleDTO importedDefault = buildRuleDTO("rule-3");
+        importedDefault.setName("rule-b");
+        importedDefault.setNamespaceId(null);
+
+        ConfigImportResult configImportResult = this.ruleService.importData(Arrays.asList(imported, duplicate, importedDefault));
+
+        assertEquals(2, configImportResult.getSuccessCount());
+        ArgumentCaptor<RuleDO> created = ArgumentCaptor.forClass(RuleDO.class);
+        verify(this.ruleEventPublisher, times(2)).onCreated(created.capture());
+        assertEquals(Arrays.asList("rule-a", "rule-b"),
+                created.getAllValues().stream().map(RuleDO::getRuleName).collect(Collectors.toList()));
+        ArgumentCaptor<List<RuleData>> importedRules = ArgumentCaptor.forClass(List.class);
+        verify(this.ruleEventPublisher).onImported(importedRules.capture());
+        assertEquals(2, importedRules.getValue().size());
+        RuleData first = importedRules.getValue().get(0);
+        assertEquals("rule-a", first.getName());
+        assertEquals("test", first.getPluginName());
+        assertEquals("ns-a", first.getNamespaceId());
+        assertEquals(3, first.getConditionDataList().size());
+        RuleData second = importedRules.getValue().get(1);
+        assertEquals("rule-b", second.getName());
+        assertNull(second.getNamespaceId());
+    }
+
+    @Test
+    public void testImportDataPublishesNothingWhenAllRulesAreSkipped() {
+        given(this.ruleMapper.selectAll()).willReturn(Collections.singletonList(buildRuleDO("existing", "456")));
+        RuleDTO duplicate = buildRuleDTO("rule-1");
+        duplicate.setName("456");
+
+        ConfigImportResult configImportResult = this.ruleService.importData(Collections.singletonList(duplicate));
+
+        assertEquals(0, configImportResult.getSuccessCount());
+        verifyNoInteractions(this.ruleEventPublisher);
+    }
+
+    @Test
+    public void testNamespaceImportDataPublishesEventsForImportedRules() {
+        given(this.ruleMapper.selectAllByNamespaceId("ns-target")).willReturn(Collections.emptyList());
+        given(this.ruleMapper.insertSelective(any())).willReturn(1);
+        given(this.selectorMapper.selectById("target-selector")).willReturn(SelectorDO.builder()
+                .id("target-selector")
+                .pluginId("789")
+                .namespaceId("ns-target")
+                .build());
+        given(this.pluginMapper.selectById("789")).willReturn(buildPluginDO());
+        ConfigsImportContext context = new ConfigsImportContext();
+        context.getSelectorIdMapping().put("source-selector", "target-selector");
+        RuleDTO imported = buildRuleDTO("");
+        imported.setSelectorId("source-selector");
+        imported.setName("imported-rule");
+
+        ConfigImportResult configImportResult = this.ruleService.importData("ns-target", Collections.singletonList(imported), context);
+
+        assertEquals(1, configImportResult.getSuccessCount());
+        ArgumentCaptor<RuleDO> created = ArgumentCaptor.forClass(RuleDO.class);
+        verify(this.ruleEventPublisher).onCreated(created.capture());
+        assertEquals("imported-rule", created.getValue().getRuleName());
+        assertEquals("ns-target", created.getValue().getNamespaceId());
+        ArgumentCaptor<List<RuleData>> importedRules = ArgumentCaptor.forClass(List.class);
+        verify(this.ruleEventPublisher).onImported(importedRules.capture());
+        assertEquals(1, importedRules.getValue().size());
+        RuleData ruleData = importedRules.getValue().get(0);
+        assertEquals("imported-rule", ruleData.getName());
+        assertEquals("target-selector", ruleData.getSelectorId());
+        assertEquals("ns-target", ruleData.getNamespaceId());
+        assertEquals("test", ruleData.getPluginName());
+        assertEquals(3, ruleData.getConditionDataList().size());
+    }
+
+    @Test
     public void testImportRejectsInvalidRuleBeforeWrite() {
         RuleDTO invalid = new RuleDTO();
         invalid.setName("invalid-rule");
@@ -624,6 +709,84 @@ public final class RuleServiceTest {
                 .id("789")
                 .name(PluginEnum.REWRITE.getName())
                 .build());
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("rewriteFixtures")
+    public void testRewriteFixtureAtWriteBoundaries(final String name, final boolean accepted, final String source, final String operation) {
+        mockRewritePlugin();
+        exerciseRuleWriteFixture(accepted, source, operation);
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("divideFixtures")
+    public void testDivideFixtureAtWriteBoundaries(final String name, final boolean accepted, final String source, final String operation,
+                                                  final String path, final String code, final String dictionaryName) {
+        configureDivideSelector();
+        if (!"-".equals(dictionaryName)) {
+            given(shenyuDictMapper.findByType("paramType")).willReturn(Collections.singletonList(dictionary(dictionaryName, true)));
+        }
+        ShenyuAdminException error = exerciseRuleWriteFixture(accepted, source, operation);
+        if (!accepted) {
+            assertTrue(error.getMessage().contains(path));
+            assertTrue(error.getMessage().contains(code));
+        }
+    }
+
+    private ShenyuAdminException exerciseRuleWriteFixture(final boolean accepted, final String source, final String operation) {
+        RuleDTO candidate = buildRuleDTO("update".equals(operation) ? "123" : "");
+        candidate.setHandle(source);
+        given(ruleMapper.selectById("123")).willReturn(buildRuleDO("123"));
+        given(ruleMapper.selectByIdForUpdate("123")).willReturn(buildRuleDO("123"));
+        given(ruleMapper.updateSelective(any())).willReturn(1);
+        given(ruleMapper.insertSelective(any())).willReturn(1);
+        given(ruleMapper.selectAll()).willReturn(Collections.emptyList());
+        if (accepted) {
+            if ("import".equals(operation)) {
+                assertEquals(1, ruleService.importData(Collections.singletonList(candidate)).getSuccessCount());
+            } else {
+                assertEquals(1, ruleService.createOrUpdate(candidate));
+            }
+            return null;
+        } else {
+            ShenyuAdminException error;
+            if ("import".equals(operation)) {
+                error = assertThrows(ShenyuAdminException.class, () -> ruleService.importData(Collections.singletonList(candidate)));
+            } else {
+                error = assertThrows(ShenyuAdminException.class, () -> ruleService.createOrUpdate(candidate));
+            }
+            verify(ruleMapper, never()).insertSelective(any());
+            verify(ruleMapper, never()).updateSelective(any());
+            verifyNoInteractions(ruleEventPublisher);
+            return error;
+        }
+    }
+
+    private static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> divideFixtures() throws java.io.IOException {
+        try (var input = java.util.Objects.requireNonNull(RuleServiceTest.class.getResourceAsStream(
+                "/META-INF/shenyu/config-contract-fixtures/divide-rule-v1.tsv"));
+             var reader = new java.io.BufferedReader(new java.io.InputStreamReader(input, java.nio.charset.StandardCharsets.UTF_8))) {
+            return reader.lines().filter(line -> !line.isBlank() && !line.startsWith("#")).flatMap(line -> {
+                String[] fields = line.split("\\t", -1);
+                String source = "@missing".equals(fields[4]) ? null : "@blank".equals(fields[4]) ? "" : fields[4];
+                return java.util.stream.Stream.of("create", "update", "import").map(operation ->
+                        org.junit.jupiter.params.provider.Arguments.of(fields[0] + "-" + operation, Boolean.parseBoolean(fields[2]), source,
+                                operation, fields[5], fields[6], fields[7]));
+            }).toList().stream();
+        }
+    }
+
+    private static java.util.stream.Stream<org.junit.jupiter.params.provider.Arguments> rewriteFixtures() throws java.io.IOException {
+        try (var input = java.util.Objects.requireNonNull(RuleServiceTest.class.getResourceAsStream(
+                "/META-INF/shenyu/config-contract-fixtures/rewrite-rule-v1.tsv"));
+             var reader = new java.io.BufferedReader(new java.io.InputStreamReader(input, java.nio.charset.StandardCharsets.UTF_8))) {
+            return reader.lines().filter(line -> !line.isBlank() && !line.startsWith("#")).flatMap(line -> {
+                String[] fields = line.split("\\t", -1);
+                String source = "@missing".equals(fields[3]) ? null : "@blank".equals(fields[3]) ? "" : fields[3];
+                return java.util.stream.Stream.of("create", "update", "import").map(operation ->
+                        org.junit.jupiter.params.provider.Arguments.of(fields[0] + "-" + operation, Boolean.parseBoolean(fields[1]), source, operation));
+            }).toList().stream();
+        }
     }
 
     private void mockAiRequestIdPlugin() {
@@ -1122,11 +1285,11 @@ public final class RuleServiceTest {
 
     @Test
     public void testStickyErrorsNameTheField() {
-        assertStickyError("{\"enabled\":true,\"secrets\":\"s\"}", "sticky.secrets must be an array");
+        assertStickyError("{\"enabled\":true,\"secrets\":\"s\"}", "Invalid configuration: divide RULE sticky.secrets INVALID_TYPE");
         assertStickyError("{\"enabled\":true,\"secrets\":[\"secret\"],\"cookieName\":null}",
                 "sticky.cookieName must not be blank; omit it to use the default");
         assertStickyError("{\"enabled\":true,\"secrets\":[\"secret\"],\"key\":{\"name\":\"X\",\"type\":\"cookie\"}}",
-                "sticky.key.type must be HEADER or COOKIE, got: cookie");
+                "Invalid configuration: divide RULE sticky.key.type SEMANTIC_INVALID");
     }
 
     private void assertStickyError(final String stickyPatch, final String message) {

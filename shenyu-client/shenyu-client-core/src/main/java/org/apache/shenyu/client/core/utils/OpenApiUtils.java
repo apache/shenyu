@@ -25,6 +25,7 @@ import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.bind.annotation.ValueConstants;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Field;
@@ -140,7 +141,7 @@ public class OpenApiUtils {
                 if (StringUtils.equals(QUERY_CLASSES[0], annotation.annotationType().getName())) {
                     RequestParam requestParam = (RequestParam) annotation;
                     name = StringUtils.defaultIfEmpty(requestParam.name(), requestParam.value());
-                    required = requestParam.required();
+                    required = requestParam.required() && ValueConstants.DEFAULT_NONE.equals(requestParam.defaultValue());
                 } else if (StringUtils.equals(QUERY_CLASSES[1], annotation.annotationType().getName())) {
                     RequestPart requestPart = (RequestPart) annotation;
                     name = StringUtils.defaultIfEmpty(requestPart.name(), requestPart.value());

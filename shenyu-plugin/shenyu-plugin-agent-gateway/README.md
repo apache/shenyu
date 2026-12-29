@@ -43,7 +43,7 @@ Response headers remain compatible:
 - When both are returned they carry the same value; Agent Gateway does not write
   the canonical header itself.
 
-See [AI RequestId](../../../docs/ai-request-id.md) for activation, ordering,
+See [AI RequestId](../../docs/ai-request-id.md) for activation, ordering,
 CORS exposure, logging and upgrade details.
 
 ## Enablement
@@ -335,9 +335,10 @@ uses per-request version metadata rather than an initialization handshake.
 | `tools/call` | One authorized local Provider or remote tool invocation per subscription, without retry |
 | `resources/list`, `resources/templates/list` | Complete permission-filtered local/remote lists; inbound cursors are rejected |
 | `resources/read` | One authorized registered resource; its URI is an identifier, never a caller-selected destination |
-| Successful response | JSON object, or one final `event: message` SSE frame; no progress stream |
+| Successful response | JSON or one final SSE frame by default; explicitly selected native tools can stream numeric progress before the final frame |
 | Inbound lifecycle | No `initialize`, protocol session, GET listener or session DELETE endpoint; outbound sessions are managed separately |
-| Other methods | Rejected; no prompts, MRTR, Tasks or subscriptions |
+| `prompts/list`, `prompts/get` | See [authorized prompts](../../docs/agent-gateway-prompts.md) |
+| Other methods | Rejected; no MRTR, Tasks or subscriptions |
 
 These behaviors apply only after an enabled, continued MCP rule matches. The
 plugin does not expose a universal `/mcp` path. Unmatched or disabled traffic,
@@ -438,6 +439,7 @@ policies have their own budgets.
 | --- | --- | --- |
 | `allowedTools` / `allowedOrigins` | Empty sets | Explicit unique names / exact HTTP(S) origins; no wildcard grant |
 | `responseMode` | `json` | `json` or `sse`; does not relax Accept validation |
+| `progressTools` | Empty set | Explicit subset of `allowedTools`. Requires SSE, a native remote tool and an authorized caller with a progress token. |
 | `timeoutMs` | 30000 | Integer 100–120000 |
 | `maxRequestBytes` | 262144 | Integer 1024–1048576, UTF-8 bytes |
 | `maxResponseBytes` | 1048576 | Integer 1024–4194304, includes SSE framing |
@@ -519,7 +521,7 @@ in-flight gauges and persistent reporting remain outside this first version.
 ## Scope
 
 The entry supports local/remote tools and explicitly configured resources.
-Prompts, callback bridging and usage/cost accounting are not included.
+Callback bridging and usage/cost accounting are not included.
 Tool result filtering is described separately below. Legacy MCP sessions and AI Proxy stay separate.
 
 For the remote-owned long-running task experiment and its measured limits, see the [MCP Tasks lifecycle proposal](src/test/interop/tasks-lifecycle.md).
@@ -585,8 +587,15 @@ SHENYU_MCP_SDK_INTEROP=true ./mvnw -pl shenyu-plugin/shenyu-plugin-agent-gateway
   -Dtest=McpSdkInteropTest -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
-The test starts local SDK processes and two independent gateways. The Surefire
-report for `McpSdkInteropTest` should show one executed test and zero skips.
+This opt-in Maven command runs two tests. One invokes
+`node --test src/test/interop/progress.test.mjs` to verify progress ordering
+with the published SDK alone. The other routes SDK calls through two independent
+gateways. The Surefire report for `McpSdkInteropTest` should show two executed
+tests and zero skips.
+Inspect `progress.events` in the module's `target/mcp-interop-8196.json` for
+monotonic timestamps. Both SDK callbacks must precede the upstream return
+and the final client result. A separate call checks upstream termination on
+disconnect. The previously recorded #8196 baseline predates this extension.
 
 Each Server may also carry the optional trusted payload budgets described in
 [Remote payload budgets](#remote-payload-budgets). Omitting both keeps the legacy
@@ -623,93 +632,6 @@ the gateway operator/service account and not writable by gateway/API clients:
 {"name":"orders","endpoint":"https://192.0.2.10:443/mcp","credentialRef":"service/orders","credentialVersion":"v1","bearerToken":"<service-token>"}
 ```
 
-### Remote payload budgets
-
-Every remote Server accepts two optional integer fields, `remoteRequestBytes` and
-`remoteResponseBytes`. They are trusted **plugin** configuration: they are parsed
-and validated by the same shared parser in Admin and gateway, captured in the
-immutable `RemoteServerBinding.Config` snapshot when a directory generation is
-created, and never read from a rule handle, Agent request, request `_meta` or
-result metadata.
-
-| Field | Default | Minimum | Hard maximum |
-|---|---|---|---|
-| `remoteRequestBytes` | `8192` | `1024` | `65536` |
-| `remoteResponseBytes` | `8192` | `1024` | `1048576` |
-
-```json
-{"aggregation":{"revision":"orders-v2","servers":[{"name":"orders","endpoint":"https://192.0.2.10:443/mcp","credentialRef":"service/orders","credentialVersion":"v1","remoteRequestBytes":16384,"remoteResponseBytes":32768}]}}
-```
-
-Budgets count remote **wire** bytes of one JSON-RPC message, not the inbound
-gateway request and not the rendered MCP response:
-
-- request bytes are the UTF-8 bytes of the serialized JSON-RPC request body;
-- response bytes are the bytes received before any decoding, including JSON
-  envelope and, for SSE, the `event:`/`data:` framing of the single final message;
-- the remote budget covers every message to that Server: `initialize` and
-  `notifications/initialized`, `tools/list` and `resources/list` / templates
-  pagination, `tools/call` and `resources/read`.
-
-Two independent limits apply and both must pass. The per-Server fields above bound
-what the gateway exchanges with the remote Server; the entry budgets on the rule
-handle bound what a rule exchanges with its own HTTP target. The entry budgets keep
-their own defaults and hard maxima (`maxRequestBytes` default `262144`, hard maximum
-`1048576`; `maxResponseBytes` default `1048576`, hard maximum `4194304`) and are
-enforced separately by `AgentHttpToolExecutor` on the request it builds and the
-response body it captures. No `remote*` field raises, lowers or replaces them, and no
-entry budget relaxes the remote transport limit: the effective remote limit is always
-the configured per-Server value.
-
-The two budgets do not count the same bytes. `remoteResponseBytes` counts the
-upstream JSON-RPC wire bytes, envelope included; the entry `maxResponseBytes` counts
-the response body the rule captures after transformation. A result that fits the
-remote budget can therefore still be refused at the entry layer, and the remote
-budget never makes a larger response renderable by itself. The remote ceiling equals
-the default entry response budget, so a configuration at the `1048576` hard maximum is
-only usable when the rule handle's `maxResponseBytes` is raised as well: the rendered
-result is always smaller than the wire bytes the remote budget had to admit.
-
-Rejection happens at the earliest layer that can decide:
-
-- Admin/import rejects out-of-range, non-integer, duplicate or unknown fields
-  before persistence, through the shared configuration contract;
-- the gateway rejects the same configuration while validating a data-sync update
-  and keeps the previous generation;
-- the remote client refuses to serialize a request above `remoteRequestBytes`
-  without any upstream side effect;
-- the response body subscriber is selected from headers only: a declared
-  `Content-Length` above the budget, or a body over budget while being received,
-  cancels the upstream body immediately, so nothing beyond the bound is buffered
-  or decoded. Chunked and SSE bodies stop mid-stream the same way, and the owned
-  request future, active counter and in-flight registration are released.
-
-`Content-Encoding` other than absent or `identity` is refused before reading the
-body; compressed responses are never inflated and never retried with a different
-encoding. Unsupported `Content-Type` handling is unchanged (JSON or a single final
-`text/event-stream`). Cancellation, deadline, credential isolation and the
-no-replay rule are unchanged, and no fallback to a larger budget exists.
-
-#### Memory bound
-
-Budgets are per-message ceilings, not a memory reservation. One accepted response is
-buffered as a single `byte[]` bounded by `remoteResponseBytes`, and one client admits
-at most 64 concurrent requests (`MAX_IN_FLIGHT`). A configuration holds at most 8
-Servers, so the worst case of simultaneously buffered remote response bodies on one
-node is `8 x 64 x remoteResponseBytes`: 4 MiB in total with the 8 KiB defaults and
-about 512 MiB only if every Server were set to the 1 MiB hard maximum. Requests add a
-smaller term of the same shape (`8 x 64 x remoteRequestBytes`, at most 32 MiB at the
-64 KiB maximum), and a retiring generation can briefly add its own in-flight calls
-while old leases drain.
-
-This PR introduces no aggregate, node-wide admission limit - that work belongs to
-#8095 - and no global buffer cap is implied by these numbers: the configured
-per-Server budgets are the only knob. Operators must keep the worst-case product
-inside the gateway heap, which is why the defaults stay at 8 KiB and the hard maxima
-are described as ceilings rather than as recommended values. These figures are the
-worst-case sum of what one node could hold at one instant, not a measured steady
-state, and they exclude the entry layer's own bounded buffers.
-
 The resolver reads a bounded versioned file and verifies its independent name,
 full endpoint, reference and version binding. Paths must remain inside the real
 mounted directory; token contents and secret-store errors are not logged.
@@ -723,10 +645,12 @@ target-bound fixed service credential. Debug response diagnostics contain only
 server, method, generated outbound id, status and byte count, never credentials,
 Agent identity or result bodies.
 
-Resolve all credentials before replacing the directory. Invalid config/missing
-credentials reject the update and preserve the previous generation. Once a
-valid replacement starts, failed discovery leaves remote access unavailable until
-an explicit successful update. Old in-flight calls retain their captured version;
+Validate configuration before replacing the directory. Invalid configuration
+leaves the previous directory available until its original freshness deadline.
+A valid replacement withdraws the old directory before resolving credentials.
+Missing credentials or failed discovery leave remote access unavailable until
+a successful recovery or explicit update.
+Old in-flight calls retain their captured version;
 removing a credential file alone does not revoke already captured leases.
 Disable/removal withdraws new remote access immediately, including an in-progress
 candidate. Queue overflow also withdraws access and requires an explicit valid refresh.
@@ -753,15 +677,206 @@ local tools. The entry returns HTTP 503 / JSON-RPC `-32023` rather than a generi
 gateway-bug error. There is no implicit last-good-generation or local-only fallback.
 An explicit empty remote configuration can restore a complete local-only view.
 
-Both outbound profiles accept JSON or a single final SSE response. They bound tool
+By default both outbound profiles accept JSON or a single final SSE response. They bound tool
 pagination and calls and reject delegation of nonempty request `_meta`. Only the
-legacy profile supports opt-in resource pagination and reads.
+legacy profile supports opt-in resource pagination and reads, and prompt pagination and retrieval.
 The limits are 8 servers, 4 pages per server, 16 remote tools, 8 KiB per request
 or response by default (per-server configurable within the documented bounds),
 64 in-flight requests per client and a 5-second directory update.
 Legacy sessions have a 5-minute idle threshold and a 2-second DELETE timeout.
 The trusted request deadline bounds the individual HTTP future; cancellation does not promise
 remote business rollback, termination of arbitrary backend code or stopped billing.
+
+For `native-2026-07-28` calls, a rule such as
+`{"allowedTools":["reports.run"],"responseMode":"sse","progressTools":["reports.run"]}`
+allows a client to send `params._meta.progressToken`. Each update carries only
+the caller's token, numeric progress and optional total. The same authorization,
+admission, deadline and terminal audit apply to the whole call. Updates do not
+create extra attempts or expose upstream message text. The filtered final result
+is sent once. Without a token, the existing single-response behavior applies.
+A progress call requires HTTP 200 and `text/event-stream` from the upstream.
+A different status or content type (including JSON) returns HTTP 502 with
+JSON-RPC `-32028`, “Upstream did not return a progress stream”. The tool may
+already have run, so the gateway never retries the call.
+
+The queue holds eight updates per call, plus one item requested by the merge
+stage. If a slow reader fills the queue, the next update aborts the call and
+cancels the upstream exchange. The gateway does not combine or drop updates
+to keep the call running. After streaming starts, a failure closes the stream
+without a second response.
+
+Upgrade gateways before enabling the field in Admin. See the [MCP tool progress contract](../../issue-spec/specs/mcp-tool-progress/spec.md).
+
+### Remote payload budgets
+
+Every remote Server accepts two optional integer fields, `remoteRequestBytes` and
+`remoteResponseBytes`. They are trusted **plugin** configuration: they are parsed
+and validated by the same shared parser in Admin and gateway, captured in the
+immutable `RemoteServerBinding.Config` snapshot when a directory generation is
+created, and never read from a rule handle, Agent request, request `_meta` or
+result metadata.
+
+| Field | Default | Minimum | Hard maximum |
+|---|---|---|---|
+| `remoteRequestBytes` | `8192` | `1024` | `65536` |
+| `remoteResponseBytes` | `8192` | `1024` | `1048576` |
+
+```json
+{"aggregation":{"revision":"orders-v2","servers":[{"name":"orders","endpoint":"https://192.0.2.10:443/mcp","credentialRef":"service/orders","credentialVersion":"v1","remoteRequestBytes":16384,"remoteResponseBytes":32768}]}}
+```
+
+Both outbound profiles count serialized UTF-8 request bodies before sending.
+Response limits count raw body bytes, including the envelope and SSE framing,
+for discovery, handshake, pagination and calls. Native progress counts the
+whole stream, including updates and the final frame. Its independent limits of
+8 KiB per normalized frame, 64 KiB total and 128 events still apply. Entry
+`maxRequestBytes` and `maxResponseBytes` remain independent limits.
+
+Rejection happens at the earliest layer that can decide:
+
+- Admin/import rejects out-of-range, non-integer, duplicate or unknown fields
+  before persistence, through the shared configuration contract;
+- the gateway rejects the same configuration while validating a data-sync update
+  and keeps the previous generation;
+- the remote client refuses requests above `remoteRequestBytes` before dispatch;
+- both transports reject oversized `Content-Length` or any non-identity
+  `Content-Encoding` before reading the body. They never inflate compressed
+  data. Chunked and SSE responses are cancelled when observed bytes exceed
+  the limit, without retrying the call.
+
+These are per-exchange limits, not a heap reservation. At 8 servers and 64
+in-flight calls per client, the sum of response budgets is 4 MiB by default
+or 512 MiB at the maximum, before admission limits. Allow for request data,
+buffer copies, decoded objects and draining generations when sizing the heap.
+
+### Managed refresh timing and recovery
+
+The aggregation object accepts optional `refreshConcurrency` (default 1, range
+1-8) and `refreshPolicy`. An omitted policy uses the defaults below. An explicit
+policy must contain all four integer fields; null, strings, decimals, integer
+overflow, unknown fields and duplicate fields are rejected by the shared parser.
+
+```json
+{
+  "aggregation": {
+    "revision": "orders-v1",
+    "servers": [],
+    "refreshConcurrency": 2,
+    "refreshPolicy": {
+      "refreshIntervalMs": 60000,
+      "initialBackoffMs": 1000,
+      "maxBackoffMs": 30000,
+      "maxRetries": 3
+    }
+  }
+}
+```
+
+The empty server list in this example does not poll; configure the trusted
+server references shown above to enable remote discovery. The normal interval
+is bounded to 5 seconds-1 hour. Backoff must satisfy
+`1 second <= initialBackoff <= maxBackoff <= refreshInterval`; the fast-retry
+budget is 0-8 retries after the initial attempt. No value is silently clamped.
+
+One delayed task is scheduled after an attempt finishes. It submits a signal
+to the existing bounded serial control queue; credential resolution remains on
+the owned blocking-capable worker. Successful discovery resets the failure streak
+and schedules the normal interval. Default temporary-failure waits are 1, 2 and
+4 seconds, followed by one recovery probe per 60-second interval until success.
+Credential-resolution and rejected-definition failures use the normal interval
+without fast retries. Invalid configuration stops polling until corrected;
+queue overflow requires an explicit valid update. Endpoint cleanup follows the quarantine budget described below.
+Every attempt resolves credentials again. No discovery retry replays `tools/call`.
+Before resolving credentials, a periodic attempt withdraws the previous directory
+and closes idle retired clients. A slow credential source therefore cannot keep
+the previous directory available while the refresh waits.
+
+The normal refresh interval is also the hard admission age of a published remote
+snapshot (60 seconds by default). At or beyond that age, new operations fail closed
+even if the timer or control worker has been delayed. The age check and snapshot
+lease acquisition share the publication monitor. Existing leases may finish;
+retired clients close after their final lease ends. There is no age grace period.
+Publication and its monotonic timestamp are committed together, before asynchronous
+cleanup finishes. The internal publication callback is nonblocking and identifies
+one complete generation; it is not a public contract version or an approval hook.
+
+Polling uses each server's configured outbound protocol profile. It does not
+subscribe to change notifications. Discovery observes added, changed and
+removed tool definitions and publishes a complete directory. Each refresh still
+uses the fail-closed lifecycle, including a temporary unavailable period during
+discovery. Old-snapshot retention and automatic local-only fallback are disabled.
+Configuration replacement, disable and close cancel the pending timer and fence
+late results under the same monitor used for final publication. A polling attempt
+keeps its configuration revision while allocating a new directory generation;
+neither value is a stable public tool-contract version or a contract pin.
+
+### Catalog diagnostics and Prometheus metrics
+
+`diagnosticsState().refresh()` contains immutable, secret-free numeric state.
+`lastSuccessAgeMillis` uses a monotonic clock and grows without another refresh.
+It is -1 until the current configuration first publishes; it continues growing
+after an outage and resets on recovery. Configuration replacement, disable and
+close discard the prior configuration's timestamp. Availability is separate from
+age: a remembered successful publication does not authorize stale-directory use.
+
+With the existing Prometheus metrics service enabled, the process exposes:
+
+| Metric | Meaning |
+| --- | --- |
+| `shenyu_agent_mcp_catalog_refresh_total` | Remote discovery attempts started |
+| `shenyu_agent_mcp_catalog_failures_total` | Failed current attempts; invalid configuration and superseded outcomes excluded |
+| `shenyu_agent_mcp_catalog_recoveries_total` | Successful discovery following failures in the same configuration |
+| `shenyu_agent_mcp_catalog_configured` | Active catalogs configured with remote targets |
+| `shenyu_agent_mcp_catalog_available` | Active catalogs publishing remote directories |
+| `shenyu_agent_mcp_catalog_failure_active` | Active catalogs with a current validation or discovery failure |
+| `shenyu_agent_mcp_catalog_consecutive_failures` | Largest bounded failure streak |
+| `shenyu_agent_mcp_catalog_last_success_age_seconds` | Largest live last-success age; -1 if no current configuration has published |
+
+These fixed series have no target, tool, revision, endpoint, principal or credential
+labels. Sources can register before or after the metrics service starts and are
+removed on catalog close; at most 16 active sources are retained. Normally the
+starter creates one source per gateway context. Multiple active sources are summed
+for state counts and use the maximum for age/streak gauges. Discovery counters
+are process-wide: closing a catalog removes its live state but retains its
+counts. A failed snapshot supplier reports unavailable with an active failure
+without interrupting other sources or resetting the counters.
+
+For alerts, distinguish `failure_active > 0` from the expected temporary
+`configured > available` state during discovery. Treat age -1 as unknown, not fresh.
+Choose an operational alert delay allowing for discovery and cleanup, separately
+from the hard snapshot admission age above. Metric age does not authorize stale
+access. A custom credential resolver must itself bound blocking work: polling
+does not forcibly terminate arbitrary resolver code. Failure/recovery logs contain
+only categories and fixed messages, with no exception messages or credentials.
+
+### Official TypeScript client acceptance
+
+The opt-in `RemotePromptNetworkTest#officialSdkListsAndGetsLocalAndRemotePrompts`
+runs the unmodified `@modelcontextprotocol/client` **2.4.0** against real gateway
+and upstream HTTP sockets. It pins the inbound `2026-07-28` protocol through the
+SDK's public `versionNegotiation` option; it does not replace initialization with
+a handwritten request transport. Both gateway response modes and upstream
+JSON/SSE results are exercised. The client verifies local and namespaced remote
+list/get, pagination, required arguments, denied authentication and permission
+revocation. The fixture also checks fixed outbound credentials, no forwarded
+client cookie/identity and no remote get after revocation.
+
+Install this test-only client in a directory **outside the repository**, using
+Node.js 20 or newer:
+
+```shell
+npm install --prefix /absolute/path/mcp-client --save-exact --ignore-scripts @modelcontextprotocol/client@2.4.0
+./mvnw -pl shenyu-plugin/shenyu-plugin-agent-gateway -am test \
+  -Dtest=RemotePromptNetworkTest \
+  -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dshenyu.test.mcp.client.root=/absolute/path/mcp-client
+```
+
+Set `shenyu.test.node` when the Node executable is not on PATH. The SDK cases
+are opt-in when `shenyu.test.mcp.client.root` is absent; Java HTTP regressions
+continue to run normally. Per-client method/status summaries are written under
+the module's `target/official-prompts-*.json`; they contain fixture data only.
+This demonstrates the pinned SDK client path, not arbitrary-client compatibility.
 
 ### Legacy outbound session recovery
 
@@ -896,8 +1011,9 @@ at most four pages per list and sixteen combined resource/template definitions;
 local registration is limited to sixteen definitions and a read to sixteen
 content items. Existing transport byte/deadline limits still apply. The inbound
 list is complete and unpaginated; supplying a cursor is an error, not silently
-ignored. Remote directory changes follow the existing explicit configuration
-reload lifecycle; no periodic upstream refresh is implied.
+ignored. When resource discovery is enabled, resources and tools share the managed
+refresh policy above and publish as one complete directory generation. Changed or
+removed resources are discovered by the same bounded polling and recovery cycle.
 
 Resource results support text or canonical-base64 binary content. Unknown and
 unauthorized identifiers use the same sanitized HTTP403 / JSON-RPC `-32002`

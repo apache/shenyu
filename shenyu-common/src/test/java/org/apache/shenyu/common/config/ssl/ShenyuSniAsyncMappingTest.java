@@ -86,6 +86,14 @@ class ShenyuSniAsyncMappingTest {
         assertFalse(resolve(mapping, "a.b.example.com").isSuccess());
     }
 
+    @Test
+    void shouldMatchWildcardHostsCaseInsensitively() throws IOException {
+        ShenyuSniAsyncMapping mapping = new ShenyuSniAsyncMapping();
+        mapping.addSslProvider("*.example.com", provider());
+
+        assertNotNull(resolve(mapping, "API.Example.COM").getNow());
+    }
+
     private static SslProvider provider() throws IOException {
         TcpSslContextSpec spec = TcpSslContextSpec.forServer(new ByteArrayInputStream(readResource(CERTIFICATE_CHAIN)),
                 new ByteArrayInputStream(readResource(PRIVATE_KEY)));

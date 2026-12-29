@@ -40,6 +40,7 @@ import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
 import org.apache.shenyu.sync.data.api.AiProxyApiKeyDataSubscriber;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Delivery;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamDataSubscriber;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
@@ -336,6 +337,51 @@ public final class WebsocketDataHandlerTest {
     }
 
     @Test
+    public void testFailedRuleDeleteIsRetriedWithoutSkippingOtherRows() {
+        final var pluginHandler = mock(org.apache.shenyu.plugin.base.handler.PluginDataHandler.class);
+        Mockito.when(pluginHandler.pluginNamed()).thenReturn("divide");
+        final RuleData rejected = ruleUpdate("rejected-delete");
+        final RuleData accepted = ruleUpdate("accepted-delete");
+        Mockito.doThrow(new IllegalStateException("cleanup failed")).doNothing().when(pluginHandler).removeRule(rejected);
+        final PluginDataSubscriber subscriber = new CommonPluginDataSubscriber(List.of(pluginHandler),
+                new ShenyuConfig.SelectorMatchCache(), new ShenyuConfig.RuleMatchCache());
+        final WebsocketDataHandler handler = new WebsocketDataHandler(subscriber, List.of(), List.of(), List.of(), List.of(), List.of());
+        final String json = GsonUtils.getInstance().toJson(List.of(rejected, accepted));
+
+        handler.executor(ConfigGroupEnum.RULE, json, DataEventTypeEnum.DELETE.name());
+        verify(pluginHandler).removeRule(accepted);
+
+        handler.executor(ConfigGroupEnum.RULE, json, DataEventTypeEnum.DELETE.name());
+        handler.executor(ConfigGroupEnum.RULE, json, DataEventTypeEnum.DELETE.name());
+        verify(pluginHandler, Mockito.times(2)).removeRule(rejected);
+        verify(pluginHandler, Mockito.times(2)).removeRule(accepted);
+    }
+
+    @Test
+    public void testPendingSelectorDeleteIsRetriedOnlyAfterFailure() {
+        final CompletableFuture<Void> cleanup = new CompletableFuture<>();
+        final SelectorData selector = SelectorData.builder().id("deferred-delete").pluginName("divide").continued(true).sort(1).build();
+        Mockito.doAnswer(invocation -> {
+            InitialSyncApplication.register(cleanup);
+            return null;
+        }).doNothing().when(pluginDataSubscriber).unSelectorSubscribe(selector);
+        final String json = GsonUtils.getInstance().toJson(List.of(selector));
+
+        websocketDataHandler.executor(ConfigGroupEnum.SELECTOR, json, DataEventTypeEnum.DELETE.name());
+        websocketDataHandler.executor(ConfigGroupEnum.SELECTOR, json, DataEventTypeEnum.DELETE.name());
+        verify(pluginDataSubscriber).unSelectorSubscribe(selector);
+
+        cleanup.completeExceptionally(new IllegalStateException("cleanup failed"));
+        websocketDataHandler.executor(ConfigGroupEnum.SELECTOR, json, DataEventTypeEnum.DELETE.name());
+        websocketDataHandler.executor(ConfigGroupEnum.SELECTOR, json, DataEventTypeEnum.DELETE.name());
+        verify(pluginDataSubscriber, Mockito.times(2)).unSelectorSubscribe(selector);
+
+        websocketDataHandler.resetApplications();
+        websocketDataHandler.executor(ConfigGroupEnum.SELECTOR, json, DataEventTypeEnum.DELETE.name());
+        verify(pluginDataSubscriber, Mockito.times(3)).unSelectorSubscribe(selector);
+    }
+
+    @Test
     public void testSamePayloadWithAnotherEventTypeIsApplied() {
         String json = getJson();
         websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.REFRESH.name());
@@ -560,5 +606,26 @@ public final class WebsocketDataHandlerTest {
                 return RuleData.builder().id("legacy-row").selectorId("selector-a").pluginName("divide")
                         .namespaceId("namespace-a").sort(1).build();
         }
+    }
+
+    @Test
+    void duplicateSharesObservedApplication() {
+        Delivery first = mock(Delivery.class);
+        Delivery duplicate = mock(Delivery.class);
+        SelectorData selector = SelectorData.builder().id("selector").pluginName("divide").sort(1).build();
+        String json = GsonUtils.getInstance().toJson(List.of(selector));
+        CompletableFuture<Void> pending = new CompletableFuture<>();
+        Mockito.doAnswer(invocation -> {
+            InitialSyncApplication.register(pending);
+            return null;
+        }).when(pluginDataSubscriber).onSelectorSubscribe(Mockito.any());
+        websocketDataHandler.executor(ConfigGroupEnum.SELECTOR, json, "UPDATE", null, first);
+        websocketDataHandler.executor(ConfigGroupEnum.SELECTOR, json, "UPDATE", null, duplicate);
+        org.mockito.ArgumentCaptor<CompletableFuture<Boolean>> result = org.mockito.ArgumentCaptor.forClass(CompletableFuture.class);
+        verify(first).application(result.capture(), Mockito.eq(false));
+        verify(duplicate).application(result.capture(), Mockito.eq(true));
+        org.junit.jupiter.api.Assertions.assertSame(result.getAllValues().get(0), result.getValue());
+        pending.completeExceptionally(new IllegalStateException());
+        org.junit.jupiter.api.Assertions.assertFalse(result.getValue().join());
     }
 }

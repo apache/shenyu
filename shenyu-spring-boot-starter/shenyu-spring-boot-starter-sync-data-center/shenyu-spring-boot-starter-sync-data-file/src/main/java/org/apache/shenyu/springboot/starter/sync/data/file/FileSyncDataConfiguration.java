@@ -23,7 +23,9 @@ import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
 import org.apache.shenyu.plugin.base.handler.DiscoveryUpstreamDataHandler;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.springboot.starter.gateway.ShenyuConfiguration;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamDataSubscriber;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.AutoConfigureAfter;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.ApplicationEventPublisher;
@@ -47,6 +49,9 @@ import java.util.stream.Collectors;
 @ConditionalOnProperty(name = FileModeEnvironmentPostProcessor.ENABLED, havingValue = "true")
 public class FileSyncDataConfiguration {
 
+    @Autowired(required = false)
+    private ConfigLifecycleRecorder recorder = ConfigLifecycleRecorder.NONE;
+
     /**
      * Create the loader; application completes before the web server lifecycle starts.
      * @param environment runtime properties and placeholder resolver
@@ -68,7 +73,7 @@ public class FileSyncDataConfiguration {
         }
         // Undeclared plugins must not initialize remote clients while being disabled.
         List<PluginDataHandler> supportedHandlers = handlers.stream().filter(handler -> Set.of("divide", "contextPath").contains(handler.pluginNamed())).collect(Collectors.toList());
-        CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(supportedHandlers, publisher, config.getSelectorMatchCache(), config.getRuleMatchCache());
+        CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(supportedHandlers, publisher, config.getSelectorMatchCache(), config.getRuleMatchCache(), recorder);
         return new FileConfigurationLoader(environment, config.getNamespace(), plugins, handlers, upstreamHandlers, subscriber, upstreamSubscriber);
     }
 

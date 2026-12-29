@@ -118,6 +118,15 @@ public class ShenyuClientRegisterDivideServiceImpl extends AbstractContextPathRe
 
     @Override
     public String offline(final String selectorName, final List<URIRegisterDTO> uriList, final String namespaceId) {
+        // outside the transaction: it waits for a running retry of the selector, which takes the selector row lock
+        cancelPendingRegistration(selectorName, uriList, namespaceId);
+        return offlineWithoutFallback(selectorName, uriList, namespaceId);
+    }
+
+    @Override
+    public String offlineWithoutFallback(final String selectorName, final List<URIRegisterDTO> uriList, final String namespaceId) {
+        // A fenced offline runs in a transaction that already holds the selector row lock, so it must not wait
+        // for the key lock of a running retry; while its fencing target is enabled, the address rejects that retry.
         return executeRegistrationTransaction(() -> offlineInTransaction(selectorName, uriList, namespaceId));
     }
 
@@ -135,6 +144,12 @@ public class ShenyuClientRegisterDivideServiceImpl extends AbstractContextPathRe
         final List<DivideUpstream> needToRemove = buildDivideUpstreamList(validUriList);
         List<DivideUpstream> existList = GsonUtils.getInstance().fromCurrentList(selectorDO.getHandle(), DivideUpstream.class);
         if (CollectionUtils.isEmpty(existList)) {
+            // The handle stays empty when Admin could not probe the instance at registration,
+            // but its discovery upstream was written all the same, so remove that one.
+            // The delete is idempotent, and the event carries the rows that remain for the selector.
+            if (CollectionUtils.isNotEmpty(needToRemove)) {
+                doRemoveAndSendEvent(needToRemove, selectorDO, pluginName);
+            }
             return Constants.SUCCESS;
         }
         existList.removeIf(existing -> needToRemove.stream().anyMatch(removed -> sameUpstreamIdentity(existing, removed)));

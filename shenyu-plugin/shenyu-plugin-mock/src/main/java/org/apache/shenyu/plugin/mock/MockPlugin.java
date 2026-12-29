@@ -28,6 +28,7 @@ import org.apache.shenyu.plugin.mock.api.MockRequest;
 import org.apache.shenyu.plugin.mock.generator.GeneratorFactory;
 import org.apache.shenyu.plugin.mock.handler.MockPluginHandler;
 import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.http.HttpStatus;
@@ -35,6 +36,7 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.nio.charset.StandardCharsets;
@@ -45,22 +47,45 @@ import java.util.Objects;
  */
 public class MockPlugin extends AbstractShenyuPlugin {
 
+    /**
+     * Default maximum request body bytes that may be aggregated for a mock rule.
+     */
+    public static final int DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
+
     private static final int MIN_FINAL_HTTP_STATUS_CODE = 200;
 
     private static final int MAX_FINAL_HTTP_STATUS_CODE = 599;
-    
+
+    private final int maxBodyBytes;
+
+    public MockPlugin() {
+        this(DEFAULT_MAX_BODY_BYTES);
+    }
+
+    /**
+     * Create the plugin with a custom request body limit.
+     *
+     * @param maxBodyBytes maximum bytes aggregated for a mock rule
+     */
+    public MockPlugin(final int maxBodyBytes) {
+        if (maxBodyBytes <= 0) {
+            throw new IllegalArgumentException("maxBodyBytes must be positive");
+        }
+        this.maxBodyBytes = maxBodyBytes;
+    }
+
     @Override
     protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain,
                                    final SelectorData selector, final RuleData rule) {
-        
+
         MockHandle mockHandle = MockPluginHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(rule));
         if (Objects.isNull(mockHandle)) {
             return chain.execute(exchange);
         }
         exchange.getResponse().getHeaders().setContentType(MediaType.APPLICATION_JSON);
         exchange.getResponse().setStatusCode(resolveStatusCode(mockHandle.getHttpStatusCode()));
-        
-        return DataBufferUtils.join(exchange.getRequest().getBody())
+
+        return DataBufferUtils.join(Flux.from(exchange.getRequest().getBody()), maxBodyBytes)
                 .switchIfEmpty(Mono.just(DefaultDataBufferFactory.sharedInstance.allocateBuffer(0)))
                 .map(dataBuffer -> dealRule(dataBuffer, mockHandle.getResponseContent(), exchange.getRequest()))
                 .flatMap(bytes -> exchange.getResponse()
@@ -69,7 +94,13 @@ public class MockPlugin extends AbstractShenyuPlugin {
                                         .wrap(bytes))
                                 .doOnNext(data -> exchange.getResponse()
                                         .getHeaders()
-                                        .setContentLength(data.readableByteCount()))));
+                                        .setContentLength(data.readableByteCount()))))
+                .onErrorResume(DataBufferLimitException.class, ex -> reject(exchange));
+    }
+
+    private static Mono<Void> reject(final ServerWebExchange exchange) {
+        exchange.getResponse().setStatusCode(HttpStatus.PAYLOAD_TOO_LARGE);
+        return exchange.getResponse().setComplete();
     }
 
     private static HttpStatusCode resolveStatusCode(final Integer configuredStatus) {

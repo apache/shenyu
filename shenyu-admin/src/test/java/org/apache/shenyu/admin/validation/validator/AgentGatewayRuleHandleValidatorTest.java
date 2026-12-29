@@ -31,6 +31,16 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 public final class AgentGatewayRuleHandleValidatorTest {
 
     @Test
+    void shouldOnlyEnableProgressOnExplicitSseTools() {
+        String handle = """
+                {"trafficType":"mcp","mcp":{"allowedTools":["remote.read"],"progressTools":["%s"],"responseMode":"%s"}}
+                """;
+        assertDoesNotThrow(() -> AgentGatewayRuleHandleValidator.validate(handle.formatted("remote.read", "sse")));
+        assertThrows(ShenyuAdminException.class, () -> AgentGatewayRuleHandleValidator.validate(handle.formatted("remote.read", "json")));
+        assertThrows(ShenyuAdminException.class, () -> AgentGatewayRuleHandleValidator.validate(handle.formatted("remote.other", "sse")));
+    }
+
+    @Test
     public void testValidHandles() {
         assertDoesNotThrow(() -> AgentGatewayRuleHandleValidator.validate("{\"trafficType\":\"LLM\"}"));
         assertDoesNotThrow(() -> AgentGatewayRuleHandleValidator.validate("{\"trafficType\":\"LLM\",\"responseRequestId\":false}"));
@@ -71,6 +81,14 @@ public final class AgentGatewayRuleHandleValidatorTest {
         assertDoesNotThrow(() -> AgentGatewayRuleHandleValidator.validate("{\"trafficType\":\"mcp\",\"mcp\":{\"allowedResources\":[\"orders.status\"]}}"));
         for (String value : new String[] {"null", "[\"*\"]", "[\"orders.status\",\"orders.status\"]"}) {
             assertThrows(ShenyuAdminException.class, () -> AgentGatewayRuleHandleValidator.validate("{\"trafficType\":\"mcp\",\"mcp\":{\"allowedResources\":" + value + "}}"));
+        }
+    }
+
+    @Test
+    public void testPromptPermissionsShareStrictGatewayValidation() {
+        assertDoesNotThrow(() -> AgentGatewayRuleHandleValidator.validate("{\"trafficType\":\"mcp\",\"mcp\":{\"allowedPrompts\":[\"first.summary\"]}}"));
+        for (String value : new String[] {"null", "[\"*\"]", "[\"first.summary\",\"first.summary\"]", "[\"bad/name\"]"}) {
+            assertThrows(ShenyuAdminException.class, () -> AgentGatewayRuleHandleValidator.validate("{\"trafficType\":\"mcp\",\"mcp\":{\"allowedPrompts\":" + value + "}}"));
         }
     }
 

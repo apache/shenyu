@@ -35,7 +35,7 @@ public class MetaDataCacheSubscriber implements MetaDataSubscriber {
     public void unSubscribe(final MetaData metaData) {
         MetaDataCache.getInstance().remove(metaData);
     }
-    
+
     @Override
     public void refresh() {
         // a full refresh subscribes the current metadata right after this call, so metadata missing from it must not stay cached

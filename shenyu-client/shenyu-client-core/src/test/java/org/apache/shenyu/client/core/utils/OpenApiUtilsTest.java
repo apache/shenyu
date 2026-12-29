@@ -278,6 +278,15 @@ public class OpenApiUtilsTest {
     }
 
     @Test
+    void testRequestParamsWithDefaultsAreOptional() throws Exception {
+        Method method = SpringMvcController.class.getMethod("search", String.class, int.class);
+        List<Parameter> params = OpenApiUtils.generateRequestDocParameters("/test/search", method);
+        assertThat(params, hasSize(2));
+        assertThat(params.get(0).isRequired(), is(false));
+        assertThat(params.get(1).isRequired(), is(false));
+    }
+
+    @Test
     void testGenerateRequestDocParametersWithPathVariable() throws Exception {
         Method method = SpringMvcController.class.getMethod("getByPath", String.class);
         List<Parameter> params = OpenApiUtils.generateRequestDocParameters("/test/{id}", method);
@@ -529,6 +538,12 @@ public class OpenApiUtilsTest {
 
         @RequestMapping("/query")
         public String query(@RequestParam("name") final String name) {
+            return "";
+        }
+
+        @RequestMapping("/search")
+        public String search(@RequestParam(value = "q", defaultValue = "") final String query,
+                             @RequestParam(name = "limit", defaultValue = "25") final int limit) {
             return "";
         }
 

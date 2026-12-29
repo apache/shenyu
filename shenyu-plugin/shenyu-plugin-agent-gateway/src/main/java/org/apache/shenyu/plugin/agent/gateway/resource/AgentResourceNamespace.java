@@ -19,7 +19,15 @@ package org.apache.shenyu.plugin.agent.gateway.resource;
 
 import org.springframework.web.util.UriUtils;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -75,5 +83,107 @@ public final class AgentResourceNamespace {
             throw new IllegalArgumentException("Noncanonical resource identifier");
         }
         return original;
+    }
+
+    /**
+     * Recover an authorized identifier expanded once from an upstream simple URI template.
+     * Static template segments must match their canonical namespace encoding, while variable
+     * captures preserve the client's single-encoded representation without extra decoding.
+     * @param server fixed target name
+     * @param exposed matched namespaced identifier
+     * @param originalTemplate canonical upstream URI template
+     * @return upstream identifier with variable encodings preserved
+     */
+    public static String original(final String server, final String exposed, final String originalTemplate) {
+        String prefix = "mcp-resource://" + server + "/";
+        if (Objects.isNull(server) || Objects.isNull(exposed) || Objects.isNull(originalTemplate) || !exposed.startsWith(prefix)) {
+            throw new IllegalArgumentException("Resource target mismatch");
+        }
+        StringBuilder regex = new StringBuilder();
+        List<String> segments = new ArrayList<>();
+        List<String> variables = new ArrayList<>();
+        Matcher matcher = VARIABLE.matcher(originalTemplate);
+        int offset = 0;
+        while (matcher.find()) {
+            String literal = originalTemplate.substring(offset, matcher.start());
+            segments.add(literal);
+            regex.append(Pattern.quote(UriUtils.encode(literal, StandardCharsets.UTF_8)));
+            String token = matcher.group();
+            variables.add(token.substring(1, token.length() - 1));
+            regex.append("([^/]*)");
+            offset = matcher.end();
+        }
+        String tail = originalTemplate.substring(offset);
+        segments.add(tail);
+        regex.append(Pattern.quote(UriUtils.encode(tail, StandardCharsets.UTF_8)));
+        if (variables.isEmpty()) {
+            return original(server, exposed);
+        }
+        Matcher matched = Pattern.compile(regex.toString()).matcher(exposed.substring(prefix.length()));
+        if (!matched.matches()) {
+            throw new IllegalArgumentException("Noncanonical resource identifier");
+        }
+        Map<String, String> captured = new LinkedHashMap<>();
+        StringBuilder reconstructed = new StringBuilder();
+        for (int i = 0; i < variables.size(); i++) {
+            String name = variables.get(i);
+            String value = matched.group(i + 1);
+            validateEncodedVariable(value);
+            String previous = captured.putIfAbsent(name, value);
+            if (Objects.nonNull(previous) && !previous.equals(value)) {
+                throw new IllegalArgumentException("Inconsistent template variable value");
+            }
+            reconstructed.append(segments.get(i)).append(value);
+        }
+        reconstructed.append(tail);
+        String original = reconstructed.toString();
+        AgentResourceContent.text(original, null, "");
+        return original;
+    }
+
+    private static void validateEncodedVariable(final String value) {
+        ByteArrayOutputStream octets = new ByteArrayOutputStream();
+        int index = 0;
+        while (index < value.length()) {
+            char ch = value.charAt(index);
+            if (ch == '%') {
+                if (index + 2 >= value.length() || !isHexDigit(value.charAt(index + 1)) || !isHexDigit(value.charAt(index + 2))) {
+                    throw new IllegalArgumentException("Invalid percent encoding in template variable");
+                }
+                int octet = (Character.digit(value.charAt(index + 1), 16) << 4) + Character.digit(value.charAt(index + 2), 16);
+                octets.write(octet);
+                index += 3;
+            } else if (isUnreserved(ch)) {
+                flushUtf8(octets);
+                index++;
+            } else {
+                throw new IllegalArgumentException("Unencoded character in template variable");
+            }
+        }
+        flushUtf8(octets);
+    }
+
+    private static boolean isUnreserved(final char ch) {
+        return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+                || ch == '-' || ch == '.' || ch == '_' || ch == '~';
+    }
+
+    private static void flushUtf8(final ByteArrayOutputStream octets) {
+        if (octets.size() == 0) {
+            return;
+        }
+        try {
+            StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(octets.toByteArray()));
+            octets.reset();
+        } catch (CharacterCodingException error) {
+            throw new IllegalArgumentException("Invalid UTF-8 percent encoding in template variable", error);
+        }
+    }
+
+    private static boolean isHexDigit(final char ch) {
+        return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
     }
 }

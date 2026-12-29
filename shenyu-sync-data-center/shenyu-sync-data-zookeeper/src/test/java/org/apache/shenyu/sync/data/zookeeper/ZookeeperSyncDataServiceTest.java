@@ -19,17 +19,20 @@ package org.apache.shenyu.sync.data.zookeeper;
 
 import org.apache.curator.framework.recipes.cache.ChildData;
 import org.apache.curator.framework.recipes.cache.CuratorCacheListener;
+import org.apache.curator.test.TestingServer;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.constant.DefaultPathConstants;
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.infra.zookeeper.client.ZookeeperClient;
+import org.apache.shenyu.infra.zookeeper.config.ZookeeperConfig;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamDataSubscriber;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamKey;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.apache.shenyu.sync.data.api.ProxySelectorDataSubscriber;
+import org.apache.zookeeper.CreateMode;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -40,8 +43,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -279,6 +286,59 @@ public final class ZookeeperSyncDataServiceTest {
 
         return new Fixture(service, zkClient, listeners, pluginDataSubscriber, metaDataSubscriber,
                 authDataSubscriber, proxySelectorDataSubscriber, discoveryUpstreamDataSubscriber);
+    }
+
+    @Test
+    public void testNestedMetadataStaysCachedWhenItsParentIsDeleted() throws Exception {
+        try (TestingServer server = new TestingServer()) {
+            ZookeeperConfig zkConfig = ZookeeperConfig.builder().url(server.getConnectString())
+                    .baseSleepTimeMilliseconds(1000).maxSleepTimeMilliseconds(3000).maxRetries(3)
+                    .connectionTimeoutMilliseconds(3000).sessionTimeoutMilliseconds(3000).build();
+            try (ZookeeperClient admin = new ZookeeperClient(zkConfig); ZookeeperClient gateway = new ZookeeperClient(zkConfig)) {
+                admin.start();
+                gateway.start();
+                Map<String, MetaData> cached = new ConcurrentHashMap<>();
+                startGateway(gateway, cached);
+                String order = DefaultPathConstants.buildMetaDataPath(Constants.SYS_DEFAULT_NAMESPACE_ID, "/order");
+                String findById = DefaultPathConstants.buildMetaDataPath(Constants.SYS_DEFAULT_NAMESPACE_ID, "/order/findById");
+                admin.createOrUpdate(order, MetaData.builder().id("1").path("/order").build(), CreateMode.PERSISTENT);
+                admin.createOrUpdate(findById, MetaData.builder().id("2").path("/order/findById").build(), CreateMode.PERSISTENT);
+                assertTrue(await(() -> cached.size() == 2), "the gateway caches both records: " + cached.keySet());
+
+                admin.deleteKeepingChildren(order);
+                // written last, so the gateway has handled the deletion when it caches this record
+                String last = DefaultPathConstants.buildMetaDataPath(Constants.SYS_DEFAULT_NAMESPACE_ID, "/last");
+                admin.createOrUpdate(last, MetaData.builder().id("3").path("/last").build(), CreateMode.PERSISTENT);
+
+                assertTrue(await(() -> cached.keySet().equals(Set.of("/order/findById", "/last"))), "the gateway caches " + cached.keySet());
+            }
+        }
+    }
+
+    private static void startGateway(final ZookeeperClient zkClient, final Map<String, MetaData> cached) {
+        MetaDataSubscriber subscriber = new MetaDataSubscriber() {
+            @Override
+            public void onSubscribe(final MetaData metaData) {
+                cached.put(metaData.getPath(), metaData);
+            }
+
+            @Override
+            public void unSubscribe(final MetaData metaData) {
+                cached.remove(metaData.getPath());
+            }
+        };
+        ShenyuConfig config = mock(ShenyuConfig.class);
+        when(config.getNamespace()).thenReturn(Constants.SYS_DEFAULT_NAMESPACE_ID);
+        new ZookeeperSyncDataService(config, zkClient, mock(PluginDataSubscriber.class), Collections.singletonList(subscriber),
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
+    }
+
+    private static boolean await(final BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+            TimeUnit.MILLISECONDS.sleep(50);
+        }
+        return condition.getAsBoolean();
     }
 
     private static final class Fixture {

@@ -30,7 +30,7 @@ public class InstancePathConstants {
     /**
      * constants of separator.
      */
-    private static final String SEPARATOR = "/";
+    public static final String SEPARATOR = "/";
 
     /**
      * Dot separator.

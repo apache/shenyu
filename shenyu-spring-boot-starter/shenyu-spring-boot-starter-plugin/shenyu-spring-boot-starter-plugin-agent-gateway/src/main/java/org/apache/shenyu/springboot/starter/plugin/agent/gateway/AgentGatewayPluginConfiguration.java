@@ -35,6 +35,8 @@ import org.apache.shenyu.plugin.agent.gateway.delegation.AgentHttpIdentityDelega
 import org.apache.shenyu.plugin.agent.gateway.delegation.FileDelegationSigningKeyResolver;
 import org.apache.shenyu.plugin.agent.gateway.delegation.JwtHttpIdentityDelegator;
 import org.apache.shenyu.plugin.agent.gateway.handler.AgentGatewayPluginDataHandler;
+import org.apache.shenyu.plugin.agent.gateway.prompt.AgentPromptProvider;
+import org.apache.shenyu.plugin.agent.gateway.prompt.AgentPromptRegistry;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpDispatcher;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpHttpHandler;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpRemoteCatalog;
@@ -60,7 +62,6 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.apache.shenyu.plugin.agent.gateway.remote.ManagedRemoteMcpCatalog;
 import org.apache.shenyu.plugin.agent.gateway.remote.RemoteServiceCredentialResolver;
 import org.apache.shenyu.plugin.agent.gateway.remote.FileRemoteServiceCredentialResolver;
-import java.net.URI;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -78,6 +79,8 @@ import reactor.core.publisher.Mono;
 @EnableConfigurationProperties(AgentMcpQuotaProperties.class)
 public class AgentGatewayPluginConfiguration {
 
+    private static final String EMPTY_OBJECT_JSON = "{}";
+
     private static final String JWT_SECURITY_RESOLVER_BEAN_NAME = "agentGatewayJwtSecurityResolver";
 
     private static final String HTTP_DELEGATION_PREFIX = "shenyu.plugins.agent.gateway.delegation.http";
@@ -88,12 +91,13 @@ public class AgentGatewayPluginConfiguration {
      * @param resolvers trusted identity adapters
      * @param catalogs optional, unambiguous managed remote catalog
      * @param resources explicitly registered local resources
+     * @param promptProviders explicitly registered local prompts
      * @param tracers optional tracing bridge
      * @param terminalObservers optional application-owned terminal event sink
      * @param aiObservers optional application-owned AI attempt and terminal sink
-     * @param auditors optional unified audit sink
      * @param delegators optional HTTP tool identity delegator
      * @param admissions optional deployment-owned resource admission controller
+     * @param auditors optional unified audit sink
      * @param environment deployment-controlled tracing opt-in
      * @param beanFactory application bean factory used to verify the conditional JWT resolver
      * @return the plugin
@@ -101,6 +105,7 @@ public class AgentGatewayPluginConfiguration {
     @Bean
     public ShenyuPlugin agentGatewayPlugin(final ObjectProvider<AgentToolProvider> providers, final ObjectProvider<AgentMcpSecurityResolver> resolvers,
                                            final ObjectProvider<AgentMcpRemoteCatalog> catalogs, final ObjectProvider<AgentResourceProvider> resources,
+                                           final ObjectProvider<AgentPromptProvider> promptProviders,
                                            final ObjectProvider<AgentMcpCallTracer> tracers,
                                            final ObjectProvider<AgentMcpResourceAdmission.ResourceAdmissionController> admissions,
                                            final ObjectProvider<AgentMcpTerminalObserver> terminalObservers,
@@ -129,11 +134,17 @@ public class AgentGatewayPluginConfiguration {
             throw new IllegalStateException("Enabled MCP JWT identity requires the optional JWT adapter dependencies");
         }
         PluginComponents components = new PluginComponents(providers, authorities, catalogs.getIfAvailable(), tracer, resources,
-                admissions.getIfAvailable(), AgentInvocationAuditBridge.mcp(terminalObservers.getIfAvailable(), auditors.getIfAvailable()),
-                AgentInvocationAuditBridge.ai(aiObservers.getIfAvailable(), auditors.getIfAvailable()),
+                admissions.getIfAvailable(), new AgentPromptRegistry(promptProviders.orderedStream().toList()),
+                AgentInvocationAuditBridge.mcp(terminalObservers.getIfAvailable(), auditors.getIfAvailable()),
+                AgentInvocationAuditBridge.ai(selectObserver(aiObservers), auditors.getIfAvailable()),
                 environment.getProperty("shenyu.plugins.agent.gateway.security.llm.enabled", Boolean.class, false),
                 delegators.getIfAvailable(), beanFactory.getBeanProvider(AgentMcpQuotaGovernor.class).getIfAvailable());
         return createPlugin(components);
+    }
+
+    private static AiCallObserver selectObserver(final ObjectProvider<AiCallObserver> observers) {
+        List<AiCallObserver> composites = observers.stream().filter(AiCallObserver.Composite.class::isInstance).toList();
+        return composites.isEmpty() ? observers.getIfAvailable() : AiCallObserver.select(composites);
     }
 
     private ShenyuPlugin createPlugin(final PluginComponents components) {
@@ -147,7 +158,7 @@ public class AgentGatewayPluginConfiguration {
                 java.util.Objects.isNull(components.catalog()) ? AgentMcpResourceAdmission.NOOP : components.catalog().admission());
         AgentMcpDispatcher dispatcher = new AgentMcpDispatcher(registry, "shenyu-agent-gateway",
                 AgentGatewayConstants.MCP_SERVER_VERSION, components.catalog(), resourceRegistry,
-                effectiveAdmission, components.quotaGovernor());
+                effectiveAdmission, components.promptRegistry(), components.quotaGovernor());
         return new AgentGatewayPlugin(new AgentMcpHttpHandler(dispatcher, resolver, components.tracer(), components.terminalObserver()),
                 components.llmIdentityEnabled() ? resolver : null, components.aiObserver(), components.delegator());
     }
@@ -212,7 +223,7 @@ public class AgentGatewayPluginConfiguration {
             }
             if (java.util.Objects.nonNull(admission)) {
                 String config = plugin.getConfig();
-                admission.update(java.util.Objects.isNull(config) || config.isBlank() ? "{}" : config);
+                admission.update(java.util.Objects.isNull(config) || config.isBlank() ? EMPTY_OBJECT_JSON : config);
             }
         });
     }
@@ -226,7 +237,7 @@ public class AgentGatewayPluginConfiguration {
     @ConditionalOnMissingBean(AgentMcpResourceAdmission.ResourceAdmissionController.class)
     public AgentMcpResourceAdmission.ResourceAdmissionController agentGatewayResourceAdmission(final Environment environment) {
         AgentGatewayAdmissionConfig initial = AgentGatewayAggregationConfig.parsePluginConfig(
-                environment.getProperty("shenyu.plugins.agent.gateway.admission.config", "{}")).admission();
+                environment.getProperty("shenyu.plugins.agent.gateway.admission.config", EMPTY_OBJECT_JSON)).admission();
         return AgentMcpResourceAdmission.create(initial);
     }
 
@@ -255,13 +266,27 @@ public class AgentGatewayPluginConfiguration {
     public ManagedRemoteMcpCatalog agentGatewayRemoteCatalog(final Environment environment, final ObjectProvider<AgentToolProvider> tools,
                                                             final ObjectProvider<RemoteServiceCredentialResolver> credentials,
                                                             final AgentMcpResourceAdmission.ResourceAdmissionController admission) {
-        String endpoints = environment.getRequiredProperty("shenyu.plugins.agent.gateway.aggregation.allowed-endpoints");
-        Set<URI> allowed = Arrays.stream(endpoints.split(",")).map(String::trim).map(URI::create).collect(Collectors.toUnmodifiableSet());
+        String fixedEndpoints = environment.getProperty("shenyu.plugins.agent.gateway.aggregation.allowed-endpoints", "");
+        String controlledRoutes = environment.getProperty("shenyu.plugins.agent.gateway.aggregation.allowed-routes", "");
+        Set<String> allowed = java.util.stream.Stream.concat(
+                        declarations(fixedEndpoints, true), declarations(controlledRoutes, false))
+                .collect(Collectors.toUnmodifiableSet());
+        if (allowed.isEmpty()) {
+            throw new IllegalStateException("Agent Gateway aggregation requires an approved transport route");
+        }
         RemoteServiceCredentialResolver resolver = credentials.getIfAvailable(() -> new FileRemoteServiceCredentialResolver(
                 Path.of(environment.getRequiredProperty("shenyu.plugins.agent.gateway.aggregation.credentials-directory"))));
-        return new ManagedRemoteMcpCatalog(allowed,
+        return ManagedRemoteMcpCatalog.forRoutes(allowed,
                 tools.orderedStream().map(AgentToolProvider::getName).collect(Collectors.toUnmodifiableSet()), resolver, admission,
-                environment.getProperty("shenyu.plugins.agent.gateway.aggregation.resources-enabled", Boolean.class, false));
+                environment.getProperty("shenyu.plugins.agent.gateway.aggregation.resources-enabled", Boolean.class, false),
+                environment.getProperty("shenyu.plugins.agent.gateway.aggregation.prompts-enabled", Boolean.class, false));
+    }
+
+    private static java.util.stream.Stream<String> declarations(final String value, final boolean fixedEndpoints) {
+        return Arrays.stream(value.split(","))
+                .map(String::trim)
+                .filter(candidate -> !candidate.isBlank())
+                .map(candidate -> fixedEndpoints ? candidate + "=" : candidate);
     }
 
     private static Mono<Boolean> keyAuthenticationPresent(final org.springframework.web.server.ServerWebExchange exchange) {
@@ -418,6 +443,7 @@ public class AgentGatewayPluginConfiguration {
                                     AgentMcpRemoteCatalog catalog, AgentMcpCallTracer tracer,
                                     ObjectProvider<AgentResourceProvider> resources,
                                     AgentMcpResourceAdmission.ResourceAdmissionController admission,
+                                    AgentPromptRegistry promptRegistry,
                                     AgentMcpTerminalObserver terminalObserver, AiCallObserver aiObserver,
                                     boolean llmIdentityEnabled, AgentHttpIdentityDelegator delegator,
                                     AgentMcpQuotaGovernor quotaGovernor) {

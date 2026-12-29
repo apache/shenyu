@@ -55,6 +55,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class McpSdkInteropTest {
 
     @Test
+    void shouldDeliverProgressBeforeCompletionWithReleasedSdk() throws Exception {
+        Path log = Path.of("target/mcp-sdk-progress.log");
+        Process node = new ProcessBuilder("node", "--test", "src/test/interop/progress.test.mjs")
+                .redirectErrorStream(true).redirectOutput(log.toFile()).start();
+        try {
+            assertTrue(node.waitFor(30, TimeUnit.SECONDS), "SDK progress test timed out");
+            assertEquals(0, node.exitValue(), Files.readString(log));
+        } finally {
+            node.destroyForcibly();
+            assertTrue(node.waitFor(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     void shouldRouteSdkCallsAcrossIndependentGateways() throws Exception {
         Path fixture = Path.of("src/test/interop/sdk.mjs").toAbsolutePath();
         Path evidence = Path.of("target/mcp-interop-8196.json").toAbsolutePath();
@@ -105,10 +119,11 @@ class McpSdkInteropTest {
             try {
                 catalog.reload(config).block(Duration.ofSeconds(10));
                 AgentMcpDispatcher dispatcher = new AgentMcpDispatcher(new AgentToolRegistry(List.of()), "interop", "1", catalog);
-                AgentMcpHttpHandler handler = new AgentMcpHttpHandler(dispatcher, exchange -> Mono.just(new AgentMcpIdentity("fixture-agent", tools)));
+                AgentMcpHttpHandler handler = new AgentMcpHttpHandler(dispatcher, exchange -> Mono.just(new AgentMcpIdentity("fixture-agent",
+                        exchange.getRequest().getHeaders().containsKey("X-Fixture-No-Grants") ? Set.of() : tools)));
                 AgentGatewayMcpConfig rule = AgentGatewayMcpConfig.parse(JsonParser.parseString("""
-                        {"allowedTools":["json.count","sse.count","legacy.count"],"responseMode":"%s"}
-                        """.formatted(responseMode)), true);
+                        {"allowedTools":["json.count","sse.count","legacy.count"],"responseMode":"%s","progressTools":%s}
+                        """.formatted(responseMode, "sse".equals(responseMode) ? "[\"json.count\",\"sse.count\",\"legacy.count\"]" : "[]")), true);
                 ReactorHttpHandlerAdapter adapter = new ReactorHttpHandlerAdapter(WebHttpHandlerBuilder.webHandler(exchange -> handler.handle(exchange, rule,
                         new AgentTrafficContext(exchange.getRequest().getId(), "mcp", "selector", "rule"), 1)).build());
                 DisposableServer server = HttpServer.create().host("127.0.0.1").port(0).handle(adapter).bindNow(Duration.ofSeconds(5));
