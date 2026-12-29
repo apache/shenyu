@@ -50,11 +50,14 @@ import java.util.Objects;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 /**
  * Bounded MCP transport used only by a matched gateway rule.
  */
 public final class AgentMcpHttpHandler {
+
+    private static final Pattern QUALITY = Pattern.compile("0(?:\\.[0-9]{0,3})?|1(?:\\.0{0,3})?");
 
     private static final byte[] SSE_PREFIX = "event: message\ndata: ".getBytes(StandardCharsets.UTF_8);
 
@@ -226,6 +229,12 @@ public final class AgentMcpHttpHandler {
                 throw failure(415, "UTF-8 application/json is required", null);
             }
             List<MediaType> accepted = headers.getAccept();
+            for (MediaType type : accepted) {
+                String quality = type.getParameter("q");
+                if (Objects.nonNull(quality) && !QUALITY.matcher(quality).matches()) {
+                    throw failure(HttpStatus.BAD_REQUEST.value(), "Invalid media headers", null);
+                }
+            }
             // The 2026-07-28 client contract requires both response types. responseMode
             // chooses server output; it does not relax this entry's strict Accept policy.
             if (!accepts(accepted, MediaType.APPLICATION_JSON) || !accepts(accepted, MediaType.TEXT_EVENT_STREAM)) {

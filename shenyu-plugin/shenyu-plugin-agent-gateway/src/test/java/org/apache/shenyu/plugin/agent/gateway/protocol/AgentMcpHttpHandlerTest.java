@@ -204,6 +204,10 @@ class AgentMcpHttpHandlerTest {
         "sse|application/json, text/event-stream;q=0|406",
         "json|application/json;q=0, text/event-stream;q=0|406",
         "sse|application/json;q=0, text/event-stream;q=0|406",
+        "json|application/json;q=0.1234, text/event-stream|400",
+        "sse|application/json, text/event-stream;Q=1e-1|400",
+        "json|application/json;q=1.001, text/event-stream|400",
+        "sse|application/json;Q=0.001, text/event-stream;q=1.000|200",
         "json|broken|400",
         "sse|broken|400"
     }, delimiter = '|')
