@@ -15,8 +15,19 @@
 -- limitations under the License.
 
 -- this file works for Oracle.
-ALTER TABLE selector RENAME COLUMN loged TO logged;
-ALTER TABLE rule RENAME COLUMN loged TO logged;
+-- Fresh 2.7.2 schemas already use logged. Upgrades from 2.7.1 still use loged.
+DECLARE
+    log_column user_tab_columns.column_name%TYPE;
+BEGIN
+    FOR t IN (SELECT 'SELECTOR' AS table_name FROM dual UNION ALL SELECT 'RULE' FROM dual) LOOP
+        SELECT column_name INTO log_column FROM user_tab_columns
+        WHERE table_name = t.table_name AND column_name IN ('LOGED', 'LOGGED');
+        IF log_column = 'LOGED' THEN
+            EXECUTE IMMEDIATE 'ALTER TABLE ' || t.table_name || ' RENAME COLUMN loged TO logged';
+        END IF;
+    END LOOP;
+END;
+/
 
 -- Allow bounded, versioned AI model routing policies in selector handles.
 ALTER TABLE selector MODIFY (handle VARCHAR2(4000 BYTE));
@@ -49,15 +60,37 @@ WHERE EXISTS (
             AND retained_instance.date_created = duplicate_instance.date_created
             AND retained_instance.id > duplicate_instance.id))
 );
-CREATE UNIQUE INDEX uk_instance_info_identity ON instance_info (namespace_id, instance_ip, instance_port, instance_type);
+-- The release schema already enforces this key with a unique constraint.
+DECLARE
+    identity_indexes PLS_INTEGER;
+BEGIN
+    SELECT COUNT(*) INTO identity_indexes FROM user_indexes i
+    WHERE i.table_name = 'INSTANCE_INFO' AND i.uniqueness = 'UNIQUE' AND i.status = 'VALID'
+      AND (SELECT LISTAGG(c.column_name, ',') WITHIN GROUP (ORDER BY c.column_position)
+           FROM user_ind_columns c WHERE c.index_name = i.index_name)
+          = 'NAMESPACE_ID,INSTANCE_IP,INSTANCE_PORT,INSTANCE_TYPE';
+    IF identity_indexes = 0 THEN
+        EXECUTE IMMEDIATE 'CREATE UNIQUE INDEX uk_instance_info_identity ON instance_info (namespace_id, instance_ip, instance_port, instance_type)';
+    END IF;
+END;
+/
 
 -- Preserve complete API-debug request headers, including long Authorization values.
 -- Stop Admin writers and back up mock_request_record before the one-time migration.
-ALTER TABLE mock_request_record ADD header_clob CLOB;
-UPDATE mock_request_record SET header_clob = COALESCE(TO_CLOB(header), EMPTY_CLOB());
-ALTER TABLE mock_request_record DROP COLUMN header;
-ALTER TABLE mock_request_record RENAME COLUMN header_clob TO header;
-ALTER TABLE mock_request_record MODIFY header DEFAULT EMPTY_CLOB() NOT NULL;
+DECLARE
+    header_type user_tab_columns.data_type%TYPE;
+BEGIN
+    SELECT data_type INTO header_type FROM user_tab_columns
+    WHERE table_name = 'MOCK_REQUEST_RECORD' AND column_name = 'HEADER';
+    IF header_type <> 'CLOB' THEN
+        EXECUTE IMMEDIATE 'ALTER TABLE mock_request_record ADD header_clob CLOB';
+        EXECUTE IMMEDIATE 'UPDATE mock_request_record SET header_clob = COALESCE(TO_CLOB(header), EMPTY_CLOB())';
+        EXECUTE IMMEDIATE 'ALTER TABLE mock_request_record DROP COLUMN header';
+        EXECUTE IMMEDIATE 'ALTER TABLE mock_request_record RENAME COLUMN header_clob TO header';
+        EXECUTE IMMEDIATE 'ALTER TABLE mock_request_record MODIFY header DEFAULT EMPTY_CLOB() NOT NULL';
+    END IF;
+END;
+/
 COMMENT ON COLUMN mock_request_record.header IS 'the request param in header';
 
 -- Clarify existing instance states; stored numeric values are unchanged.
@@ -76,38 +109,55 @@ CREATE TABLE agent_gateway_import
     CONSTRAINT uk_agent_gateway_import_rule UNIQUE (rule_id)
 );
 
-
-CREATE TABLE registration_fencing_target (
-    id varchar2(128) NOT NULL,
-    date_created timestamp(3) DEFAULT SYSTIMESTAMP NOT NULL,
-    date_updated timestamp(3) DEFAULT SYSTIMESTAMP NOT NULL,
-    domain_id varchar2(128) NOT NULL,
-    namespace_id varchar2(64) NOT NULL,
-    selector_id varchar2(128) NOT NULL,
-    plugin_id varchar2(128) NOT NULL,
-    protocol varchar2(32) NOT NULL,
-    host varchar2(255) NOT NULL,
-    port number(10) NOT NULL,
-    principal_id varchar2(128) NOT NULL,
-    enabled number(3) NOT NULL,
-    state varchar2(16) NOT NULL,
-    generation number(19) NOT NULL,
-    owner_startup_id varchar2(64),
-    session_id varchar2(128),
-    last_sequence number(19) NOT NULL,
-    last_payload clob,
-    last_result clob,
-    last_request_id varchar2(64),
-    last_request_payload clob,
-    retired_startups clob,
-    CONSTRAINT registration_fencing_target_pk PRIMARY KEY (id),
-    CONSTRAINT uk_registration_fencing_target_address UNIQUE (selector_id, host, port)
-);
-CREATE INDEX idx_registration_fencing_target_address ON registration_fencing_target (namespace_id, host, port);
-CREATE INDEX idx_fencing_domain_session ON registration_fencing_target (domain_id, session_id);
+-- Registration fencing and its indexes ship together on fresh 2.7.2 installations.
+DECLARE
+    target_tables PLS_INTEGER;
+BEGIN
+    SELECT COUNT(*) INTO target_tables FROM user_tables WHERE table_name = 'REGISTRATION_FENCING_TARGET';
+    IF target_tables = 0 THEN
+        EXECUTE IMMEDIATE 'CREATE TABLE registration_fencing_target (
+            id varchar2(128) NOT NULL,
+            date_created timestamp(3) DEFAULT SYSTIMESTAMP NOT NULL,
+            date_updated timestamp(3) DEFAULT SYSTIMESTAMP NOT NULL,
+            domain_id varchar2(128) NOT NULL,
+            namespace_id varchar2(64) NOT NULL,
+            selector_id varchar2(128) NOT NULL,
+            plugin_id varchar2(128) NOT NULL,
+            protocol varchar2(32) NOT NULL,
+            host varchar2(255) NOT NULL,
+            port number(10) NOT NULL,
+            principal_id varchar2(128) NOT NULL,
+            enabled number(3) NOT NULL,
+            state varchar2(16) NOT NULL,
+            generation number(19) NOT NULL,
+            owner_startup_id varchar2(64),
+            session_id varchar2(128),
+            last_sequence number(19) NOT NULL,
+            last_payload clob,
+            last_result clob,
+            last_request_id varchar2(64),
+            last_request_payload clob,
+            retired_startups clob,
+            CONSTRAINT registration_fencing_target_pk PRIMARY KEY (id),
+            CONSTRAINT uk_registration_fencing_target_address UNIQUE (selector_id, host, port)
+        )';
+        EXECUTE IMMEDIATE 'CREATE INDEX idx_registration_fencing_target_address ON registration_fencing_target (namespace_id, host, port)';
+        EXECUTE IMMEDIATE 'CREATE INDEX idx_fencing_domain_session ON registration_fencing_target (domain_id, session_id)';
+    END IF;
+END;
+/
 
 -- Revoke JWTs issued before a password change or an explicit revocation.
-ALTER TABLE dashboard_user ADD token_version NUMBER(10) DEFAULT 0 NOT NULL;
+DECLARE
+    token_columns PLS_INTEGER;
+BEGIN
+    SELECT COUNT(*) INTO token_columns FROM user_tab_columns
+    WHERE table_name = 'DASHBOARD_USER' AND column_name = 'TOKEN_VERSION';
+    IF token_columns = 0 THEN
+        EXECUTE IMMEDIATE 'ALTER TABLE dashboard_user ADD token_version NUMBER(10) DEFAULT 0 NOT NULL';
+    END IF;
+END;
+/
 COMMENT ON COLUMN dashboard_user.token_version IS 'token version used to revoke issued JWTs';
 
 -- Add AI Proxy selector fields for vendor-native requests.
@@ -125,7 +175,11 @@ WHERE plugin_id = '50' AND type = 1 AND (
 
 -- Add the opt-in rate limiter backend-failure policy selector.
 INSERT INTO plugin_handle (ID, PLUGIN_ID, FIELD, LABEL, DATA_TYPE, TYPE, SORT, EXT_OBJ)
-VALUES ('1890000000000000001', '4', 'backendFailurePolicy', 'backendFailurePolicy', 3, 2, 5, '{"required":"0","defaultValue":"ALLOW","rule":""}');
+SELECT '1890000000000000001', '4', 'backendFailurePolicy', 'backendFailurePolicy', 3, 2, 5, '{"required":"0","defaultValue":"ALLOW","rule":""}'
+FROM dual WHERE NOT EXISTS (
+    SELECT 1 FROM plugin_handle
+    WHERE id = '1890000000000000001' AND plugin_id = '4' AND field = 'backendFailurePolicy' AND type = 2
+);
 INSERT INTO plugin_handle (ID, PLUGIN_ID, FIELD, LABEL, DATA_TYPE, TYPE, SORT, EXT_OBJ)
 VALUES ('1890000000000000041', '10', 'paramFlowEnable', 'Parameter flow enable (0 or 1)', 1, 2, 20, '{"required":"0","defaultValue":"0","rule":"/^[01]$/"}');
 INSERT INTO plugin_handle (ID, PLUGIN_ID, FIELD, LABEL, DATA_TYPE, TYPE, SORT, EXT_OBJ)
@@ -135,9 +189,17 @@ VALUES ('1890000000000000043', '10', 'paramFlowKey', 'Header or exchange attribu
 INSERT INTO plugin_handle (ID, PLUGIN_ID, FIELD, LABEL, DATA_TYPE, TYPE, SORT, EXT_OBJ)
 VALUES ('1890000000000000044', '10', 'paramFlowMissingKeyPolicy', 'Missing parameter policy', 3, 2, 23, '{"required":"0","defaultValue":"SHARED_BUCKET","rule":""}');
 INSERT INTO SHENYU_DICT (ID, TYPE, DICT_CODE, DICT_NAME, DICT_VALUE, "desc", SORT, ENABLED)
-VALUES ('1890000000000000002', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_ALLOW', 'ALLOW', 'ALLOW', 'Allow requests when the Redis backend fails', 0, 1);
+SELECT '1890000000000000002', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_ALLOW', 'ALLOW', 'ALLOW', 'Allow requests when the Redis backend fails', 0, 1
+FROM dual WHERE NOT EXISTS (
+    SELECT 1 FROM shenyu_dict
+    WHERE id = '1890000000000000002' AND type = 'backendFailurePolicy' AND dict_code = 'BACKEND_FAILURE_POLICY_ALLOW'
+);
 INSERT INTO SHENYU_DICT (ID, TYPE, DICT_CODE, DICT_NAME, DICT_VALUE, "desc", SORT, ENABLED)
-VALUES ('1890000000000000003', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_REJECT', 'REJECT', 'REJECT', 'Reject requests when the Redis backend fails', 1, 1);
+SELECT '1890000000000000003', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_REJECT', 'REJECT', 'REJECT', 'Reject requests when the Redis backend fails', 1, 1
+FROM dual WHERE NOT EXISTS (
+    SELECT 1 FROM shenyu_dict
+    WHERE id = '1890000000000000003' AND type = 'backendFailurePolicy' AND dict_code = 'BACKEND_FAILURE_POLICY_REJECT'
+);
 INSERT INTO SHENYU_DICT (ID, TYPE, DICT_CODE, DICT_NAME, DICT_VALUE, "desc", SORT, ENABLED)
 VALUES ('1890000000000000045', 'paramFlowSource', 'PARAM_FLOW_SOURCE_HEADER', 'HEADER', 'HEADER', 'Read the parameter from a request header', 0, 1);
 INSERT INTO SHENYU_DICT (ID, TYPE, DICT_CODE, DICT_NAME, DICT_VALUE, "desc", SORT, ENABLED)
@@ -216,3 +278,26 @@ comment on column NAMESPACE_USER_ROLE.date_updated
 -- Optional Divide response-body idle interval in milliseconds.
 INSERT INTO plugin_handle (ID, PLUGIN_ID, FIELD, LABEL, DATA_TYPE, TYPE, SORT, EXT_OBJ)
 VALUES ('1890000000000000004', '5', 'streamIdleTimeout', 'streamIdleTimeout (ms)', 1, 2, 5, '{"required":"0","rule":""}');
+
+-- Explicit publication of namespace-scoped Rewrite configuration.
+CREATE TABLE rewrite_revision_scope (
+    namespace_id VARCHAR2(50 CHAR) NOT NULL,
+    latest_revision NUMBER(19) NOT NULL,
+    PRIMARY KEY (namespace_id)
+);
+
+CREATE TABLE rewrite_revision (
+    namespace_id VARCHAR2(50 CHAR) NOT NULL,
+    revision NUMBER(19) NOT NULL,
+    base_revision NUMBER(19) NOT NULL,
+    digest VARCHAR2(64 CHAR) NOT NULL,
+    payload CLOB NOT NULL,
+    PRIMARY KEY (namespace_id, revision)
+);
+
+CREATE TABLE rewrite_revision_target (
+    namespace_id VARCHAR2(50 CHAR) NOT NULL,
+    target_id VARCHAR2(128 CHAR) NOT NULL,
+    revision NUMBER(19) NOT NULL,
+    PRIMARY KEY (namespace_id, target_id)
+);

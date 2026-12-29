@@ -27,6 +27,7 @@ import com.alibaba.nacos.api.naming.pojo.Instance;
 import com.google.gson.JsonObject;
 
 import org.apache.commons.lang3.StringUtils;
+import org.apache.shenyu.common.concurrent.ShenyuThreadFactory;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
@@ -49,6 +50,11 @@ import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 /**
@@ -61,9 +67,20 @@ public class NacosInstanceRegisterRepository implements ShenyuInstanceRegisterRe
 
     private static final String NAMESPACE = "nacosNameSpace";
 
+    private static final long RECOVERY_CHECK_DELAY_MILLIS = 100;
+
     private final ConcurrentMap<String, EventListener> listenerMap = new ConcurrentHashMap<>();
 
     private final ConcurrentMap<String, List<Instance>> instanceListMap = new ConcurrentHashMap<>();
+
+    private final ScheduledExecutorService recoveryExecutor = new ScheduledThreadPoolExecutor(1,
+            ShenyuThreadFactory.create("nacos-discovery-recovery", true));
+
+    private final AtomicBoolean recoveryCheckScheduled = new AtomicBoolean();
+
+    private volatile ScheduledFuture<?> recoveryCheck;
+
+    private volatile Runnable recoveryListener;
 
     private NamingService namingService;
 
@@ -87,6 +104,11 @@ public class NacosInstanceRegisterRepository implements ShenyuInstanceRegisterRe
         } catch (NacosException e) {
             throw new ShenyuException(e);
         }
+    }
+
+    @Override
+    public void setRecoveryListener(final Runnable listener) {
+        this.recoveryListener = listener;
     }
 
     @Override
@@ -147,6 +169,7 @@ public class NacosInstanceRegisterRepository implements ShenyuInstanceRegisterRe
             LOGGER.info("nacos registry subscribed to nacos updates for key: {}", key);
         } catch (NacosException e) {
             LOGGER.error("nacos registry error watching key: {}", key, e);
+            scheduleRecoveryCheck();
             throw new ShenyuException(e);
         }
     }
@@ -238,9 +261,28 @@ public class NacosInstanceRegisterRepository implements ShenyuInstanceRegisterRe
             List<Instance> instances = namingService.selectInstances(selectKey, groupName, true);
             instances.forEach(instance -> result.add(convertFromInstance(instance)));
         } catch (Exception e) {
-            LOGGER.error("getInstanceRegisterDTOS error", e);
+            // An empty list tells the caller that no instance is registered, which a failed read does not know.
+            scheduleRecoveryCheck();
+            throw new ShenyuException("nacos registry failed to select instances of " + selectKey, e);
         }
         return result;
+    }
+
+    private void scheduleRecoveryCheck() {
+        if (Objects.isNull(recoveryListener) || !"DOWN".equals(namingService.getServerStatus())
+                || !recoveryCheckScheduled.compareAndSet(false, true)) {
+            return;
+        }
+        recoveryCheck = recoveryExecutor.scheduleWithFixedDelay(() -> {
+            if ("UP".equals(namingService.getServerStatus())) {
+                ScheduledFuture<?> check = recoveryCheck;
+                recoveryCheckScheduled.set(false);
+                if (Objects.nonNull(check)) {
+                    check.cancel(false);
+                }
+                recoveryListener.run();
+            }
+        }, RECOVERY_CHECK_DELAY_MILLIS, RECOVERY_CHECK_DELAY_MILLIS, TimeUnit.MILLISECONDS);
     }
 
     private InstanceEntity convertFromInstance(final Instance instance) {
@@ -268,6 +310,7 @@ public class NacosInstanceRegisterRepository implements ShenyuInstanceRegisterRe
 
     @Override
     public void close() {
+        recoveryExecutor.shutdownNow();
         try {
             if (Objects.nonNull(this.namingService)) {
                 for (Map.Entry<String, EventListener> entry : listenerMap.entrySet()) {

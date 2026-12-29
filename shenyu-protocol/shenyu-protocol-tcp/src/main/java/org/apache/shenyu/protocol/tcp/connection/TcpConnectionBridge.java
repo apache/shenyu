@@ -19,11 +19,7 @@ package org.apache.shenyu.protocol.tcp.connection;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import reactor.core.Disposable;
-import reactor.core.Disposables;
 import reactor.netty.Connection;
-import reactor.netty.NettyInbound;
-import reactor.netty.NettyOutbound;
 
 /**
  * TcpConnectionBridge.
@@ -34,17 +30,23 @@ public class TcpConnectionBridge implements Bridge {
 
     @Override
     public void bridge(final Connection server, final Connection client) {
-        //   LOG.info("start server#inbound -> client#outbound");
-        Disposable requestDisposable = bridge(server.inbound(), client.outbound());
-        //  LOG.info("start client#inbound -> server#outbound");
-        Disposable responseDisposable = bridge(client.inbound(), server.outbound());
-        // binding dispose: when server connection is disposed ,client while close too.
-        server.onDispose(Disposables.composite(requestDisposable, responseDisposable, client.channel()::close));
-        client.onDispose(Disposables.composite(requestDisposable, responseDisposable, server.channel()::close));
+        relay(server, client);
+        relay(client, server);
     }
 
-    private Disposable bridge(final NettyInbound inbound, final NettyOutbound outbound) {
-        return outbound.send(inbound.receive().retain()).then().subscribe();
+    /**
+     * Relays everything {@code source} receives to {@code target}, then closes {@code target}.
+     *
+     * <p>The inbound of a closed connection completes only after its queued data was consumed, so {@code target}
+     * must stay open until the last write is flushed: closing it together with {@code source} drops that data.</p>
+     *
+     * @param source the connection to read from
+     * @param target the connection to write to
+     */
+    private void relay(final Connection source, final Connection target) {
+        target.outbound().send(source.inbound().receive().retain()).then()
+                .doFinally(signal -> target.channel().close())
+                .subscribe(null, error -> LOG.debug("tcp relay from {} to {} ended early", source, target, error));
     }
 
 }

@@ -29,6 +29,7 @@ import org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository;
 import org.apache.shenyu.registry.api.entity.InstanceEntity;
 import org.apache.shenyu.spi.ExtensionLoader;
 import org.apache.shenyu.springboot.starter.client.springmvc.ShenyuSpringMvcClientConfiguration;
+import org.apache.shenyu.springboot.starter.client.springmvc.ShenyuSpringMvcDiscoveryConfiguration;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedConstruction;
@@ -36,7 +37,11 @@ import org.mockito.MockedStatic;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.event.ContextRefreshedEvent;
+import org.springframework.context.support.GenericApplicationContext;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -44,6 +49,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -51,15 +57,20 @@ class GrpcDiscoveryConfigTest {
 
     @Test
     void grpcOnlyRegistersItsOwnSelectorAndAddress() {
-        assertGrpcDiscoveryRegistration();
+        assertGrpcDiscoveryRegistration(false);
     }
 
     @Test
     void grpcWithSpringMvcRegistersItsOwnSelectorAndAddress() {
-        assertGrpcDiscoveryRegistration(ShenyuSpringMvcClientConfiguration.class);
+        assertGrpcDiscoveryRegistration(false, ShenyuSpringMvcClientConfiguration.class);
     }
 
-    private void assertGrpcDiscoveryRegistration(final Class<?>... additionalConfigurations) {
+    @Test
+    void mixedDiscoveryIgnoresChildAndRepeatedRefreshes() {
+        assertGrpcDiscoveryRegistration(true, ShenyuSpringMvcClientConfiguration.class, ShenyuSpringMvcDiscoveryConfiguration.class);
+    }
+
+    private void assertGrpcDiscoveryRegistration(final boolean mixedDiscovery, final Class<?>... additionalConfigurations) {
         HttpClientRegisterRepository adminRepository = mock(HttpClientRegisterRepository.class);
         ShenyuInstanceRegisterRepository instanceRepository = mock(ShenyuInstanceRegisterRepository.class);
         ExtensionLoader<ShenyuInstanceRegisterRepository> instanceLoader = mock();
@@ -96,6 +107,21 @@ class GrpcDiscoveryConfigTest {
                         assertNull(context.getStartupFailure());
                         ArgumentCaptor<DiscoveryConfigRegisterDTO> discovery = ArgumentCaptor.forClass(DiscoveryConfigRegisterDTO.class);
                         ArgumentCaptor<InstanceEntity> instance = ArgumentCaptor.forClass(InstanceEntity.class);
+                        if (mixedDiscovery) {
+                            try (GenericApplicationContext child = new GenericApplicationContext(context.getSourceApplicationContext())) {
+                                child.refresh();
+                            }
+                            context.publishEvent(new ContextRefreshedEvent(context.getSourceApplicationContext()));
+                            verify(instanceRepository, times(2)).init(any());
+                            verify(instanceRepository, times(2)).persistInstance(instance.capture());
+                            verify(adminRepository, times(2)).doPersistDiscoveryConfig(discovery.capture());
+                            assertThat(discovery.getAllValues()).extracting(DiscoveryConfigRegisterDTO::getNamespaceId).containsOnly("grpc-discovery-test");
+                            assertThat(instance.getAllValues()).extracting(InstanceEntity::getHost, InstanceEntity::getPort)
+                                    .containsExactlyInAnyOrder(tuple("127.0.0.1", 8080), tuple("127.0.0.2", 50051));
+                            assertThat(discovery.getAllValues()).extracting(DiscoveryConfigRegisterDTO::getPluginName, DiscoveryConfigRegisterDTO::getSelectorName)
+                                    .containsExactlyInAnyOrder(tuple("divide", "/api"), tuple("grpc", "/grpc"));
+                            return;
+                        }
                         verify(adminRepository).doPersistDiscoveryConfig(discovery.capture());
                         verify(instanceRepository).persistInstance(instance.capture());
                         assertAll(

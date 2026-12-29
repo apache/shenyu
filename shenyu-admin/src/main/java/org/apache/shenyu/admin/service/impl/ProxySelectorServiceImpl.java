@@ -22,6 +22,7 @@ import org.apache.shenyu.admin.aspect.annotation.Pageable;
 import org.apache.shenyu.admin.discovery.DiscoveryLevel;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessor;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessorHolder;
+import org.apache.shenyu.admin.exception.DiscoveryCredentialPlaceholderException;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.DiscoveryHandlerMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryMapper;
@@ -233,7 +234,8 @@ public class ProxySelectorServiceImpl implements ProxySelectorService {
                 DiscoveryDO discoveryDO = discoveryMapper.selectById(discoveryHandlerDO.getDiscoveryId());
                 DiscoveryProcessor discoveryProcessor = discoveryProcessorHolder.chooseProcessor(discoveryDO.getDiscoveryType());
                 discoveryProcessor.removeProxySelector(DiscoveryTransfer.INSTANCE.mapToDTO(discoveryHandlerDO), DiscoveryTransfer.INSTANCE.mapToDTO(proxySelectorDO));
-                if (DiscoveryLevel.SELECTOR.getCode().equals(discoveryDO.getDiscoveryLevel())) {
+                if (DiscoveryLevel.SELECTOR.getCode().equals(discoveryDO.getDiscoveryLevel())
+                        && !hasOtherDiscoveryHandler(discoveryDO.getId(), discoveryHandlerDO.getId())) {
                     discoveryProcessor.removeDiscovery(discoveryDO);
                     discoveryMapper.delete(discoveryDO.getId(), discoveryDO.getNamespaceId());
                 }
@@ -246,6 +248,13 @@ public class ProxySelectorServiceImpl implements ProxySelectorService {
         return ShenyuResultMessage.DELETE_SUCCESS;
     }
 
+    private boolean hasOtherDiscoveryHandler(final String discoveryId, final String discoveryHandlerId) {
+        List<DiscoveryHandlerDO> handlers = discoveryHandlerMapper.selectByDiscoveryId(discoveryId);
+        return Objects.nonNull(handlers) && handlers.stream()
+                .filter(Objects::nonNull)
+                .anyMatch(handler -> !Objects.equals(handler.getId(), discoveryHandlerId));
+    }
+
     /**
      * add proxy selector.
      *
@@ -256,6 +265,7 @@ public class ProxySelectorServiceImpl implements ProxySelectorService {
     @Transactional(rollbackFor = Exception.class)
     public String create(final ProxySelectorAddDTO proxySelectorAddDTO) {
         validateUpstreamProps(proxySelectorAddDTO);
+        rejectMaskedCredentials(proxySelectorAddDTO.getDiscovery());
         Timestamp currentTime = new Timestamp(System.currentTimeMillis());
         ProxySelectorDO proxySelectorDO = ProxySelectorDO.buildProxySelectorDO(proxySelectorAddDTO);
         String proxySelectorId = proxySelectorDO.getId();
@@ -359,6 +369,7 @@ public class ProxySelectorServiceImpl implements ProxySelectorService {
     @Transactional(rollbackFor = Exception.class)
     public String bindingDiscoveryHandler(final ProxySelectorAddDTO proxySelectorAddDTO) {
         validateUpstreamProps(proxySelectorAddDTO);
+        rejectMaskedCredentials(proxySelectorAddDTO.getDiscovery());
         Timestamp currentTime = new Timestamp(System.currentTimeMillis());
         String selectorId = proxySelectorAddDTO.getSelectorId();
         final ProxySelectorAddDTO.Discovery discovery = proxySelectorAddDTO.getDiscovery();
@@ -423,6 +434,8 @@ public class ProxySelectorServiceImpl implements ProxySelectorService {
         Assert.notNull(discoveryDO, "Discovery does not exist: " + discoveryHandlerDO.getDiscoveryId());
         Assert.isTrue(Objects.equals(discoveryDO.getNamespaceId(), proxySelectorAddDTO.getNamespaceId()),
                 "Discovery does not belong to namespace: " + proxySelectorAddDTO.getNamespaceId());
+        // The page returns masked credentials, so an edit submits the placeholder for a credential that did not change.
+        discoveryDO.setProps(DiscoveryPropsMasker.restoreOrReject(discovery.getProps(), discoveryDO.getProps()));
         // Validate all related records before performing any update.
         proxySelectorMapper.update(proxySelectorDO);
         // update discovery handler
@@ -435,7 +448,6 @@ public class ProxySelectorServiceImpl implements ProxySelectorService {
         // update discovery
         discoveryDO.setServerList(discovery.getServerList());
         discoveryDO.setDateUpdated(currentTime);
-        discoveryDO.setProps(discovery.getProps());
         discoveryMapper.updateSelective(discoveryDO);
         // update discovery upstream list
         if (!CollectionUtils.isEmpty(proxySelectorAddDTO.getDiscoveryUpstreams())) {
@@ -478,6 +490,16 @@ public class ProxySelectorServiceImpl implements ProxySelectorService {
             eventPublisher.publishEvent(event);
         }
         return ShenyuResultMessage.UPDATE_SUCCESS;
+    }
+
+    /**
+     * A new discovery has no stored credential, so the placeholder of a masked response must not be stored.
+     */
+    private static void rejectMaskedCredentials(final ProxySelectorAddDTO.Discovery discovery) {
+        if (Objects.nonNull(discovery) && !StringUtils.hasLength(discovery.getId())
+                && DiscoveryPropsMasker.containsPlaceholder(discovery.getProps())) {
+            throw new DiscoveryCredentialPlaceholderException();
+        }
     }
 
     private void validateUpstreamProps(final ProxySelectorAddDTO dto) {

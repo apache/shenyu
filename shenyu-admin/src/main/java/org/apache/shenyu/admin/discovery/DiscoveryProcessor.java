@@ -37,6 +37,15 @@ public interface DiscoveryProcessor {
     void createDiscovery(DiscoveryDO discoveryDO);
 
     /**
+     * Set a listener for registry connection recovery.
+     *
+     * @param discoveryId discovery id
+     * @param listener recovery listener
+     */
+    default void setRecoveryListener(final String discoveryId, final Runnable listener) {
+    }
+
+    /**
      * createProxySelector.
      *
      * @param discoveryHandlerDTO discoveryHandlerDTO

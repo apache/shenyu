@@ -52,7 +52,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * Bounded, single-response MCP transport used only by a matched gateway rule.
+ * Bounded MCP transport used only by a matched gateway rule.
  */
 public final class AgentMcpHttpHandler {
 
@@ -139,15 +139,15 @@ public final class AgentMcpHttpHandler {
                                     terminal.parsed(request);
                                 }
                                 observation.parsed(request);
-                                return dispatcher.dispatch(request, () -> new AgentMcpExecutionContext(traffic.getRequestId(),
-                                        identity.getSubject(), traffic.getRuleId(), configurationVersion, config.getAllowedTools(),
-                                        identity.getToolGrants(), deadline, config.getResultFilters(), config.getAllowedResources(),
-                                        identity.getResourceGrants(), config.getHttpTools(), observeDelegation(httpInvoker, delegated),
-                                        identity.getTenant().orElse(null), () -> {
-                                            if (Objects.nonNull(terminal)) {
-                                                terminal.attempted();
-                                            }
-                                        }).withPromptPermissions(config.getAllowedPrompts(), identity.getPromptGrants()))
+                                Mono<ObjectNode> dispatched = dispatcher.dispatch(request, () -> new AgentMcpExecutionContext(traffic.getRequestId(),
+                                                identity.getSubject(), traffic.getRuleId(), configurationVersion, config.getAllowedTools(),
+                                                identity.getToolGrants(), deadline, config.getResultFilters(), config.getAllowedResources(),
+                                                identity.getResourceGrants(), config.getHttpTools(), observeDelegation(httpInvoker, delegated),
+                                                identity.getTenant().orElse(null), () -> {
+                                                    if (Objects.nonNull(terminal)) {
+                                                        terminal.attempted();
+                                                    }
+                                                }).withPromptPermissions(config.getAllowedPrompts(), identity.getPromptGrants()))
                                         .contextWrite(observation::traceContext)
                                         .contextWrite(context -> context.put(AgentRuntimeMetrics.KEY, metrics))
                                         .contextWrite(context -> context.put(AgentRequestContext.REACTOR_KEY,
@@ -156,14 +156,18 @@ public final class AgentMcpHttpHandler {
                                                         .withTarget(("tools/call".equals(request.getMethod()) || "prompts/get".equals(request.getMethod()))
                                                                 ? request.getParams().path("name").textValue() : null,
                                                                 request.getMethod(), AgentMcpRequestParser.VERSION)));
+                                Mono<ObjectNode> observed = dispatched.doOnNext(response -> {
+                                    observation.response(response);
+                                    if (Objects.nonNull(terminal)) {
+                                        terminal.response(response.path("result").path("isError").asBoolean(false));
+                                    }
+                                });
+                                AgentMcpProgress progress = AgentMcpProgress.forRequest(request, config, identity.getToolGrants());
+                                if (Objects.nonNull(progress)) {
+                                    return writeProgress(exchange, progress, observed, config);
+                                }
+                                return observed.flatMap(response -> write(exchange, response, config, "sse".equals(config.getResponseMode()), HttpStatus.OK.value()));
                             }))
-                    .flatMap(response -> {
-                        observation.response(response);
-                        if (Objects.nonNull(terminal)) {
-                            terminal.response(response.path("result").path("isError").asBoolean(false));
-                        }
-                        return write(exchange, response, config, "sse".equals(config.getResponseMode()), 200);
-                    })
                     .timeout(Duration.ofMillis(config.getTimeoutMs()), Mono.error(() -> delegated.get()
                             ? AgentMcpProtocolException.httpToolDeadline(rpcId.get()) : new TimeoutException("Request deadline exceeded")))
                     .onErrorResume(error -> {
@@ -315,6 +319,18 @@ public final class AgentMcpHttpHandler {
             return exchange.getResponse().writeWith(Mono.fromSupplier(() -> exchange.getResponse().bufferFactory().wrap(bytes))
                     .doOnDiscard(DataBuffer.class, DataBufferUtils::release));
         });
+    }
+
+    private Mono<Void> writeProgress(final ServerWebExchange exchange, final AgentMcpProgress progress, final Mono<ObjectNode> result,
+                                     final AgentGatewayMcpConfig config) {
+        HttpHeaders headers = exchange.getResponse().getHeaders();
+        headers.remove(HttpHeaders.CONTENT_LENGTH);
+        headers.setContentType(MediaType.TEXT_EVENT_STREAM);
+        headers.setCacheControl("no-store");
+        headers.set("X-Accel-Buffering", "no");
+        return exchange.getResponse().writeAndFlushWith(progress.responses(result)
+                .map(event -> Mono.fromSupplier(() -> exchange.getResponse().bufferFactory().wrap(encode(event, config.getMaxResponseBytes(), true)))
+                        .doOnDiscard(DataBuffer.class, DataBufferUtils::release)));
     }
 
     private byte[] encode(final ObjectNode response, final int limit, final boolean sse) {

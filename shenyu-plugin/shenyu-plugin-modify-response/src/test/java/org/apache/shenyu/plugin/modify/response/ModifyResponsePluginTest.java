@@ -55,6 +55,8 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -63,6 +65,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -604,6 +607,53 @@ public final class ModifyResponsePluginTest {
         StepVerifier.create(decorator.writeWith(Mono.just(response.bufferFactory().wrap(bytes)))).verifyComplete();
         assertEquals(MediaType.APPLICATION_OCTET_STREAM, response.getHeaders().getContentType());
         verifyBytes(response, bytes);
+    }
+
+    /**
+     * A client that accepts gzip gets the answer of the upstream compressed, and the rules must still apply.
+     */
+    @Test
+    void rewriteGzipBody() throws IOException {
+        mockShenyuResult();
+        final ModifyResponseRuleHandle handle = new ModifyResponseRuleHandle();
+        handle.setRemoveBodyKeys(Collections.singleton("$.password"));
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        response.getHeaders().set(HttpHeaders.CONTENT_ENCODING, "gzip");
+        final byte[] body = gzip("{\"name\":\"café\",\"password\":\"secret\"}");
+        response.getHeaders().setContentLength(body.length);
+
+        StepVerifier.create(new ModifyResponsePlugin.ModifyResponseDecorator(exchange, handle)
+                .writeWith(Mono.just(response.bufferFactory().wrap(body)))).verifyComplete();
+
+        final byte[] expected = "{\"name\":\"café\"}".getBytes(StandardCharsets.UTF_8);
+        assertFalse(response.getHeaders().containsKey(HttpHeaders.CONTENT_ENCODING));
+        assertEquals(expected.length, response.getHeaders().getContentLength());
+        verifyBytes(response, expected);
+    }
+
+    @Test
+    void passThroughGzipNonJsonUnchanged() throws IOException {
+        final ModifyResponseRuleHandle handle = new ModifyResponseRuleHandle();
+        handle.setRemoveBodyKeys(Collections.singleton("$.password"));
+        final MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+        response.getHeaders().setContentType(MediaType.TEXT_HTML);
+        response.getHeaders().set(HttpHeaders.CONTENT_ENCODING, "gzip");
+        final byte[] body = gzip("<html></html>");
+
+        StepVerifier.create(new ModifyResponsePlugin.ModifyResponseDecorator(exchange, handle)
+                .writeWith(Mono.just(response.bufferFactory().wrap(body)))).verifyComplete();
+
+        assertEquals("gzip", response.getHeaders().getFirst(HttpHeaders.CONTENT_ENCODING));
+        verifyBytes(response, body);
+    }
+
+    private byte[] gzip(final String text) throws IOException {
+        final ByteArrayOutputStream compressed = new ByteArrayOutputStream();
+        try (GZIPOutputStream output = new GZIPOutputStream(compressed)) {
+            output.write(text.getBytes(StandardCharsets.UTF_8));
+        }
+        return compressed.toByteArray();
     }
 
     private void verifyBytes(final MockServerHttpResponse response, final byte[] expected) {

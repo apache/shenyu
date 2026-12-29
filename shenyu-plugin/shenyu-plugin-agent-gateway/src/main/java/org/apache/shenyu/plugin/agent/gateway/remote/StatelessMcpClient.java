@@ -24,6 +24,7 @@ import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.spec.McpSchema;
 import org.apache.shenyu.common.dto.AgentGatewayAggregationConfig.ProtocolProfile;
 import org.apache.shenyu.common.tracing.AgentTraceContext;
+import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpProgress;
 import org.apache.shenyu.plugin.agent.gateway.tool.AgentToolDefinition;
 import reactor.core.publisher.Mono;
 
@@ -133,10 +134,8 @@ final class StatelessMcpClient implements RemoteMcpEndpoint {
     }
 
     private void validateDefinition(final JsonNode tool, final McpSchema.Tool definition) {
+        RemoteMcpHttpSupport.validateRawToolMetadata(tool);
         JsonNode schema = tool.path("inputSchema");
-        if (!tool.path("name").isTextual() || !tool.path("description").isTextual() || !"object".equals(schema.path("type").textValue())) {
-            throw new IllegalArgumentException("Invalid upstream tool definition");
-        }
         AgentToolDefinition.validateParameterHeaders(JsonParser.parseString(schema.toString()));
         // The pinned catalog model represents only a subset of root JSON Schema keywords.
         // Never publish a tool with weaker constraints than those supplied by its upstream.
@@ -188,6 +187,12 @@ final class StatelessMcpClient implements RemoteMcpEndpoint {
                 builder.header("Mcp-Name", RemoteMcpHttpSupport.encodeMirroredName(arguments.path("name").textValue()));
                 AgentTraceContext.headers(transport.get(AgentTraceContext.HEADERS_KEY)).forEach(builder::setHeader);
             }
+            if (CALL.equals(method) && context.hasKey(AgentMcpProgress.class)) {
+                AgentMcpProgress progress = context.get(AgentMcpProgress.class);
+                meta.put("progressToken", id);
+                return http.post(builder, message, transport, StatelessMcpClient::singleUseBody, info -> new ProgressBody(info, id, progress))
+                        .map(response -> result(response, method, id));
+            }
             return http.post(builder, message, transport, StatelessMcpClient::singleUseBody)
                     .map(response -> result(response, method, id));
         });
@@ -209,7 +214,7 @@ final class StatelessMcpClient implements RemoteMcpEndpoint {
         if (response.statusCode() < HttpURLConnection.HTTP_OK || response.statusCode() >= HttpURLConnection.HTTP_MULT_CHOICE) {
             throw new IllegalStateException("Upstream HTTP " + response.statusCode());
         }
-        String contentType = response.headers().firstValue("Content-Type").orElse("").split(";", 2)[0].trim();
+        String contentType = RemoteMcpHttpSupport.parseMediaType(response.headers().allValues("Content-Type"));
         ObjectNode envelope = RemoteMcpHttpSupport.decodeEnvelope(response.body(), contentType, true);
         if (!"2.0".equals(envelope.path("jsonrpc").textValue()) || !id.equals(envelope.path(REQUEST_ID).textValue()) || envelope.has(METHOD)) {
             throw new IllegalArgumentException("Invalid upstream response envelope");

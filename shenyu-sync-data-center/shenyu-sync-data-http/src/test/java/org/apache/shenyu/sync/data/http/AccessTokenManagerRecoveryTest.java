@@ -91,6 +91,56 @@ class AccessTokenManagerRecoveryTest {
     }
 
     @Test
+    void aDiscardedTokenIsReplacedByTheNextRefresh() {
+        stub(PRIMARY, success("revoked-token"));
+        try (MockedConstruction<ScheduledThreadPoolExecutor> schedules = mockConstruction(ScheduledThreadPoolExecutor.class)) {
+            AccessTokenManager manager = manager(client, config());
+            Runnable refresh = refreshTask(schedules);
+            stub(PRIMARY, success("new-token"));
+
+            // a late answer to a request with an older token must not discard the current one
+            manager.discard("older-token");
+            refresh.run();
+            assertEquals("revoked-token", manager.getAccessToken());
+
+            manager.discard("revoked-token");
+            refresh.run();
+            assertEquals("new-token", manager.getAccessToken());
+        }
+    }
+
+    @Test
+    void anAdminThatKeepsRejectingTheTokenCausesOneLoginPerInterval() {
+        stub(PRIMARY, success("token-1"));
+        try (MockedConstruction<ScheduledThreadPoolExecutor> schedules = mockConstruction(ScheduledThreadPoolExecutor.class)) {
+            AccessTokenManager manager = manager(client, config());
+            Runnable refresh = refreshTask(schedules);
+            stub(PRIMARY, success("token-2"));
+            for (int poll = 0; poll < 10; poll++) {
+                manager.discard(manager.getAccessToken());
+                refresh.run();
+            }
+            assertEquals("token-2", manager.getAccessToken());
+            server.verify(2, postRequestedFor(urlPathEqualTo(PRIMARY + Constants.LOGIN_PATH)));
+
+            stub(PRIMARY, success("token-3"));
+            long discarded = (long) ReflectionTestUtils.getField(manager, "lastDiscardTime");
+            ReflectionTestUtils.setField(manager, "lastDiscardTime", discarded - AccessTokenManager.REJECTED_TOKEN_LOGIN_INTERVAL_MILLIS);
+            manager.discard("token-2");
+            refresh.run();
+            assertEquals("token-3", manager.getAccessToken());
+        }
+    }
+
+    @Test
+    void closeStopsTheRefresh() {
+        try (MockedConstruction<ScheduledThreadPoolExecutor> schedules = mockConstruction(ScheduledThreadPoolExecutor.class)) {
+            new AccessTokenManager(client, config()).close();
+            verify(schedules.constructed().get(0)).shutdownNow();
+        }
+    }
+
+    @Test
     void allMalformedInitialResponsesStillScheduleLaterRecovery() {
         stub(PRIMARY, "{broken-json");
         stub(SECONDARY, "[]");
