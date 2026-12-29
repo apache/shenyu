@@ -96,7 +96,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
     @Override
     public Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
         initMatchConfig();
-        final String pluginName = named();
+        final String pluginName = matchPluginName();
         PluginData pluginData = BaseDataCache.getInstance().obtainPluginData(pluginName);
         // early exit
         if (Objects.isNull(pluginData) || !pluginData.getEnabled()) {
@@ -303,6 +303,15 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             // a broken observer must never influence the request outcome
         }
     }
+
+    /**
+     * Plugin name used for plugin data, selector, rule and match-cache lookups.
+     *
+     * @return matching plugin name, defaults to {@link #named()}
+     */
+    protected String matchPluginName() {
+        return named();
+    }
     
     protected String getRawPath(final ServerWebExchange exchange) {
         return RequestUrlUtils.getRewrittenRawPath(exchange);
@@ -321,12 +330,12 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
     
     private SelectorData obtainSelectorDataCacheIfEnabled(final MatchCacheKeys keys) {
         return selectorMatchConfig.getCache().getEnabled()
-                ? MatchDataCache.getInstance().obtainSelectorData(named(), keys.selectorKey()) : null;
+                ? MatchDataCache.getInstance().obtainSelectorData(matchPluginName(), keys.selectorKey()) : null;
     }
     
     private RuleData obtainRuleDataCacheIfEnabled(final String selectorId, final MatchCacheKeys keys) {
         return ruleMatchConfig.getCache().getEnabled()
-                ? MatchDataCache.getInstance().obtainRuleData(named(), selectorId, keys.ruleKey()) : null;
+                ? MatchDataCache.getInstance().obtainRuleData(matchPluginName(), selectorId, keys.ruleKey()) : null;
     }
 
     private void cacheSelectorData(final String path, final SelectorData selectorData) {
@@ -543,7 +552,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             // A negative entry is keyed by (plugin, path), so it is only sound when every
             // enabled candidate is decided by the path.
             if (matchSelectorPair.getLeft() && pathOnlySelectorSet(allSelectors)) {
-                SelectorData emptySelectorData = SelectorData.builder().pluginName(named()).build();
+                SelectorData emptySelectorData = SelectorData.builder().pluginName(matchPluginName()).build();
                 cacheSelectorData(cacheKey, emptySelectorData);
             }
             return null;
@@ -576,7 +585,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         } else {
             // Selector identity is in the key; all rule candidates must still be path-only.
             if (matchRulePair.getLeft() && pathOnlyRuleSet(rules)) {
-                RuleData emptyRuleData = RuleData.builder().pluginName(named()).selectorId(selectorId).build();
+                RuleData emptyRuleData = RuleData.builder().pluginName(matchPluginName()).selectorId(selectorId).build();
                 cacheRuleData(selectorId, cacheKey, emptyRuleData);
             }
             return null;
