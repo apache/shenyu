@@ -20,6 +20,15 @@ The 2.7.2 release schema already includes `selector.logged`, `rule.logged`,
 migration preserves these columns, their values and the constraint when present.
 Databases upgraded from 2.7.1 receive the missing changes in the same script.
 
+### Plugin sortAfter/sortBefore anchors in 2.7.3
+
+The `2.7.2-upgrade-2.7.3-<dialect>.sql` scripts add nullable `sort_after` and
+`sort_before` VARCHAR(1024) columns to `plugin` and `namespace_plugin_rel`,
+storing JSON arrays of target plugin names. Existing rows receive NULL and keep
+their current `sort` values. A plugin with anchors must use `sort = 0`; a plugin
+with a non-zero `sort` must not configure anchors. Run the migration before
+deploying the updated Admin.
+
 ### Agent Gateway OpenAPI import provenance in 2.7.3
 
 The `2.7.2-upgrade-2.7.3-<dialect>.sql` scripts add the Admin-only

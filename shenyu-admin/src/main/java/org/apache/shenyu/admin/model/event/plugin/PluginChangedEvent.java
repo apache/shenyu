@@ -77,6 +77,12 @@ public class PluginChangedEvent extends AdminDataModelChangedEvent {
         if (!Objects.equals(before.getSort(), after.getSort())) {
             builder.append(String.format("sort[%s => %s] ", before.getSort(), after.getSort()));
         }
+        if (!Objects.equals(before.getSortAfter(), after.getSortAfter())) {
+            builder.append(String.format("sortAfter[%s => %s] ", before.getSortAfter(), after.getSortAfter()));
+        }
+        if (!Objects.equals(before.getSortBefore(), after.getSortBefore())) {
+            builder.append(String.format("sortBefore[%s => %s] ", before.getSortBefore(), after.getSortBefore()));
+        }
         return builder.toString();
     }
     

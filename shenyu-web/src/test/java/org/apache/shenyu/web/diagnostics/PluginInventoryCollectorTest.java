@@ -44,6 +44,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -346,6 +347,7 @@ public final class PluginInventoryCollectorTest {
     @Test
     public void testCollectTruncatesWhenBudgetStopsMidInventory() {
         final DiagnosticBudget budget = new DiagnosticBudget(DEFAULT_TIMEOUT_MS, DEFAULT_MAX_BYTES);
+        final AtomicInteger orderReads = new AtomicInteger();
         final ShenyuPlugin cancellingPlugin = new ShenyuPlugin() {
             @Override
             public Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
@@ -354,7 +356,9 @@ public final class PluginInventoryCollectorTest {
 
             @Override
             public int getOrder() {
-                budget.cancel();
+                if (orderReads.incrementAndGet() > 1) {
+                    budget.cancel();
+                }
                 return 10;
             }
 

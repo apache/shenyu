@@ -22,6 +22,7 @@ import org.apache.shenyu.common.utils.UUIDUtils;
 import java.sql.Timestamp;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * NamespacePluginRel do.
@@ -53,6 +54,16 @@ public final class NamespacePluginRelDO extends BaseDO {
      * plugin sort.
      */
     private Integer sort;
+
+    /**
+     * plugin names to sort after.
+     */
+    private Set<String> sortAfter;
+
+    /**
+     * plugin names to sort before.
+     */
+    private Set<String> sortBefore;
 
     /**
      * Gets the value of name.
@@ -144,6 +155,42 @@ public final class NamespacePluginRelDO extends BaseDO {
         this.sort = sort;
     }
 
+    /**
+     * Gets the value of sortAfter.
+     *
+     * @return the value of sortAfter
+     */
+    public Set<String> getSortAfter() {
+        return sortAfter;
+    }
+
+    /**
+     * Sets the sortAfter.
+     *
+     * @param sortAfter sortAfter
+     */
+    public void setSortAfter(final Set<String> sortAfter) {
+        this.sortAfter = sortAfter;
+    }
+
+    /**
+     * Gets the value of sortBefore.
+     *
+     * @return the value of sortBefore
+     */
+    public Set<String> getSortBefore() {
+        return sortBefore;
+    }
+
+    /**
+     * Sets the sortBefore.
+     *
+     * @param sortBefore sortBefore
+     */
+    public void setSortBefore(final Set<String> sortBefore) {
+        this.sortBefore = sortBefore;
+    }
+
     @Override
     public boolean equals(final Object o) {
         if (this == o) {
@@ -160,7 +207,9 @@ public final class NamespacePluginRelDO extends BaseDO {
                 && Objects.equals(pluginId, that.pluginId)
                 && Objects.equals(config, that.config)
                 && Objects.equals(enabled, that.enabled)
-                && Objects.equals(sort, that.sort);
+                && Objects.equals(sort, that.sort)
+                && Objects.equals(sortAfter, that.sortAfter)
+                && Objects.equals(sortBefore, that.sortBefore);
     }
 
     /**
@@ -177,6 +226,8 @@ public final class NamespacePluginRelDO extends BaseDO {
                     .config(item.getConfig())
                     .enabled(item.getEnabled())
                     .sort(item.getSort())
+                    .sortAfter(item.getSortAfter())
+                    .sortBefore(item.getSortBefore())
                     .namespaceId(item.getNamespaceId())
                     .pluginId(item.getPluginId())
                     .dateUpdated(currentTime)
@@ -199,6 +250,8 @@ public final class NamespacePluginRelDO extends BaseDO {
                     .config(item.getConfig())
                     .enabled(item.getEnabled())
                     .sort(item.getSort())
+                    .sortAfter(item.getSortAfter())
+                    .sortBefore(item.getSortBefore())
                     .namespaceId(namespaceId)
                     .pluginId(item.getId())
                     .dateUpdated(currentTime)
@@ -209,7 +262,7 @@ public final class NamespacePluginRelDO extends BaseDO {
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), namespaceId, pluginId, config, enabled, sort);
+        return Objects.hash(super.hashCode(), namespaceId, pluginId, config, enabled, sort, sortAfter, sortBefore);
     }
 
     /**
@@ -238,6 +291,10 @@ public final class NamespacePluginRelDO extends BaseDO {
         private Boolean enabled;
 
         private Integer sort;
+
+        private Set<String> sortAfter;
+
+        private Set<String> sortBefore;
 
         private PluginNsRelDOBuilder() {
         }
@@ -331,6 +388,28 @@ public final class NamespacePluginRelDO extends BaseDO {
         }
 
         /**
+         * sortAfter.
+         *
+         * @param sortAfter the sortAfter.
+         * @return PluginNsRelDOBuilder.
+         */
+        public PluginNsRelDOBuilder sortAfter(final Set<String> sortAfter) {
+            this.sortAfter = sortAfter;
+            return this;
+        }
+
+        /**
+         * sortBefore.
+         *
+         * @param sortBefore the sortBefore.
+         * @return PluginNsRelDOBuilder.
+         */
+        public PluginNsRelDOBuilder sortBefore(final Set<String> sortBefore) {
+            this.sortBefore = sortBefore;
+            return this;
+        }
+
+        /**
          * build method.
          *
          * @return build object.
@@ -345,6 +424,8 @@ public final class NamespacePluginRelDO extends BaseDO {
             namespacePluginRelDO.setConfig(config);
             namespacePluginRelDO.setEnabled(enabled);
             namespacePluginRelDO.setSort(sort);
+            namespacePluginRelDO.setSortAfter(sortAfter);
+            namespacePluginRelDO.setSortBefore(sortBefore);
             return namespacePluginRelDO;
         }
     }
