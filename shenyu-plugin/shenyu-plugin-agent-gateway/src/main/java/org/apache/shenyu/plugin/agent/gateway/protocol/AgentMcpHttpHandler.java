@@ -36,6 +36,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.util.MimeTypeUtils;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
@@ -57,7 +58,7 @@ import java.util.regex.Pattern;
  */
 public final class AgentMcpHttpHandler {
 
-    private static final Pattern QUALITY = Pattern.compile("0(?:\\.[0-9]{0,3})?|1(?:\\.0{0,3})?");
+    private static final Pattern QUALITY = Pattern.compile("[qQ]=(?:0(?:\\.[0-9]{0,3})?|1(?:\\.0{0,3})?)");
 
     private static final byte[] SSE_PREFIX = "event: message\ndata: ".getBytes(StandardCharsets.UTF_8);
 
@@ -228,13 +229,9 @@ public final class AgentMcpHttpHandler {
                     || Objects.nonNull(contentType.getCharset()) && !StandardCharsets.UTF_8.equals(contentType.getCharset())) {
                 throw failure(415, "UTF-8 application/json is required", null);
             }
+            // Spring merges duplicate parameters and drops bare names when building MediaType.
+            headers.getOrEmpty(HttpHeaders.ACCEPT).forEach(line -> MimeTypeUtils.tokenize(line).forEach(this::validateQuality));
             List<MediaType> accepted = headers.getAccept();
-            for (MediaType type : accepted) {
-                String quality = type.getParameter("q");
-                if (Objects.nonNull(quality) && !QUALITY.matcher(quality).matches()) {
-                    throw failure(HttpStatus.BAD_REQUEST.value(), "Invalid media headers", null);
-                }
-            }
             // The 2026-07-28 client contract requires both response types. responseMode
             // chooses server output; it does not relax this entry's strict Accept policy.
             if (!accepts(accepted, MediaType.APPLICATION_JSON) || !accepts(accepted, MediaType.TEXT_EVENT_STREAM)) {
@@ -254,6 +251,40 @@ public final class AgentMcpHttpHandler {
         } catch (NumberFormatException error) {
             throw failure(400, "Invalid content length", null);
         }
+    }
+
+    private void validateQuality(final String range) {
+        boolean seen = false;
+        boolean quoted = false;
+        int start = 0;
+        int i = 0;
+        while (i <= range.length()) {
+            char ch = i == range.length() ? ';' : range.charAt(i);
+            i++;
+            if (ch == '\\' && quoted) {
+                i++;
+            } else if (ch == '"') {
+                quoted = !quoted;
+            } else if (ch == ';' && !quoted) {
+                seen = checkQuality(range.substring(start, i - 1).trim(), seen);
+                start = i;
+            }
+        }
+        if (quoted) {
+            throw new IllegalArgumentException("Unterminated quoted parameter");
+        }
+    }
+
+    private boolean checkQuality(final String parameter, final boolean seen) {
+        int equals = parameter.indexOf('=');
+        String name = equals < 0 ? parameter : parameter.substring(0, equals).trim();
+        if (!"q".equalsIgnoreCase(name)) {
+            return seen;
+        }
+        if (seen || !QUALITY.matcher(parameter).matches()) {
+            throw new IllegalArgumentException("Invalid Accept quality");
+        }
+        return true;
     }
 
     private boolean accepts(final List<MediaType> accepted, final MediaType required) {
