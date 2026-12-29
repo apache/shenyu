@@ -83,6 +83,21 @@ public final class RuleIndexEquivalenceTest {
 
     private ServerWebExchange exchange;
 
+    /**
+     * Loads a production class by name, so that the test can call the private
+     * production members the same way the production code does.
+     *
+     * @param name the fully qualified class name
+     * @return the class
+     */
+    private static Class<?> classOf(final String name) {
+        try {
+            return Class.forName(name);
+        } catch (ClassNotFoundException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     @BeforeEach
     public void setUp() {
         final ConfigurableApplicationContext context = mock(ConfigurableApplicationContext.class);
@@ -301,9 +316,9 @@ public final class RuleIndexEquivalenceTest {
         plugin.setRuleCacheEnabled(false);
 
         final RuleData rule = pathRule("cached", 0);
-        plugin.matchRuleAndExecuteForTest(exchange, List.of(rule), SELECTOR_ID, PATH);
+        final String cacheKey = plugin.matchRuleAndExecuteForTest(exchange, List.of(rule), SELECTOR_ID, PATH);
 
-        assertNull(MatchDataCache.getInstance().obtainRuleData(plugin.named(), SELECTOR_ID, PATH),
+        assertNull(MatchDataCache.getInstance().obtainRuleData(plugin.named(), SELECTOR_ID, cacheKey),
                 "no cache entry may be written when the rule cache is disabled");
     }
 
@@ -314,9 +329,9 @@ public final class RuleIndexEquivalenceTest {
     @Test
     public void aNegativeEntryIsWrittenOnlyWhenEveryCandidateIsPathOnly() {
         final RuleData pathOnly = pathRule("path-only", 0);
-        plugin.matchRuleAndExecuteForTest(exchange, List.of(pathOnly), SELECTOR_ID, PATH);
+        final String cacheKey = plugin.matchRuleAndExecuteForTest(exchange, List.of(pathOnly), SELECTOR_ID, PATH);
 
-        assertNotNull(MatchDataCache.getInstance().obtainRuleData(plugin.named(), SELECTOR_ID, PATH),
+        assertNotNull(MatchDataCache.getInstance().obtainRuleData(plugin.named(), SELECTOR_ID, cacheKey),
                 "a negative entry must be written when every candidate is decided by the path");
     }
 
@@ -327,9 +342,9 @@ public final class RuleIndexEquivalenceTest {
     @Test
     public void noNegativeEntryIsWrittenWhenACandidateIsNotPathOnly() {
         final RuleData headerRule = tenantRule("t1", 0);
-        plugin.matchRuleAndExecuteForTest(exchange, List.of(headerRule), SELECTOR_ID, PATH);
+        final String cacheKey = plugin.matchRuleAndExecuteForTest(exchange, List.of(headerRule), SELECTOR_ID, PATH);
 
-        assertNull(MatchDataCache.getInstance().obtainRuleData(plugin.named(), SELECTOR_ID, PATH),
+        assertNull(MatchDataCache.getInstance().obtainRuleData(plugin.named(), SELECTOR_ID, cacheKey),
                 "no negative entry may be written when a candidate is not decided by the path");
     }
 
@@ -704,19 +719,36 @@ public final class RuleIndexEquivalenceTest {
          * @param rules the rules
          * @param selectorId the selector id
          * @param path the request path
+         * @return the rule cache key the production code used
          */
-        void matchRuleAndExecuteForTest(final ServerWebExchange exchange, final List<RuleData> rules,
-                                         final String selectorId, final String path) {
+        String matchRuleAndExecuteForTest(final ServerWebExchange exchange, final List<RuleData> rules,
+                                          final String selectorId, final String path) {
             initMatchConfig();
             try {
+                final Class<?> keysClass = matchCacheKeysClass();
+                final Method of = keysClass.getDeclaredMethod("of", String.class, boolean.class, boolean.class);
+                of.setAccessible(true);
+                final Object keys = of.invoke(null, path, false, true);
                 final Method method = AbstractShenyuPlugin.class
                         .getDeclaredMethod("defaultMatchRule", ServerWebExchange.class, List.class,
-                                String.class, String.class);
+                                String.class, keysClass);
                 method.setAccessible(true);
-                method.invoke(this, exchange, rules, selectorId, path);
+                method.invoke(this, exchange, rules, selectorId, keys);
+                final Method ruleKey = keysClass.getDeclaredMethod("ruleKey");
+                ruleKey.setAccessible(true);
+                return (String) ruleKey.invoke(keys);
             } catch (ReflectiveOperationException e) {
                 throw new IllegalStateException(e);
             }
+        }
+
+        /**
+         * The private class the production matcher takes its cache keys in.
+         *
+         * @return the class of the match cache keys
+         */
+        private static Class<?> matchCacheKeysClass() {
+            return classOf("org.apache.shenyu.plugin.base.AbstractShenyuPlugin$MatchCacheKeys");
         }
     }
 }
