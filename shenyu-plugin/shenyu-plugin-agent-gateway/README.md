@@ -141,8 +141,9 @@ API-key identity from arbitrary principals.
 The tenant is available to a provider through the request-local Reactor
 `AgentMcpExecutionContext.getTenant()`; no identity header is added to remote
 MCP calls. The bridge neither logs credentials/claims nor owns SDK/key lifecycles.
-Cross-request context/event unification and additional authentication adapters
-remain separate work.
+For scope mappings, opaque tokens or OAuth2 login, use the separate
+[principal adapter](../../docs/agent-gateway-principal-authorization.md)
+and disable `security.jwt`.
 
 ### Explicit resource grants in built-in adapters
 
