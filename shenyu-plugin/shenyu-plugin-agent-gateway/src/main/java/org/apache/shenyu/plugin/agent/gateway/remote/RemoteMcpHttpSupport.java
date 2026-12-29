@@ -56,7 +56,7 @@ import java.util.function.Function;
 final class RemoteMcpHttpSupport {
 
     static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
 
     static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(4);
 

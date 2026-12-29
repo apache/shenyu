@@ -47,6 +47,7 @@ import reactor.core.publisher.Sinks;
 import reactor.test.StepVerifier;
 import reactor.util.context.Context;
 
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Objects;
@@ -209,6 +210,40 @@ class AgentHttpToolRoutingTest {
         }).collectList()).assertNext(values -> assertEquals(32, Set.copyOf(values).size())).verifyComplete();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"json", "sse"})
+    void validatesExactNumbersBeforeDispatchAndPreservesBothResponseCopies(final String mode) {
+        AtomicInteger calls = new AtomicInteger();
+        AtomicReference<String> received = new AtomicReference<>();
+        Fixture fixture = new Fixture(mode, child -> {
+            calls.incrementAndGet();
+            received.set(child.getRequest().getQueryParams().getFirst("id"));
+            return write(child, "{\"amount\":0.1234567890123456789,\"privateNote\":\"secret\"}");
+        });
+        JsonObject settings = config(mode, "/orders/status");
+        JsonObject mcp = settings.getAsJsonObject("mcp");
+        mcp.getAsJsonObject("httpTools").getAsJsonObject("lookup").getAsJsonObject("inputSchema")
+                .getAsJsonObject("properties").getAsJsonObject("id").addProperty("type", "integer");
+        fixture.update(settings);
+        for (String value : List.of("1.00000000000000001", "1e-400", "9007199254740992.5")) {
+            MockServerWebExchange invalid = requestWithLiteral("tools/call", value, false);
+            StepVerifier.create(fixture.handler.handle(invalid)).verifyComplete();
+            assertTrue(result(invalid).get("isError").getAsBoolean());
+            assertEquals(0, calls.get());
+        }
+        mcp.add("structuredContentRemovals", JsonParser.parseString("{\"lookup\":[\"/body/privateNote\"]}"));
+        fixture.update(settings);
+        MockServerWebExchange valid = requestWithLiteral("tools/call", "9007199254740993.0", false);
+        StepVerifier.create(fixture.handler.handle(valid)).verifyComplete();
+        assertEquals(0, new BigDecimal("9007199254740993").compareTo(new BigDecimal(received.get())));
+        JsonObject reply = result(valid);
+        JsonObject structured = reply.getAsJsonObject("structuredContent");
+        assertEquals(new BigDecimal("0.1234567890123456789"), structured.getAsJsonObject("body").get("amount").getAsBigDecimal());
+        assertFalse(structured.getAsJsonObject("body").has("privateNote"));
+        assertEquals(structured.toString(), reply.getAsJsonArray("content").get(0).getAsJsonObject().get("text").getAsString());
+        assertEquals(1, calls.get());
+    }
+
     @Test
     void ordinaryHttpTrafficStillPassesThroughTheOriginalChain() {
         Fixture fixture = new Fixture("json", child -> write(child, "{\"ordinary\":true}"));
@@ -218,8 +253,12 @@ class AgentHttpToolRoutingTest {
     }
 
     private MockServerWebExchange request(final String method, final String id, final boolean denied) {
+        return requestWithLiteral(method, new com.google.gson.JsonPrimitive(id).toString(), denied);
+    }
+
+    private MockServerWebExchange requestWithLiteral(final String method, final String literal, final boolean denied) {
         String body = "{\"jsonrpc\":\"2.0\",\"id\":\"same-client-id\",\"method\":\"" + method
-                + "\",\"params\":{\"name\":\"lookup\",\"arguments\":{\"id\":\"" + id + "\"},\"_meta\":{"
+                + "\",\"params\":{\"name\":\"lookup\",\"arguments\":{\"id\":" + literal + "},\"_meta\":{"
                 + "\"io.modelcontextprotocol/protocolVersion\":\"" + AgentMcpRequestParser.VERSION + "\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
         MockServerHttpRequest.BodyBuilder builder = MockServerHttpRequest.post("/agent").contentType(MediaType.APPLICATION_JSON)
                 .header("Accept", "application/json, text/event-stream").header("MCP-Protocol-Version", AgentMcpRequestParser.VERSION)

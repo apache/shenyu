@@ -66,7 +66,7 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
 
     private static final Logger LOG = LoggerFactory.getLogger(ManagedRemoteMcpCatalog.class);
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = RemoteMcpHttpSupport.JSON;
 
     private static final int CONFIG_SCHEDULER_THREAD_CAP = 1;
 

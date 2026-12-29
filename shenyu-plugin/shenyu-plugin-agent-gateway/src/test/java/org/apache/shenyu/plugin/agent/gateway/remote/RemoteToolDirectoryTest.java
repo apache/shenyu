@@ -28,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
+import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -48,6 +49,20 @@ class RemoteToolDirectoryTest {
     private static final Duration WAIT = Duration.ofSeconds(5);
 
     private static final ObjectMapper JSON = new ObjectMapper();
+
+    @Test
+    void forwardsExactDecimalArgumentsToRawToolCallbacks() {
+        BigDecimal amount = new BigDecimal("0.1234567890123456789");
+        RemoteToolDirectory.Target source = new RemoteToolDirectory.Target("alpha", cursor -> Mono.just(page("lookup")),
+                request -> Mono.error(new UnsupportedOperationException()), request -> {
+                    assertEquals(amount, request.arguments().get("amount"));
+                    return Mono.just(JSON.createObjectNode());
+                });
+        RemoteToolDirectory directory = RemoteToolDirectory.discover(List.of(source), 4, 16).block(WAIT);
+        assertNotNull(directory);
+        Set<String> allowed = Set.of("alpha.lookup");
+        assertNotNull(directory.callRaw("alpha.lookup", allowed, allowed, Map.of("amount", amount)).block(WAIT));
+    }
 
     @Test
     void serialAndBoundedDiscoveryProduceIdenticalDirectories() {

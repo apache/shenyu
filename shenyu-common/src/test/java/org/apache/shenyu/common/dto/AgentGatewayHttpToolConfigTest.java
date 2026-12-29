@@ -209,6 +209,11 @@ class AgentGatewayHttpToolConfigTest {
         JsonObject value = new JsonObject();
         value.addProperty("id", 12);
         tool.validate(value);
+        tool.validate(JsonParser.parseString("{\"id\":9007199254740993.0}").getAsJsonObject());
+        tool.validate(JsonParser.parseString("{\"id\":1e9999}").getAsJsonObject());
+        // Preserve Gson's scale limit even for an otherwise integral exponent.
+        assertThrows(IllegalArgumentException.class, () -> tool.validate(JsonParser.parseString("{\"id\":1e10000}").getAsJsonObject()));
+        assertThrows(IllegalArgumentException.class, () -> tool.validate(JsonParser.parseString("{\"id\":1e-400}").getAsJsonObject()));
         value.addProperty("id", 1.5);
         assertThrows(IllegalArgumentException.class, () -> tool.validate(value));
     }

@@ -351,10 +351,10 @@ public final class AgentGatewayHttpToolConfig {
                 }
                 if (Set.of("number", "integer").contains(type)) {
                     try {
-                        if ("integer".equals(type)) {
-                            value.getAsBigDecimal().toBigIntegerExact();
-                        } else {
-                            value.getAsBigDecimal();
+                        // Check integrality without materializing a potentially huge power of ten.
+                        int scale = value.getAsBigDecimal().stripTrailingZeros().scale();
+                        if ("integer".equals(type) && scale > 0) {
+                            throw invalid();
                         }
                     } catch (NumberFormatException | ArithmeticException error) {
                         throw invalid();
