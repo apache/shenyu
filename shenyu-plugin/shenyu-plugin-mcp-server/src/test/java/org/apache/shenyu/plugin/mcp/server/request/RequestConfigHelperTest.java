@@ -122,6 +122,16 @@ class RequestConfigHelperTest {
     }
 
     @Test
+    void testPlusSignInQueryParameter() {
+        JsonObject argsPosition = new JsonObject();
+        argsPosition.addProperty("phone", "query");
+        JsonObject inputJson = new JsonObject();
+        inputJson.addProperty("phone", "+8613800000000");
+
+        assertEquals("/users?phone=%2B8613800000000", RequestConfigHelper.buildPath("/users", argsPosition, inputJson));
+    }
+
+    @Test
     void testQueryMergingPreservesEncoding() {
         JsonObject argsPosition = new JsonObject();
         argsPosition.addProperty("query", "query");

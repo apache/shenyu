@@ -61,6 +61,7 @@ final class AiProxyHandleTest {
         assertFalse(legacy.isProxyBearerEnabled());
         assertTrue(enabled.isProxyBearerEnabled());
         assertNotEquals(legacy, enabled);
+        assertNotEquals(legacy.hashCode(), enabled.hashCode());
         assertThrows(IllegalArgumentException.class, () -> AiProxyHandle.fromSelectorHandle("{\"proxyBearerEnabled\":true}"));
         assertThrows(IllegalArgumentException.class, () -> AiProxyHandle.fromSelectorHandle(
                 "{\"mode\":\"passthrough\",\"baseUrl\":\"https://vendor.example\",\"proxyEnabled\":\"true\",\"proxyBearerEnabled\":true}"));
@@ -76,6 +77,33 @@ final class AiProxyHandleTest {
         assertEquals("a***g", AiProxyHandle.maskApiKey("abcdefg"));
         assertEquals("123****5678", AiProxyHandle.maskApiKey("12345678"));
         assertEquals("sk-****9999", AiProxyHandle.maskApiKey("sk-secret-key-9999"));
+    }
+
+    @Test
+    void modelDiscoveryRequiresAnExplicitOptInOnARoutedSelector() {
+        String policy = "\"modelRouting\":{\"revision\":1,\"targets\":{},\"tenants\":{}}";
+        AiProxyHandle legacy = AiProxyHandle.fromSelectorHandle("{" + policy + "}");
+        AiProxyHandle enabled = AiProxyHandle.fromSelectorHandle("{" + policy + ",\"modelDiscoveryEnabled\":true}");
+        assertFalse(legacy.isModelDiscoveryEnabled());
+        assertTrue(enabled.isModelDiscoveryEnabled());
+        assertNotEquals(legacy, enabled);
+        assertNotEquals(legacy.hashCode(), enabled.hashCode());
+        assertThrows(IllegalArgumentException.class, () -> AiProxyHandle.fromSelectorHandle("{\"modelDiscoveryEnabled\":true}"));
+        assertThrows(IllegalArgumentException.class, () -> AiProxyHandle.fromSelectorHandle(
+                "{" + policy + ",\"mode\":\"passthrough\",\"baseUrl\":\"https://vendor.example\",\"modelDiscoveryEnabled\":true}"));
+    }
+
+    @Test
+    void equalityAndHashCodeIncludeTheRoutingPolicy() {
+        String source = "{\"modelRouting\":{\"revision\":1,\"targets\":{},\"tenants\":{}}}";
+        AiProxyHandle first = AiProxyHandle.fromSelectorHandle(source);
+        AiProxyHandle second = AiProxyHandle.fromSelectorHandle(source);
+        assertEquals(first, second);
+        assertEquals(first.hashCode(), second.hashCode());
+
+        second.setModelRouting(new AiModelRoutingPolicy(2, Map.of(), Map.of()));
+        assertNotEquals(first, second);
+        assertNotEquals(first.hashCode(), second.hashCode());
     }
 
     @Test

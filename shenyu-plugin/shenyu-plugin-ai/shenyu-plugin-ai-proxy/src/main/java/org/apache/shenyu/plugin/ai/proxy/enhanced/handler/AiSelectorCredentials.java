@@ -166,7 +166,8 @@ public final class AiSelectorCredentials implements AutoCloseable {
         if (Objects.isNull(entry) || Objects.isNull(entry.routing)) {
             throw AiModelTargetCredentials.unavailable();
         }
-        if (!entry.handle.getModelRouting().equals(handle.getModelRouting()) || !sameAdmission(entry.handle, handle)) {
+        if (!entry.handle.getModelRouting().equals(handle.getModelRouting()) || !sameAdmission(entry.handle, handle)
+                || entry.handle.isModelDiscoveryEnabled() != handle.isModelDiscoveryEnabled()) {
             throw AiModelTargetCredentials.unavailable();
         }
         return entry.routing;

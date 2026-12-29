@@ -34,6 +34,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
@@ -44,6 +45,22 @@ import java.util.stream.Collectors;
 public final class BaseDataCache {
 
     private static final BaseDataCache INSTANCE = new BaseDataCache();
+
+    /**
+     * The configuration generation, used to isolate the derived match results.
+     *
+     * <p>A match result is computed against a configuration that existed at a particular
+     * moment. The match cache stores that result under a key built from the request
+     * path alone, so without the generation a result computed against a configuration
+     * that has since been replaced stays reachable for the whole TTL of the cache
+     * entry, and a client can be served a rule that no longer exists.</p>
+     *
+     * <p>The counter is atomic, because the configuration writes are not serialized
+     * against each other. A read-modify-write on a plain counter can lose an
+     * increment, and a lost increment means two different configuration states share
+     * one generation, which breaks the isolation this counter exists for.</p>
+     */
+    private static final AtomicLong VERSION = new AtomicLong();
 
     /**
      * pluginName -> PluginData.
@@ -94,6 +111,19 @@ public final class BaseDataCache {
     public static BaseDataCache getInstance() {
         return INSTANCE;
     }
+
+    /**
+     * Obtain the current configuration generation.
+     *
+     * @return the configuration generation
+     */
+    public long getVersion() {
+        return VERSION.get();
+    }
+
+    private static void bumpVersion() {
+        VERSION.incrementAndGet();
+    }
     
     /**
      * Cache plugin data.
@@ -102,6 +132,7 @@ public final class BaseDataCache {
      */
     public void cachePluginData(final PluginData pluginData) {
         Optional.ofNullable(pluginData).ifPresent(data -> pluginMap.put(data.getName(), data));
+        bumpVersion();
     }
     
     /**
@@ -114,6 +145,9 @@ public final class BaseDataCache {
     }
 
     boolean removePluginIfPresent(final PluginData data) {
+        // The generation moves here, and not only in the public wrapper, because a caller
+        // outside this class removes a plugin through this helper directly.
+        bumpVersion();
         return Objects.nonNull(data) && Objects.nonNull(pluginMap.remove(data.getName()));
     }
     
@@ -124,6 +158,7 @@ public final class BaseDataCache {
      */
     public void removePluginDataByPluginName(final String pluginName) {
         pluginMap.remove(pluginName);
+        bumpVersion();
     }
     
     /**
@@ -131,6 +166,7 @@ public final class BaseDataCache {
      */
     public void cleanPluginData() {
         pluginMap.clear();
+        bumpVersion();
     }
     
     /**
@@ -159,6 +195,7 @@ public final class BaseDataCache {
      */
     public void cacheSelectData(final SelectorData selectorData) {
         Optional.ofNullable(selectorData).ifPresent(this::selectorAccept);
+        bumpVersion();
     }
     
     /**
@@ -198,8 +235,14 @@ public final class BaseDataCache {
     public void removeSelectDataByPluginName(final String pluginName) {
         synchronized (SELECTOR_WRITE_LOCK) {
             final SelectorCacheState current = selectorState;
-            current.getSelectors().remove(pluginName);
+            final List<SelectorData> removed = current.getSelectors().remove(pluginName);
             publish(current.withSnapshot(pluginName, null));
+            // The child rules of the removed selectors go with them, for the same reason
+            // the single-selector path removes them.
+            if (Objects.nonNull(removed)) {
+                removed.forEach(selector -> ruleMap.remove(selector.getId()));
+            }
+            bumpVersion();
         }
     }
 
@@ -212,6 +255,12 @@ public final class BaseDataCache {
             // clean must see the clean.
             selectorState.getSelectors().clear();
             publish(SelectorCacheState.of(selectorState.getSelectors(), Map.of()));
+            // The rules go with the selectors they belong to. A selector that is added
+            // again later with the same id would otherwise match the rules of the
+            // selector it replaced, because the rules are read from the rule map and
+            // not from the match cache.
+            ruleMap.clear();
+            bumpVersion();
         }
     }
     
@@ -233,6 +282,12 @@ public final class BaseDataCache {
      * @return the number of cached rows actually removed
      */
     int removeSelectDataBatch(final List<SelectorData> selectorDataList) {
+        // The generation moves even when the batch carries no usable row, because the
+        // caller asked for a removal. A match cache entry is indexed by the request
+        // path and not by the selector id, so an entry that holds a selector which is
+        // already gone from the selector cache is still reachable until the generation
+        // moves.
+        bumpVersion();
         if (selectorDataList.isEmpty()) {
             return 0;
         }
@@ -270,6 +325,13 @@ public final class BaseDataCache {
             final SelectorSnapshot snapshot = Objects.isNull(published) ? null : SelectorSnapshot.of(published);
             current.getSelectors().compute(pluginName, (key, value) -> published);
             publish(current.withSnapshot(pluginName, snapshot));
+            // The child rules of a removed selector go with it. A rule left behind would
+            // still be matched for the selector id, even though the selector itself no
+            // longer exists, so the removal would not have taken effect. The rules are
+            // read from the rule map and not from the match cache, so the cascade has to
+            // happen here.
+            selectorIds.forEach(ruleMap::remove);
+            bumpVersion();
             return Objects.isNull(existing) ? 0 : existing.size() - remaining.size();
         }
     }
@@ -306,6 +368,7 @@ public final class BaseDataCache {
      */
     public void cacheRuleData(final RuleData ruleData) {
         Optional.ofNullable(ruleData).ifPresent(this::ruleAccept);
+        bumpVersion();
     }
     
     /**
@@ -318,7 +381,25 @@ public final class BaseDataCache {
     }
 
     boolean removeRuleIfPresent(final RuleData data) {
-        return Objects.nonNull(data) && removeRules(data.getSelectorId(), row -> Objects.equals(row.getId(), data.getId())) > 0;
+        if (Objects.isNull(data)) {
+            return false;
+        }
+        // A rule without a selector id may be present in any selector bucket, because
+        // the rule id is what identifies it and the selector id is what it was cached
+        // under. The removal therefore sweeps every bucket, the same way the removal
+        // of a selector without a plugin name does.
+        if (StringUtils.isBlank(data.getSelectorId())) {
+            return removeDanglingRules(data.getId()) > 0;
+        }
+        return removeRules(data.getSelectorId(), row -> Objects.equals(row.getId(), data.getId())) > 0;
+    }
+
+    private int removeDanglingRules(final String ruleId) {
+        int removed = 0;
+        for (String selectorId : ruleMap.keySet()) {
+            removed += removeRules(selectorId, row -> Objects.equals(row.getId(), ruleId));
+        }
+        return removed;
     }
 
     /**
@@ -332,6 +413,9 @@ public final class BaseDataCache {
     }
 
     private int removeRules(final String selectorId, final Predicate<RuleData> matches) {
+        // Every rule removal ends here, so the generation moves here and not in each
+        // caller, and a caller outside this class cannot bypass it.
+        bumpVersion();
         // Count in the same update so a concurrent removal cannot be attributed to this operation.
         int[] removed = {0};
         ruleMap.computeIfPresent(selectorId, (key, value) -> {
@@ -349,6 +433,7 @@ public final class BaseDataCache {
      */
     public void removeRuleDataBySelectorId(final String selectorId) {
         ruleMap.remove(selectorId);
+        bumpVersion();
     }
     
     /**
@@ -356,6 +441,7 @@ public final class BaseDataCache {
      */
     public void cleanRuleData() {
         ruleMap.clear();
+        bumpVersion();
     }
     
     /**
@@ -374,6 +460,9 @@ public final class BaseDataCache {
      * @return the number of cached rows actually removed
      */
     int removeRuleDataBatch(final List<RuleData> ruleDataList) {
+        // The generation moves even when the batch carries no usable row, because the
+        // caller asked for a removal.
+        bumpVersion();
         if (ruleDataList.isEmpty()) {
             return 0;
         }
@@ -509,6 +598,7 @@ public final class BaseDataCache {
         next.putAll(pluginMap);
         dataList.forEach(data -> next.put(data.getName(), data));
         pluginMap = next;
+        bumpVersion();
     }
 
     /**
@@ -541,6 +631,7 @@ public final class BaseDataCache {
             });
             publish(current.withAll(replacements, next));
         }
+        bumpVersion();
     }
 
     /**
@@ -562,5 +653,6 @@ public final class BaseDataCache {
         grouped.forEach((selectorId, batch) -> next.compute(selectorId, (key, value) ->
                 upsertSorted(value, batch, RuleData::getId, RuleData::getSort)));
         ruleMap = next;
+        bumpVersion();
     }
 }

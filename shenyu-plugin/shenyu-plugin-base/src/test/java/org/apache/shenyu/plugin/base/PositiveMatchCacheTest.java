@@ -101,7 +101,7 @@ class PositiveMatchCacheTest {
         assertSame(generic, plugin.selector);
         execute(true);
         assertSame(special, plugin.selector);
-        assertNull(MatchDataCache.getInstance().obtainSelectorData(PLUGIN, "/x"));
+        assertNull(MatchDataCache.getInstance().obtainSelectorData(PLUGIN, selectorCacheKey()));
         MatchDataCache.getInstance().cleanSelectorData();
         execute(true);
         assertSame(special, plugin.selector);
@@ -123,7 +123,7 @@ class PositiveMatchCacheTest {
         assertSame(generic, plugin.rule);
         execute(true);
         assertSame(special, plugin.rule);
-        assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", "/x"));
+        assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", ruleCacheKey()));
         MatchDataCache.getInstance().cleanRuleDataData();
         execute(true);
         assertSame(special, plugin.rule);
@@ -146,10 +146,10 @@ class PositiveMatchCacheTest {
         assertSame(selector, plugin.selector);
         assertSame(rule, plugin.rule);
         if (selectorCacheEnabled) {
-            assertSame(selector, MatchDataCache.getInstance().obtainSelectorData(PLUGIN, "/x"));
+            assertSame(selector, MatchDataCache.getInstance().obtainSelectorData(PLUGIN, selectorCacheKey()));
             verify(rule, never()).getMatchRestful();
         } else {
-            assertSame(rule, MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", "/x"));
+            assertSame(rule, MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", ruleCacheKey()));
             verify(selector, never()).getMatchRestful();
         }
     }
@@ -232,8 +232,8 @@ class PositiveMatchCacheTest {
             BaseDataCache.getInstance().cacheRuleData(disabledRule);
         }
         execute(false);
-        assertSame(generic, MatchDataCache.getInstance().obtainSelectorData(PLUGIN, "/x"));
-        assertSame(genericRule, MatchDataCache.getInstance().obtainRuleData(PLUGIN, generic.getId(), "/x"));
+        assertSame(generic, MatchDataCache.getInstance().obtainSelectorData(PLUGIN, selectorCacheKey()));
+        assertSame(genericRule, MatchDataCache.getInstance().obtainRuleData(PLUGIN, generic.getId(), ruleCacheKey()));
         execute(true);
         assertSame(generic, plugin.selector);
         assertSame(genericRule, plugin.rule);
@@ -255,8 +255,8 @@ class PositiveMatchCacheTest {
 
         assertWinner(ruleStage, false, "generic");
         assertWinner(ruleStage, true, sortFirst ? "generic" : "specific");
-        assertNull(ruleStage ? MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", "/x")
-                : MatchDataCache.getInstance().obtainSelectorData(PLUGIN, "/x"));
+        assertNull(ruleStage ? MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", ruleCacheKey())
+                : MatchDataCache.getInstance().obtainSelectorData(PLUGIN, selectorCacheKey()));
     }
 
     @ParameterizedTest
@@ -348,17 +348,17 @@ class PositiveMatchCacheTest {
         MatchDataCache cache = MatchDataCache.getInstance();
 
         execute(false);
-        assertSame(original, cache.obtainSelectorData(PLUGIN, "/x"));
+        assertSame(original, cache.obtainSelectorData(PLUGIN, selectorCacheKey()));
 
         SelectorData updated = selector(original.getId(), conditions, false);
         updated.setSort(5);
         CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(List.of(), config.getSelectorMatchCache(), config.getRuleMatchCache());
         subscriber.onSelectorSubscribe(updated);
-        assertNull(cache.obtainSelectorData(PLUGIN, "/x"));
+        assertNull(cache.obtainSelectorData(PLUGIN, selectorCacheKey()));
 
         execute(false);
         assertSame(updated, plugin.selector);
-        assertSame(updated, cache.obtainSelectorData(PLUGIN, "/x"));
+        assertSame(updated, cache.obtainSelectorData(PLUGIN, selectorCacheKey()));
     }
 
     @Test
@@ -373,17 +373,17 @@ class PositiveMatchCacheTest {
         MatchDataCache cache = MatchDataCache.getInstance();
 
         execute(false);
-        assertSame(original, cache.obtainRuleData(PLUGIN, "selector", "/x"));
+        assertSame(original, cache.obtainRuleData(PLUGIN, "selector", ruleCacheKey()));
 
         RuleData updated = rule(original.getId(), conditions);
         updated.setSort(5);
         CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(List.of(), config.getSelectorMatchCache(), config.getRuleMatchCache());
         subscriber.onRuleSubscribe(updated);
-        assertNull(cache.obtainRuleData(PLUGIN, "selector", "/x"));
+        assertNull(cache.obtainRuleData(PLUGIN, "selector", ruleCacheKey()));
 
         execute(false);
         assertSame(updated, plugin.rule);
-        assertSame(updated, cache.obtainRuleData(PLUGIN, "selector", "/x"));
+        assertSame(updated, cache.obtainRuleData(PLUGIN, "selector", ruleCacheKey()));
     }
 
     @ParameterizedTest
@@ -530,6 +530,26 @@ class PositiveMatchCacheTest {
         BaseDataCache.getInstance().cleanRuleData();
         MatchDataCache.getInstance().cleanSelectorData();
         MatchDataCache.getInstance().cleanRuleDataData();
+    }
+
+    /**
+     * The match cache key of the selector, which carries the configuration generation.
+     *
+     * @return the cache key
+     */
+    private String selectorCacheKey() {
+        return BaseDataCache.getInstance().getVersion() + ":/x";
+    }
+
+    /**
+     * The path part of the match cache key of a rule, which carries the configuration
+     * generation. The selector id is added by the cache itself, so the path part is
+     * the same as the selector key.
+     *
+     * @return the path part of the cache key
+     */
+    private String ruleCacheKey() {
+        return selectorCacheKey();
     }
 
     private static final class RecordingPlugin extends AbstractShenyuPlugin {
