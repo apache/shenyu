@@ -18,10 +18,10 @@
 package org.apache.shenyu.plugin.agent.gateway.resource;
 
 import com.google.gson.JsonObject;
-import org.springframework.web.util.UriTemplate;
 
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Frozen resource metadata with optional simple URI-template matching.
@@ -37,7 +37,7 @@ public final class AgentResourceDefinition {
 
     private final String mimeType;
 
-    private final UriTemplate template;
+    private final Set<String> variableNames;
 
     public AgentResourceDefinition(final String name, final String uri, final String description, final String mimeType, final boolean template) {
         this.name = validateName(name);
@@ -47,15 +47,8 @@ public final class AgentResourceDefinition {
             throw new IllegalArgumentException("Resource metadata limit exceeded");
         }
         this.mimeType = mimeType;
-        this.template = template ? new UriTemplate(uri) : null;
-        if (template) {
-            if (this.template.getVariableNames().isEmpty() || this.template.getVariableNames().stream().anyMatch(variable -> !variable.matches("[A-Za-z_][A-Za-z0-9_]*"))) {
-                throw new IllegalArgumentException("Only simple URI template variables are supported");
-            }
-            Map<String, String> probes = new java.util.HashMap<>();
-            this.template.getVariableNames().forEach(variable -> probes.put(variable, "probe"));
-            AgentResourceContent.text(this.template.expand(probes).toString(), mimeType, "");
-        } else {
+        this.variableNames = template ? AgentResourceNamespace.validateTemplate(uri, mimeType) : Set.of();
+        if (!template) {
             AgentResourceContent.text(uri, mimeType, "");
         }
     }
@@ -78,15 +71,15 @@ public final class AgentResourceDefinition {
     }
 
     public boolean isTemplate() {
-        return Objects.nonNull(template);
+        return !variableNames.isEmpty();
     }
 
     public String getUri() {
         return uri;
     }
 
-    public java.util.Set<String> getVariables() {
-        return isTemplate() ? java.util.Set.copyOf(template.getVariableNames()) : java.util.Set.of();
+    public Set<String> getVariables() {
+        return variableNames;
     }
 
     /**

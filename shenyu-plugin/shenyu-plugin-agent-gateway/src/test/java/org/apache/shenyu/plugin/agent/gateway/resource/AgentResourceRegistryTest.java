@@ -119,6 +119,8 @@ class AgentResourceRegistryTest {
         assertThrows(IllegalArgumentException.class, () -> new AgentResourceDefinition("text", "relative/path", "", null, false));
         assertThrows(IllegalArgumentException.class, () -> new AgentResourceDefinition("text", "https://user:secret@host", "", null, false));
         assertThrows(IllegalArgumentException.class, () -> new AgentResourceDefinition("text", "test://template/{+path}", "", null, true));
+        assertThrows(IllegalArgumentException.class, () -> new AgentResourceDefinition("text", "test://template/{id:[0-9]+}", "", null, true));
+        assertThrows(IllegalArgumentException.class, () -> new AgentResourceDefinition("text", "test://template/{id}/{path:.*}", "", null, true));
         assertThrows(IllegalArgumentException.class, () -> new AgentResourceDefinition("text", "test://text", "", null, true));
     }
 

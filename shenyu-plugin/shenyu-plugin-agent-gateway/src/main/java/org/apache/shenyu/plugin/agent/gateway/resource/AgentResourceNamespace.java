@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -109,6 +110,16 @@ public final class AgentResourceNamespace {
         String original = VARIABLE.matcher(originalTemplate).replaceAll(variable -> Matcher.quoteReplacement(values.get(variable.group(1))));
         AgentResourceContent.text(original, null, "");
         return original;
+    }
+
+    static Set<String> validateTemplate(final String template, final String mimeType) {
+        Set<String> names = VARIABLE.matcher(template).results().map(match -> match.group(1)).collect(java.util.stream.Collectors.toUnmodifiableSet());
+        if (names.isEmpty()) {
+            throw new IllegalArgumentException("Only simple URI template variables are supported");
+        }
+        // URI validation rejects leftover braces from unsupported template expressions.
+        AgentResourceContent.text(VARIABLE.matcher(template).replaceAll("probe"), mimeType, "");
+        return names;
     }
 
     static Optional<Map<String, String>> match(final String template, final String requested) {
