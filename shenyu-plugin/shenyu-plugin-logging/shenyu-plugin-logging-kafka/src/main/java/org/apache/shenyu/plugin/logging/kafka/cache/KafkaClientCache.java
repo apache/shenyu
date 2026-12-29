@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.logging.kafka.cache;
 
 import com.google.common.collect.Maps;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.utils.Singleton;
 import org.apache.shenyu.plugin.logging.kafka.client.KafkaLogCollectClient;
 import org.apache.shenyu.plugin.logging.kafka.config.KafkaLogCollectConfig;
@@ -45,10 +46,18 @@ public class KafkaClientCache {
         KafkaLogCollectConfig.KafkaLogConfig globalLogConfig = Singleton.INST.get(KafkaLogCollectConfig.KafkaLogConfig.class);
         if (Objects.nonNull(kafkaUpstream) && Objects.nonNull(kafkaUpstream.getBootstrapServer())) {
             globalLogConfig = copyConfig(kafkaUpstream);
+            KafkaLogCollectConfig.KafkaLogConfig pluginConfig = KafkaLogCollectConfig.INSTANCE.getKafkaLogConfig();
+            // the topic of a selector is optional
+            if (StringUtils.isBlank(globalLogConfig.getTopic()) && Objects.nonNull(pluginConfig)) {
+                globalLogConfig.setTopic(pluginConfig.getTopic());
+            }
         }
         KafkaLogCollectClient kafkaLogCollectClient = new KafkaLogCollectClient();
         kafkaLogCollectClient.initClient(globalLogConfig);
-        CLIENT_CACHE.put(selectorId, kafkaLogCollectClient);
+        KafkaLogCollectClient previous = CLIENT_CACHE.put(selectorId, kafkaLogCollectClient);
+        if (Objects.nonNull(previous)) {
+            previous.close();
+        }
     }
 
     public KafkaLogCollectClient getKafkaClient(final String selectorId) {

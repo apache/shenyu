@@ -122,6 +122,46 @@ class RequestScopedMcpClientTest {
         }
     }
 
+    @Test
+    void validatesRawToolMetadataOnLegacyListTools() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            RequestScopedMcpClient client = fixture.client();
+            try {
+                client.initialize().block(WAIT);
+                fixture.toolsListMutator = result -> ((ObjectNode) result.at("/tools/0")).remove("description");
+                assertEquals("lookup", client.listTools(null).block(WAIT).tools().get(0).name());
+
+                fixture.toolsListMutator = result -> ((ObjectNode) result.at("/tools/0")).putNull("description");
+                assertEquals("lookup", client.listTools(null).block(WAIT).tools().get(0).name());
+
+                fixture.toolsListMutator = result -> ((ObjectNode) result.at("/tools/0")).put("description", "  ");
+                assertEquals("  ", client.listTools(null).block(WAIT).tools().get(0).description());
+
+                fixture.toolsListMutator = result -> ((ObjectNode) result.at("/tools/0")).put("name", 123);
+                StepVerifier.create(client.listTools(null))
+                        .expectErrorMessage("Invalid upstream tool definition")
+                        .verify(WAIT);
+
+                fixture.toolsListMutator = result -> ((ObjectNode) result.at("/tools/0")).put("description", true);
+                StepVerifier.create(client.listTools(null))
+                        .expectErrorMessage("Invalid upstream tool definition")
+                        .verify(WAIT);
+
+                fixture.toolsListMutator = result -> result.putArray("tools").addNull();
+                StepVerifier.create(client.listTools(null))
+                        .expectErrorMessage("Invalid upstream tool definition")
+                        .verify(WAIT);
+
+                fixture.toolsListMutator = result -> result.putNull("nextCursor");
+                StepVerifier.create(client.listTools(null))
+                        .expectErrorMessage("Invalid upstream tool page")
+                        .verify(WAIT);
+            } finally {
+                client.closeGracefully().block(WAIT);
+            }
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void transientRecoveryFailureDoesNotPoisonLaterCalls(final boolean notificationFailure) throws Exception {
@@ -1083,6 +1123,8 @@ class RequestScopedMcpClientTest {
 
         private volatile int initializeStatus = 200;
 
+        private volatile java.util.function.Consumer<ObjectNode> toolsListMutator;
+
         private volatile byte[] initializedBody = new byte[0];
 
         private final List<String> deletedSessions = new CopyOnWriteArrayList<>();
@@ -1184,6 +1226,9 @@ class RequestScopedMcpClientTest {
                     } else if ("tools/list".equals(method)) {
                         var tool = result.putArray("tools").addObject().put("name", "lookup").put("description", "lookup");
                         tool.putObject("inputSchema").put("type", "object");
+                        if (Objects.nonNull(toolsListMutator)) {
+                            toolsListMutator.accept(result);
+                        }
                     } else {
                         if ("upstream-failure".equals(token)) {
                             responseBytes.put(request.path("id").asText(), 0);

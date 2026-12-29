@@ -148,6 +148,18 @@ public final class RemoteResourceDirectory {
      * @return validated contents with exposed identifiers
      */
     public Mono<ObjectNode> read(final String uri, final Set<String> allowed) {
+        return read(uri, allowed, () -> { });
+    }
+
+    /**
+     * Read one authorized registration, invoking {@code onAttempt} once immediately before upstream execution.
+     * @param uri canonical exposed identifier
+     * @param allowed effective resource grants
+     * @param onAttempt callback run only after authorization and canonical URI validation succeed
+     * @return validated contents with exposed identifiers
+     */
+    public Mono<ObjectNode> read(final String uri, final Set<String> allowed, final Runnable onAttempt) {
+        Objects.requireNonNull(onAttempt, "onAttempt");
         Set<String> grants = Set.copyOf(allowed);
         return Mono.defer(() -> {
             List<Entry> matches = entries.values().stream()
@@ -162,6 +174,7 @@ public final class RemoteResourceDirectory {
             String original = entry.definition().isTemplate()
                     ? AgentResourceNamespace.original(entry.target().name(), uri, entry.original())
                     : AgentResourceNamespace.original(entry.target().name(), uri);
+            onAttempt.run();
             return Mono.defer(() -> entry.target().reads().apply(original))
                     .switchIfEmpty(Mono.error(new IllegalStateException("Missing resource result")))
                     .map(reply -> rewrite(reply, original, uri));
