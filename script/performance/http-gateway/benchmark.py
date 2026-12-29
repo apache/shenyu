@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import shadow
@@ -59,16 +60,25 @@ def parse_args(argv=None):
     parser.add_argument("--rps", type=int, default=100)
     parser.add_argument("--seconds", type=int, help="Shadow load duration. Sync uses a fixed 24s trace.")
     parser.add_argument("--mode", choices=list(shadow.EXPECT), help="Run only this shadow target")
+    parser.add_argument("--pattern", choices=list(sync.PATTERNS), help="Sync write arrival pattern (default: burst)")
+    parser.add_argument("--groups", choices=list(sync.GROUPS), help="Sync config groups to mutate (default: rule)")
     parser.add_argument("--warmup", type=int, default=9)
+    parser.add_argument("--cooldown", type=int, default=0,
+                        help="Seconds to pause between cases to let local TIME_WAIT sockets drain")
     args = parser.parse_args(argv)
     if args.suite == "sync" and args.mode:
         parser.error("--mode applies only to shadow traffic")
+    if args.suite == "shadow" and (args.pattern is not None or args.groups is not None):
+        parser.error("--pattern and --groups apply only to sync")
     if args.suite == "sync" and args.seconds is not None:
         parser.error("The sync trace has a fixed duration")
+    if args.suite == "sync":
+        args.pattern = args.pattern or "burst"
+        args.groups = args.groups or "rule"
     if args.seconds is None:
         args.seconds = sync.SECONDS if args.suite == "sync" else 12
-    if min(args.rps, args.rounds, args.seconds, args.warmup) < 1:
-        parser.error("All counts and durations must be positive")
+    if min(args.rps, args.rounds, args.seconds, args.warmup) < 1 or args.cooldown < 0:
+        parser.error("Counts and durations must be positive, and --cooldown must be non-negative")
     return args
 
 
@@ -86,6 +96,8 @@ def main():
     results = []
     for number in range(1, args.rounds + 1):
         for mode, window in cases:
+            if results and args.cooldown:
+                time.sleep(args.cooldown)
             name = f"{number}-{mode}-{window}"
             print("Starting", name, flush=True)
             with Lab(args.output / name, mode, window) as lab:

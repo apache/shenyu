@@ -105,6 +105,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -424,6 +425,89 @@ public final class RuleServiceTest {
         assertNotNull(configImportResult);
         assertEquals(configImportResult.getSuccessCount(), ruleDTOS.size());
 
+    }
+
+    @Test
+    public void testImportDataPublishesEventsForSuccessfulRules() {
+        given(this.ruleMapper.selectAll()).willReturn(Collections.singletonList(buildRuleDO("existing", "456")));
+        given(this.ruleMapper.insertSelective(any())).willReturn(1);
+        given(this.selectorMapper.selectById("456")).willReturn(buildSelectorDO());
+        given(this.pluginMapper.selectById("789")).willReturn(buildPluginDO());
+
+        RuleDTO imported = buildRuleDTO("rule-1");
+        imported.setName("rule-a");
+        imported.setNamespaceId("ns-a");
+        RuleDTO duplicate = buildRuleDTO("rule-2");
+        duplicate.setName("456");
+        duplicate.setNamespaceId("ns-a");
+        RuleDTO importedDefault = buildRuleDTO("rule-3");
+        importedDefault.setName("rule-b");
+        importedDefault.setNamespaceId(null);
+
+        ConfigImportResult configImportResult = this.ruleService.importData(Arrays.asList(imported, duplicate, importedDefault));
+
+        assertEquals(2, configImportResult.getSuccessCount());
+        ArgumentCaptor<RuleDO> created = ArgumentCaptor.forClass(RuleDO.class);
+        verify(this.ruleEventPublisher, times(2)).onCreated(created.capture());
+        assertEquals(Arrays.asList("rule-a", "rule-b"),
+                created.getAllValues().stream().map(RuleDO::getRuleName).collect(Collectors.toList()));
+        ArgumentCaptor<List<RuleData>> importedRules = ArgumentCaptor.forClass(List.class);
+        verify(this.ruleEventPublisher).onImported(importedRules.capture());
+        assertEquals(2, importedRules.getValue().size());
+        RuleData first = importedRules.getValue().get(0);
+        assertEquals("rule-a", first.getName());
+        assertEquals("test", first.getPluginName());
+        assertEquals("ns-a", first.getNamespaceId());
+        assertEquals(3, first.getConditionDataList().size());
+        RuleData second = importedRules.getValue().get(1);
+        assertEquals("rule-b", second.getName());
+        assertNull(second.getNamespaceId());
+    }
+
+    @Test
+    public void testImportDataPublishesNothingWhenAllRulesAreSkipped() {
+        given(this.ruleMapper.selectAll()).willReturn(Collections.singletonList(buildRuleDO("existing", "456")));
+        RuleDTO duplicate = buildRuleDTO("rule-1");
+        duplicate.setName("456");
+
+        ConfigImportResult configImportResult = this.ruleService.importData(Collections.singletonList(duplicate));
+
+        assertEquals(0, configImportResult.getSuccessCount());
+        verifyNoInteractions(this.ruleEventPublisher);
+    }
+
+    @Test
+    public void testNamespaceImportDataPublishesEventsForImportedRules() {
+        given(this.ruleMapper.selectAllByNamespaceId("ns-target")).willReturn(Collections.emptyList());
+        given(this.ruleMapper.insertSelective(any())).willReturn(1);
+        given(this.selectorMapper.selectById("target-selector")).willReturn(SelectorDO.builder()
+                .id("target-selector")
+                .pluginId("789")
+                .namespaceId("ns-target")
+                .build());
+        given(this.pluginMapper.selectById("789")).willReturn(buildPluginDO());
+        ConfigsImportContext context = new ConfigsImportContext();
+        context.getSelectorIdMapping().put("source-selector", "target-selector");
+        RuleDTO imported = buildRuleDTO("");
+        imported.setSelectorId("source-selector");
+        imported.setName("imported-rule");
+
+        ConfigImportResult configImportResult = this.ruleService.importData("ns-target", Collections.singletonList(imported), context);
+
+        assertEquals(1, configImportResult.getSuccessCount());
+        ArgumentCaptor<RuleDO> created = ArgumentCaptor.forClass(RuleDO.class);
+        verify(this.ruleEventPublisher).onCreated(created.capture());
+        assertEquals("imported-rule", created.getValue().getRuleName());
+        assertEquals("ns-target", created.getValue().getNamespaceId());
+        ArgumentCaptor<List<RuleData>> importedRules = ArgumentCaptor.forClass(List.class);
+        verify(this.ruleEventPublisher).onImported(importedRules.capture());
+        assertEquals(1, importedRules.getValue().size());
+        RuleData ruleData = importedRules.getValue().get(0);
+        assertEquals("imported-rule", ruleData.getName());
+        assertEquals("target-selector", ruleData.getSelectorId());
+        assertEquals("ns-target", ruleData.getNamespaceId());
+        assertEquals("test", ruleData.getPluginName());
+        assertEquals(3, ruleData.getConditionDataList().size());
     }
 
     @Test

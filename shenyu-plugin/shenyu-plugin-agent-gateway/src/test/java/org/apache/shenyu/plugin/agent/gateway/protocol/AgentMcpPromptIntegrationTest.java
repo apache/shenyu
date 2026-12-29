@@ -129,6 +129,32 @@ class AgentMcpPromptIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    void progressToolDoesNotGrantOrStreamTheSameNamedPrompt(final boolean granted) {
+        AgentGatewayMcpConfig config = AgentGatewayMcpConfig.parse(JsonParser.parseString("""
+                {"allowedPrompts":["summary"],"responseMode":"sse","allowedTools":["summary"],"progressTools":["summary"],
+                 "httpTools":{"summary":{"description":"Lookup","inputSchema":{"type":"object","properties":{}},
+                 "requestConfig":{"requestTemplate":{"method":"GET","url":"/status"},"argsPosition":{}}}}}
+                """), true);
+        AtomicInteger calls = new AtomicInteger();
+        AgentMcpHttpHandler handler = handler(input -> Mono.deferContextual(context -> {
+            assertFalse(context.hasKey(AgentMcpProgress.class));
+            calls.incrementAndGet();
+            return Mono.just(result("only-prompt"));
+        }), identity(granted ? Set.of("summary") : Set.of(), Set.of()));
+        ObjectNode payload = (ObjectNode) read(body("prompts/get", "summary", "\"topic\":\"gateway\""));
+        ((ObjectNode) payload.at("/params/_meta")).put("progressToken", "client-token");
+        MockServerWebExchange exchange = MockServerWebExchange.from(builder("prompts/get").header("Mcp-Name", "summary").body(payload.toString()));
+        handler.handle(exchange, config, traffic("prompt-with-tool"), 1).block(Duration.ofSeconds(5));
+        String wire = exchange.getResponse().getBodyAsString().block();
+        assertEquals(granted ? 200 : 403, exchange.getResponse().getStatusCode().value(), wire);
+        assertEquals(granted ? 1 : 0, calls.get());
+        assertEquals(granted, wire.contains("only-prompt"), wire);
+        assertFalse(wire.contains("notifications/progress"));
+        assertFalse(wire.contains("client-token"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
     void toolGrantsAndExplicitPromptDenialsDoNotExposeTemplates(final boolean httpTools) {
         AtomicInteger calls = new AtomicInteger();
         for (AgentMcpIdentity identity : List.of(identity(Set.of(), Set.of()), identity(Set.of("summary"), Set.of("summary")))) {

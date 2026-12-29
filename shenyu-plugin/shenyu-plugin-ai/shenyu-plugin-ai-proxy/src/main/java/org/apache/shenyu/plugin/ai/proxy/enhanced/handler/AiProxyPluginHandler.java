@@ -228,6 +228,23 @@ public class AiProxyPluginHandler implements PluginDataHandler {
     }
 
     /**
+     * Verify the effective discovery protocol before filtering the routing snapshot.
+     * @param selector matched selector
+     * @param handle admitted handle
+     * @param protocol resolved client protocol
+     * @return routing snapshot for a registered protocol
+     */
+    public AiModelTargetCredentials discoveryRouting(final SelectorData selector, final AiProxyHandle handle, final String protocol) {
+        AiModelTargetCredentials snapshot = routing(selector, handle);
+        try {
+            protocolFactory.getProtocol(protocol);
+        } catch (ShenyuException unknownProtocol) {
+            throw AiModelTargetCredentials.unavailable();
+        }
+        return snapshot;
+    }
+
+    /**
      * Admit a request to the prepared credential scoped to its selector.
      * @param selector trusted selector
      * @param handle exact managed handle observed by the request

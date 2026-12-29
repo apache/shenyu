@@ -33,6 +33,7 @@ import org.apache.shenyu.disruptor.thread.DisruptorThreadFactory;
 import org.apache.shenyu.disruptor.thread.OrderlyExecutor;
 import org.apache.shenyu.disruptor.thread.BlockWhenFullPolicy;
 
+import java.util.Objects;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -111,33 +112,50 @@ public class DisruptorProviderManage<T> {
         if (started) {
             return;
         }
-        OrderlyExecutor executor = new OrderlyExecutor(isOrderly, consumerSize, consumerSize, 0, TimeUnit.MILLISECONDS,
+        final int newConsumerSize = isOrderly ? 1 : this.consumerSize;
+        final EventFactory<DataEvent<T>> eventFactory = isOrderly ? new OrderlyDisruptorEventFactory<>() : new DisruptorEventFactory<>();
+        final OrderlyExecutor executor = new OrderlyExecutor(isOrderly, consumerSize, consumerSize, 0, TimeUnit.MILLISECONDS,
                 new LinkedBlockingQueue<>(size),
                 DisruptorThreadFactory.create("shenyu_disruptor_consumer_", false), new BlockWhenFullPolicy());
-        int newConsumerSize = this.consumerSize;
-        EventFactory<DataEvent<T>> eventFactory;
-        if (isOrderly) {
-            newConsumerSize = 1;
-            eventFactory = new OrderlyDisruptorEventFactory<>();
-        } else {
-            eventFactory = new DisruptorEventFactory<>();
+        Disruptor<DataEvent<T>> disruptor = null;
+        try {
+            disruptor = new Disruptor<>(eventFactory,
+                    size,
+                    DisruptorThreadFactory.create("shenyu_disruptor_provider_" + consumerFactory.fixName(), false),
+                    ProducerType.MULTI,
+                    new BlockingWaitStrategy());
+            @SuppressWarnings("all")
+            QueueConsumer<T>[] consumers = new QueueConsumer[newConsumerSize];
+            for (int i = 0; i < newConsumerSize; i++) {
+                consumers[i] = new QueueConsumer<>(executor, consumerFactory);
+            }
+            disruptor.handleEventsWithWorkerPool(consumers);
+            disruptor.setDefaultExceptionHandler(new IgnoreExceptionHandler());
+            disruptor.start();
+            RingBuffer<DataEvent<T>> ringBuffer = disruptor.getRingBuffer();
+            provider = new DisruptorProvider<>(ringBuffer, disruptor, isOrderly, executor);
+            started = true;
+        } catch (RuntimeException ex) {
+            cleanupFailedStartup(disruptor, executor, ex);
+            throw ex;
         }
-        Disruptor<DataEvent<T>> disruptor = new Disruptor<>(eventFactory,
-                size,
-                DisruptorThreadFactory.create("shenyu_disruptor_provider_" + consumerFactory.fixName(), false),
-                ProducerType.MULTI,
-                new BlockingWaitStrategy());
-        @SuppressWarnings("all")
-        QueueConsumer<T>[] consumers = new QueueConsumer[newConsumerSize];
-        for (int i = 0; i < newConsumerSize; i++) {
-            consumers[i] = new QueueConsumer<>(executor, consumerFactory);
+    }
+
+    private void cleanupFailedStartup(final Disruptor<DataEvent<T>> disruptor,
+                                      final OrderlyExecutor executor,
+                                      final RuntimeException failure) {
+        if (Objects.nonNull(disruptor)) {
+            try {
+                disruptor.shutdown();
+            } catch (RuntimeException cleanupEx) {
+                failure.addSuppressed(cleanupEx);
+            }
         }
-        disruptor.handleEventsWithWorkerPool(consumers);
-        disruptor.setDefaultExceptionHandler(new IgnoreExceptionHandler());
-        disruptor.start();
-        RingBuffer<DataEvent<T>> ringBuffer = disruptor.getRingBuffer();
-        provider = new DisruptorProvider<>(ringBuffer, disruptor, isOrderly, executor);
-        started = true;
+        try {
+            executor.shutdownNow();
+        } catch (RuntimeException cleanupEx) {
+            failure.addSuppressed(cleanupEx);
+        }
     }
     
     /**
