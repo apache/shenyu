@@ -29,10 +29,14 @@ import org.apache.shenyu.common.dto.ProxyApiKeyData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.AiModelRoutingPolicy;
+import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
+import org.apache.shenyu.common.metrics.AgentRuntimeMetrics;
 import org.apache.shenyu.common.metrics.AiAttemptEvent;
 import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AiFallbackFacts;
+import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.common.metrics.AiTerminalEvent;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiProxyApiKeyCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiModelTargetCredentials;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiSelectorCredentials;
@@ -47,6 +51,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.subscriber.CommonAiProxyApiKeyDataSubscriber;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.WebClientAiProxyTransport;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.credential.OutboundCredentialTarget;
@@ -56,13 +61,18 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SignalType;
 import reactor.core.publisher.Sinks;
 import reactor.netty.DisposableServer;
 import reactor.netty.http.server.HttpServer;
@@ -74,6 +84,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -87,10 +98,13 @@ import static org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyTestUtils.protoc
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.AdditionalAnswers.delegatesTo;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 class AiVirtualModelHttpTest {
 
@@ -156,6 +170,8 @@ class AiVirtualModelHttpTest {
 
     private AiProxyPlugin plugin;
 
+    private AiProxyTransport transport;
+
     @BeforeEach
     void setUp() throws IOException {
         first = vendor("a");
@@ -176,7 +192,8 @@ class AiVirtualModelHttpTest {
                 attempts.add(event);
             }
         };
-        AiProxyEngine engine = AiProxyEngine.builder(protocols, providers, protocolRouteResolver(), new WebClientAiProxyTransport(WebClient.builder().build()))
+        transport = mock(AiProxyTransport.class, delegatesTo(new WebClientAiProxyTransport(WebClient.builder().build())));
+        AiProxyEngine engine = AiProxyEngine.builder(protocols, providers, protocolRouteResolver(), transport)
                 .retryProperties(new AiProxyRetryProperties(3, 1, Duration.ZERO)).observer(observer).build();
         plugin = new AiProxyPlugin(new AiProxyConfigService(handler), engine, handler, observer);
         selector = new SelectorData();
@@ -309,13 +326,13 @@ class AiVirtualModelHttpTest {
     void unboundSelectorStillRequiresTheProxyMappingsRealKey() throws IOException {
         publish(1, true, Map.of("a", 1));
         AiModelRoutingPolicy policy = handler.scopedHandle(selector).getModelRouting();
-        selector.setHandle(JSON.writeValueAsString(Map.of("modelRouting", policy, "proxyEnabled", "true")));
-        sync.onSelectorSubscribe(selector);
+        enableDiscovery(policy, Map.of("proxyEnabled", "true"));
         CommonAiProxyApiKeyDataSubscriber keys = new CommonAiProxyApiKeyDataSubscriber();
         ProxyApiKeyData mapping = proxyMapping(MAPPING_ID, true);
         keys.onSubscribe(mapping);
         try {
             assertEquals(401, proxyStatus("alpha"));
+            assertEquals(401, discoverWithKey("alpha").getResponse().getStatusCode().value());
             assertTrue(calls.isEmpty());
         } finally {
             keys.unSubscribe(mapping);
@@ -329,16 +346,66 @@ class AiVirtualModelHttpTest {
         ProxyApiKeyData mapping = proxyMapping(MAPPING_ID, true);
         keys.onSubscribe(mapping);
         try {
+            MockServerWebExchange list = discoverWithKey(null);
+            assertEquals(200, list.getResponse().getStatusCode().value());
+            assertEquals("no-store", list.getResponse().getHeaders().getCacheControl());
+            assertEquals("{\"object\":\"list\",\"data\":[{\"id\":\"assistant\",\"object\":\"model\",\"created\":0,\"owned_by\":\"shenyu\"}]}",
+                    list.getResponse().getBodyAsString().block(TIMEOUT));
+            assertTrue(terminals.isEmpty());
+            verifyNoInteractions(transport);
             assertEquals(200, proxyStatus(null));
             AgentRequestContext admitted = attempts.get(0).context();
             assertEquals("alpha", admitted.getTenant());
             assertEquals("subject", admitted.getSubject());
             assertEquals(MAPPING_ID, admitted.getApiKeyId());
             assertEquals(403, proxyStatus("beta"));
+            assertEquals(403, discoverWithKey("beta").getResponse().getStatusCode().value());
             keys.onSubscribe(proxyMapping(MAPPING_ID, false));
             assertEquals(401, proxyStatus(null));
+            assertEquals(401, discoverWithKey(null).getResponse().getStatusCode().value());
             assertEquals(List.of("b:/chat/completions:b-model:Bearer b-key"), calls);
             assertFalse(forwardedProxyKey.get());
+        } finally {
+            keys.unSubscribe(mapping);
+        }
+    }
+
+    @Test
+    void discoveryPublishesTheBoundIdentityToTheGatewayObservation() throws IOException {
+        publishBinding(1, "alpha");
+        CommonAiProxyApiKeyDataSubscriber keys = new CommonAiProxyApiKeyDataSubscriber();
+        ProxyApiKeyData mapping = proxyMapping(MAPPING_ID, true);
+        keys.onSubscribe(mapping);
+        try {
+            AiRequestObservation owner = new AiRequestObservation(terminals::add, new AgentRequestContext("request-id", "llm", "gateway", "rule"));
+            MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/v1/models").header(Constants.X_API_KEY, PROXY_KEY));
+            execute(exchange, null).contextWrite(context -> context.put(AiRequestObservation.REACTOR_KEY, owner)).block(TIMEOUT);
+            assertEquals(200, exchange.getResponse().getStatusCode().value());
+            assertEquals("alpha", owner.getContext().getTenant());
+            assertEquals("subject", owner.getContext().getSubject());
+            assertEquals(MAPPING_ID, owner.getContext().getApiKeyId());
+            assertTrue(terminals.isEmpty());
+            owner.finish(SignalType.ON_COMPLETE, 200);
+            assertEquals(0, terminals.get(0).attemptCount());
+            verifyNoInteractions(transport);
+        } finally {
+            keys.unSubscribe(mapping);
+        }
+    }
+
+    @Test
+    void mappingFromAnotherNamespaceCannotListOrChatWithAnInlineKey() throws IOException {
+        publishBinding(1, "alpha");
+        CommonAiProxyApiKeyDataSubscriber keys = new CommonAiProxyApiKeyDataSubscriber();
+        ProxyApiKeyData mapping = proxyMapping(MAPPING_ID, true);
+        mapping.setNamespaceId("other");
+        mapping.setRealApiKey("inline-key");
+        keys.onSubscribe(mapping);
+        try {
+            assertEquals(403, discoverWithKey("alpha").getResponse().getStatusCode().value());
+            assertEquals(403, proxyStatus("alpha"));
+            assertTrue(attempts.isEmpty());
+            verifyNoInteractions(transport);
         } finally {
             keys.unSubscribe(mapping);
         }
@@ -353,6 +420,7 @@ class AiVirtualModelHttpTest {
         try {
             keys.onSubscribe(proxyMapping("unbound-client-id", true));
             assertEquals(403, proxyStatus(null));
+            assertEquals(403, discoverWithKey(null).getResponse().getStatusCode().value());
             assertTrue(calls.isEmpty());
             assertTrue(prior.permits("alpha", ALIAS, "b"));
             publishBinding(2, "beta");
@@ -367,7 +435,11 @@ class AiVirtualModelHttpTest {
     }
 
     private void publishBinding(final long revision, final String tenant) throws IOException {
-        publish(revision, true, Map.of("b", 1), Map.of(MAPPING_ID, new AiModelRoutingPolicy.ProxyKeyIdentity(tenant, "subject")));
+        AiModelRoutingPolicy policy = new AiModelRoutingPolicy(revision, Map.of("a", target("a", "openai", first, true),
+                "b", target("b", "deepseek", second, true)), Map.of("alpha", Map.of(ALIAS, Map.of("b", 1)),
+                "beta", Map.of(ALIAS, Map.of("a", 1), "private", Map.of("a", 1))),
+                Map.of(MAPPING_ID, new AiModelRoutingPolicy.ProxyKeyIdentity(tenant, "subject")));
+        enableDiscovery(policy, Map.of("proxyEnabled", "true"));
     }
 
     private ProxyApiKeyData proxyMapping(final String id, final boolean enabled) {
@@ -380,6 +452,13 @@ class AiVirtualModelHttpTest {
                 .header(Constants.X_API_KEY, PROXY_KEY).header("X-Tenant-Id", "beta").body(CHAT));
         execute(exchange, trustedTenant).block(TIMEOUT);
         return exchange.getResponse().getStatusCode().value();
+    }
+
+    private MockServerWebExchange discoverWithKey(final String trustedTenant) {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/v1/models")
+                .header(Constants.X_API_KEY, PROXY_KEY).header("X-Tenant-Id", "beta"));
+        execute(exchange, trustedTenant).block(TIMEOUT);
+        return exchange;
     }
 
     @Test
@@ -580,15 +659,152 @@ class AiVirtualModelHttpTest {
         assertEquals("a", attempts.get(0).context().getModelRoute().targetId());
     }
 
-    private void publish(final long revision, final boolean secondEnabled, final Map<String, Integer> members) throws IOException {
-        publish(revision, secondEnabled, members, Map.of());
+    @Test
+    void modelDiscoveryListsOnlyGrantedAliasesWithoutDispatchingOrAdvancingThePool() throws IOException {
+        AiModelRoutingPolicy policy = new AiModelRoutingPolicy(1, Map.of("a", target("a", "openai", first, true),
+                "b", target("b", "deepseek", second, true)), Map.of("alpha", Map.of("zeta", Map.of("a", 1), ALIAS, Map.of("a", 1, "b", 2)),
+                "beta", Map.of("private", Map.of("b", 1))));
+        enableDiscovery(policy);
+        MockServerWebExchange exchange = discover("alpha");
+        assertEquals(200, exchange.getResponse().getStatusCode().value());
+        assertEquals(MediaType.APPLICATION_JSON, exchange.getResponse().getHeaders().getContentType());
+        assertEquals("no-store", exchange.getResponse().getHeaders().getCacheControl());
+        assertEquals("{\"object\":\"list\",\"data\":[{\"id\":\"assistant\",\"object\":\"model\",\"created\":0,\"owned_by\":\"shenyu\"},"
+                + "{\"id\":\"zeta\",\"object\":\"model\",\"created\":0,\"owned_by\":\"shenyu\"}]}", exchange.getResponse().getBodyAsString().block(TIMEOUT));
+        assertEquals("{\"object\":\"list\",\"data\":[]}", discover("unlisted").getResponse().getBodyAsString().block(TIMEOUT));
+        assertEquals(403, discover(null).getResponse().getStatusCode().value());
+        assertTrue(calls.isEmpty());
+        assertTrue(attempts.isEmpty());
+        assertTrue(terminals.isEmpty());
+        verifyNoInteractions(transport);
+        assertEquals(200, status(CHAT, "alpha"));
+        assertEquals(List.of("a:/v1/chat/completions:a-model:Bearer a-key"), calls);
     }
 
-    private void publish(final long revision, final boolean secondEnabled, final Map<String, Integer> members,
-                         final Map<String, AiModelRoutingPolicy.ProxyKeyIdentity> bindings) throws IOException {
+    @Test
+    void discoveryChecksProxyKeysWithoutStartingAnLlmObservation() throws IOException {
+        publish(1, true, Map.of("a", 1));
+        enableDiscovery(handler.scopedHandle(selector).getModelRouting(), Map.of("proxyEnabled", "true"));
+        assertEquals(401, discover("alpha").getResponse().getStatusCode().value());
+        AgentRuntimeMetrics metrics = mock(AgentRuntimeMetrics.class);
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/v1/models/")
+                .header(Constants.X_API_KEY, "discovery-key"));
+        exchange.getAttributes().put(AgentRuntimeMetrics.KEY, metrics);
+        AiProxyApiKeyCache keys = AiProxyApiKeyCache.getInstance();
+        keys.cache(ProxyApiKeyData.builder().id("id").selectorId(selector.getId()).proxyApiKey("discovery-key").realApiKey("key").enabled(true).build());
+        try {
+            execute(exchange, "alpha").block(TIMEOUT);
+            assertEquals(200, exchange.getResponse().getStatusCode().value());
+            assertTrue(terminals.isEmpty());
+            verifyNoInteractions(metrics, transport);
+        } finally {
+            keys.removeBySelectorId(selector.getId());
+        }
+    }
+
+    @Test
+    void discoveryUsesTheIdentityOfAnExistingGatewayObservation() throws IOException {
+        publish(1, true, Map.of("a", 1));
+        enableDiscovery(handler.scopedHandle(selector).getModelRouting());
+        AgentRequestContext identity = new AgentRequestContext("request-id", "llm", "gateway", "rule").withIdentity("alpha", "subject");
+        AiRequestObservation owner = new AiRequestObservation(terminals::add, identity);
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/v1/models"));
+        execute(exchange, null).contextWrite(context -> context.put(AiRequestObservation.REACTOR_KEY, owner)).block(TIMEOUT);
+        assertEquals(200, exchange.getResponse().getStatusCode().value());
+        assertEquals(ALIAS, JSON.readTree(exchange.getResponse().getBodyAsString().block(TIMEOUT)).at("/data/0/id").asText());
+        assertTrue(terminals.isEmpty());
+        owner.finish(SignalType.ON_COMPLETE, 200);
+        assertEquals(1, terminals.size());
+        assertEquals(0, terminals.get(0).attemptCount());
+        assertNotNull(terminals.get(0).downstreamFlushMillis());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void discoveryListsTextTargetsRegardlessOfStreamingDefault(final boolean stream) throws IOException {
+        AiModelRoutingPolicy.Target textOnly = new AiModelRoutingPolicy.Target("openai", "http://127.0.0.1:" + first.port(), "a-model",
+                "a", "v1", true, cooldownMillis, Set.of(OpenAiChat.NAME), Set.of("TEXT_INPUT", "TEXT_OUTPUT"));
+        AiModelRoutingPolicy policy = new AiModelRoutingPolicy(1, Map.of("a", textOnly), Map.of("alpha", Map.of(ALIAS, Map.of("a", 1))));
+        enableDiscovery(policy, Map.of("stream", stream));
+        assertEquals(ALIAS, JSON.readTree(discover("alpha").getResponse().getBodyAsString().block(TIMEOUT)).at("/data/0/id").asText());
+        assertEquals(400, status(CHAT.replace("\"messages\"", "\"stream\":true,\"messages\""), "alpha"));
+        verifyNoInteractions(transport);
+        assertEquals(200, status(CHAT.replace("\"messages\"", "\"stream\":false,\"messages\""), "alpha"));
+    }
+
+    @Test
+    void discoveryDistinguishesUnknownProtocolsFromEmptyResults() throws IOException {
+        publish(1, true, Map.of("a", 1));
+        AiModelRoutingPolicy policy = handler.scopedHandle(selector).getModelRouting();
+        enableDiscovery(policy, Map.of("protocol", "unknown"));
+        assertEquals(503, discover("alpha").getResponse().getStatusCode().value());
+        enableDiscovery(policy, Map.of("protocol", OpenAiResponses.NAME));
+        MockServerWebExchange exchange = discover("alpha");
+        assertEquals(200, exchange.getResponse().getStatusCode().value());
+        assertEquals("{\"object\":\"list\",\"data\":[]}", exchange.getResponse().getBodyAsString().block(TIMEOUT));
+        verifyNoInteractions(transport);
+    }
+
+    @Test
+    void modelDiscoveryHonorsPromptAndProtocolConstraints() throws IOException {
+        publish(1, true, Map.of("a", 1));
+        enableDiscovery(handler.scopedHandle(selector).getModelRouting());
+        MockServerWebExchange conflict = MockServerWebExchange.from(MockServerHttpRequest.get("/v1/models"));
+        conflict.getAttributes().put(Constants.AI_REQUIRED_CLIENT_PROTOCOL, OpenAiResponses.NAME);
+        execute(conflict, "alpha").block(TIMEOUT);
+        assertEquals(403, conflict.getResponse().getStatusCode().value());
+        MockServerWebExchange filtered = MockServerWebExchange.from(MockServerHttpRequest.get("/v1/models"));
+        AiPromptRequestFacts.Revision revision = new AiPromptRequestFacts.Revision("summary", "v1", "digest", "model-family", Map.of());
+        filtered.getAttributes().put(AiPromptRequestFacts.EXCHANGE_ATTRIBUTE, new AiPromptRequestFacts("orders", "alpha", revision, Set.of("b-model"), 1));
+        execute(filtered, "alpha").block(TIMEOUT);
+        assertEquals("{\"object\":\"list\",\"data\":[]}", filtered.getResponse().getBodyAsString().block(TIMEOUT));
+        assertTrue(calls.isEmpty());
+    }
+
+    @Test
+    void discoveryOnlyHandlesTheEnabledSelectorAndModelsPath() throws IOException {
+        publish(1, true, Map.of("a", 1));
+        assertEquals(400, discover("alpha").getResponse().getStatusCode().value());
+        AiModelRoutingPolicy policy = handler.scopedHandle(selector).getModelRouting();
+        enableDiscovery(policy);
+        final AiProxyHandle enabled = handler.scopedHandle(selector);
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/v1/models").body(CHAT));
+        execute(exchange, "alpha").block(TIMEOUT);
+        assertEquals(405, exchange.getResponse().getStatusCode().value());
+        assertEquals(Set.of(HttpMethod.GET), exchange.getResponse().getHeaders().getAllow());
+        MockServerWebExchange other = MockServerWebExchange.from(MockServerHttpRequest.get("/v1/models/extra"));
+        execute(other, "alpha").block(TIMEOUT);
+        assertEquals(400, other.getResponse().getStatusCode().value());
+        publish(1, true, Map.of("a", 1));
+        assertThrows(AiProxyException.class, () -> handler.routing(selector, enabled));
+        assertEquals(400, discover("alpha").getResponse().getStatusCode().value());
+        assertTrue(calls.isEmpty());
+    }
+
+    private MockServerWebExchange discover(final String tenant) {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/v1/models"));
+        execute(exchange, tenant).block(TIMEOUT);
+        return exchange;
+    }
+
+    private void enableDiscovery(final AiModelRoutingPolicy policy) throws IOException {
+        enableDiscovery(policy, Map.of());
+    }
+
+    private void enableDiscovery(final AiModelRoutingPolicy policy, final Map<String, Object> options) throws IOException {
+        Map<String, Object> settings = new HashMap<>(options);
+        settings.put("modelRouting", policy);
+        settings.put("modelDiscoveryEnabled", true);
+        selector.setHandle(JSON.writeValueAsString(settings));
+        sync.onSelectorSubscribe(selector);
+        await().atMost(TIMEOUT).ignoreExceptions().untilAsserted(() ->
+                assertEquals(policy, handler.routing(selector, handler.scopedHandle(selector)).policy()));
+    }
+
+    private void publish(final long revision, final boolean secondEnabled, final Map<String, Integer> members) throws IOException {
         AiModelRoutingPolicy policy = new AiModelRoutingPolicy(revision, Map.of("a", target("a", "openai", first, true),
-                "b", target("b", "deepseek", second, secondEnabled)), Map.of("alpha", Map.of(ALIAS, members), "beta", Map.of(ALIAS, Map.of("a", 1))), bindings);
-        selector.setHandle(JSON.writeValueAsString(bindings.isEmpty() ? Map.of("modelRouting", policy) : Map.of("modelRouting", policy, "proxyEnabled", "true")));
+                "b", target("b", "deepseek", second, secondEnabled)), Map.of("alpha", Map.of(ALIAS, members), "beta", Map.of(ALIAS, Map.of("a", 1))));
+        selector.setHandle(JSON.writeValueAsString(Map.of("modelRouting", policy)));
         sync.onSelectorSubscribe(selector);
         await().atMost(TIMEOUT).ignoreExceptions().untilAsserted(() ->
                 assertEquals(revision, handler.routing(selector, handler.scopedHandle(selector)).policy().revision()));
@@ -646,6 +862,7 @@ class AiVirtualModelHttpTest {
     }
 
     private MockServerWebExchange request(final String body) {
+        // Chat admission must ignore this caller-supplied tenant, including when trusted identity is missing.
         return MockServerWebExchange.from(MockServerHttpRequest.post("/models").header("X-Tenant-Id", "alpha").body(body));
     }
 

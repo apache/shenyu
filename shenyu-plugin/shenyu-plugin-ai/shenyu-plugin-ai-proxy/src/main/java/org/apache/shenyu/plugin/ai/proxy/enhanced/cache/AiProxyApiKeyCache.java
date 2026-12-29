@@ -44,6 +44,7 @@ public final class AiProxyApiKeyCache {
 
     private static final AiProxyApiKeyCache INSTANCE = new AiProxyApiKeyCache();
 
+    // Admin uses selector.id as a global primary key. Identity bindings also verify the mapping's namespace.
     private final Map<String, ProxyApiKeyData> dataMap = new ConcurrentHashMap<>();
 
     // Sync writers update both indexes together. Request lookups only read dataMap.

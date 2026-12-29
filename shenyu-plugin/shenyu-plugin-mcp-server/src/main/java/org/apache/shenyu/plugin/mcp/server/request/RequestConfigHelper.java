@@ -222,7 +222,9 @@ public class RequestConfigHelper {
                     }
                     String value = inputJson.get(key).getAsString();
                     value = value.replace("\"", "").trim();
-                    queryBuilder.append(key).append("=").append(UriUtils.encodeQueryParam(value, StandardCharsets.UTF_8));
+                    queryBuilder.append(key).append("=")
+                            // encodeQueryParam keeps a plus sign, which servers decode as a space
+                            .append(UriUtils.encodeQueryParam(value, StandardCharsets.UTF_8).replace("+", "%2B"));
                 }
             }
         }

@@ -52,7 +52,7 @@ class AiProxyKeyIdentityResolverTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"other,subject", "tenant,other", ",subject", "tenant,"})
+    @CsvSource({"other,subject", "tenant,other", ",subject", "tenant,", "' ',subject", "tenant,''", "'',''"})
     void rejectsAConflictingOrPartialTrustedIdentity(final String tenant, final String subject) {
         deny(current.withIdentity(tenant, subject));
     }

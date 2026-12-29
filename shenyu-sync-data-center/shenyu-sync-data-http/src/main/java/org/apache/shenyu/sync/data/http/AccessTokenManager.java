@@ -54,7 +54,7 @@ import javax.net.ssl.SSLException;
 /**
  * AccessTokenManager.
  */
-public class AccessTokenManager {
+public class AccessTokenManager implements AutoCloseable {
 
     public static final Logger LOG = LoggerFactory.getLogger(AccessTokenManager.class);
 
@@ -70,6 +70,12 @@ public class AccessTokenManager {
      * phase cannot grow with the number of configured admins the way a per server timeout would.
      */
     static final long DEFAULT_LOGIN_PHASE_TIMEOUT_MILLIS = TimeUnit.SECONDS.toMillis(90);
+
+    /**
+     * The shortest time between two logins that a rejected token causes. With several admins, one of
+     * them can keep rejecting a token that the others accept, and a new token would not help it.
+     */
+    static final long REJECTED_TOKEN_LOGIN_INTERVAL_MILLIS = TimeUnit.MINUTES.toMillis(5);
 
     private static final MediaType JSON_MEDIA_TYPE = MediaType.parse("application/json; charset=utf-8");
 
@@ -92,6 +98,11 @@ public class AccessTokenManager {
      * Last timestamp refresh security info from server.
      */
     private long lastRefreshTime;
+
+    /**
+     * Last timestamp a rejected token was discarded.
+     */
+    private long lastDiscardTime;
 
     /**
      * Time window to refresh security info in seconds.
@@ -182,6 +193,33 @@ public class AccessTokenManager {
                 return;
             }
         }
+    }
+
+    /**
+     * Discard a token that an admin rejected, for example because it was revoked, so the next refresh logs in again.
+     * This happens at most once per {@link #REJECTED_TOKEN_LOGIN_INTERVAL_MILLIS}.
+     *
+     * @param rejectedToken the token of the rejected request
+     */
+    public synchronized void discard(final String rejectedToken) {
+        // another request may have replaced the token in the meantime
+        if (Objects.isNull(rejectedToken) || !rejectedToken.equals(this.accessToken)) {
+            return;
+        }
+        final long now = System.currentTimeMillis();
+        if (now - this.lastDiscardTime < REJECTED_TOKEN_LOGIN_INTERVAL_MILLIS) {
+            return;
+        }
+        this.lastDiscardTime = now;
+        this.lastRefreshTime = 0;
+    }
+
+    /**
+     * Stop the periodic refresh of the access token.
+     */
+    @Override
+    public void close() {
+        this.executorService.shutdownNow();
     }
 
     /**

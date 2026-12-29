@@ -47,16 +47,13 @@ public final class AiProxyKeyIdentityResolver {
             throw denied();
         }
         AiModelRoutingPolicy.ProxyKeyIdentity configured = policy.proxyKeyIdentities().get(mapping.getId());
-        if (Objects.isNull(configured)) {
-            if (StringUtils.isAnyBlank(current.getTenant(), current.getSubject())) {
-                throw denied();
-            }
-            return current;
-        }
-        if (Objects.isNull(current.getTenant()) && Objects.isNull(current.getSubject())) {
+        if (Objects.nonNull(configured) && Objects.isNull(current.getTenant()) && Objects.isNull(current.getSubject())) {
             return current.withIdentity(configured.tenant(), configured.subject());
         }
-        if (!configured.tenant().equals(current.getTenant()) || !configured.subject().equals(current.getSubject())) {
+        if (StringUtils.isAnyBlank(current.getTenant(), current.getSubject())) {
+            throw denied();
+        }
+        if (Objects.nonNull(configured) && (!configured.tenant().equals(current.getTenant()) || !configured.subject().equals(current.getSubject()))) {
             throw denied();
         }
         return current;
