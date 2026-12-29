@@ -45,6 +45,8 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.util.annotation.NonNull;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -53,6 +55,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.zip.GZIPInputStream;
 
 /**
  * ModifyResponse plugin.
@@ -99,6 +102,7 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
         public Mono<Void> writeWith(@NonNull final Publisher<? extends DataBuffer> body) {
             // Header rules can replace the charset before the first upstream buffer arrives.
             final String upstreamType = getHeaders().getFirst(HttpHeaders.CONTENT_TYPE);
+            final boolean gzip = "gzip".equalsIgnoreCase(getHeaders().getFirst(HttpHeaders.CONTENT_ENCODING));
             modifyResponseHeadersAndStatus();
             if (!hasBodyModifications()) {
                 return super.writeWith(body);
@@ -110,14 +114,14 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
                 } finally {
                     DataBufferUtils.release(buffer);
                 }
-                return rewriteBody(bytes, upstreamType);
+                return rewriteBody(bytes, upstreamType, gzip);
             });
         }
 
-        private Mono<Void> rewriteBody(final byte[] bytes, final String upstreamType) {
+        private Mono<Void> rewriteBody(final byte[] bytes, final String upstreamType, final boolean gzip) {
             final String modified;
             try {
-                String input = inputCharset(upstreamType).newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+                String input = inputCharset(upstreamType).newDecoder().decode(ByteBuffer.wrap(gzip ? gunzip(bytes) : bytes)).toString();
                 modified = modifyBody(input);
             } catch (Exception ex) {
                 if (isJsonResponse()) {
@@ -125,8 +129,18 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
                 }
                 return super.writeWith(Mono.just(bufferFactory().wrap(bytes)));
             }
+            if (gzip) {
+                // The rewritten body is sent without compression.
+                getHeaders().remove(HttpHeaders.CONTENT_ENCODING);
+            }
             // Removing an absent header must still allow the framework default.
             return WebFluxResultUtils.rewrittenResult(exchange, modified, Objects.isNull(upstreamType));
+        }
+
+        private static byte[] gunzip(final byte[] bytes) throws IOException {
+            try (GZIPInputStream input = new GZIPInputStream(new ByteArrayInputStream(bytes))) {
+                return input.readAllBytes();
+            }
         }
 
         private Charset inputCharset(final String upstreamType) {

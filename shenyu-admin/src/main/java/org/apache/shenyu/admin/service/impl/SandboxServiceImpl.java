@@ -223,7 +223,7 @@ public class SandboxServiceImpl implements SandboxService {
      * path-with-query of the URL {@code requestCall} actually sends. The dispatch happens
      * before the http method applies: uploads always POST to the url with the form in the
      * multipart body, a JSON Content-Type sends the bare url with the form as the JSON body,
-     * and only the form-encoded GET/HEAD branch appends the form map as query parameters —
+     * and only the form-encoded GET/HEAD/OPTIONS branch appends the form map as query parameters —
      * {@code VersionTwoSignProvider} hashes the path-with-query of the received request, so
      * the target must match branch by branch.
      */
@@ -232,7 +232,8 @@ public class SandboxServiceImpl implements SandboxService {
                                                      final HttpUtils.HTTPMethod httpMethod) {
         boolean formBecomesQuery = files.isEmpty()
                 && !HttpUtils.isJsonRequest(header)
-                && (httpMethod == HttpUtils.HTTPMethod.GET || httpMethod == HttpUtils.HTTPMethod.HEAD);
+                && (httpMethod == HttpUtils.HTTPMethod.GET || httpMethod == HttpUtils.HTTPMethod.HEAD
+                || httpMethod == HttpUtils.HTTPMethod.OPTIONS);
         HttpUrl effectiveUrl = HttpUtils.buildHttpUrl(uriComponents.toUriString(), formBecomesQuery ? reqParams : null);
         String pathWithQuery = StringUtils.isEmpty(effectiveUrl.encodedQuery())
                 ? effectiveUrl.encodedPath()
@@ -260,7 +261,7 @@ public class SandboxServiceImpl implements SandboxService {
                 Constants.TIMESTAMP, timestamp));
         String base64Parameters = Base64.getEncoder().encodeToString(parameters.getBytes(StandardCharsets.UTF_8));
         // mirrors VersionTwoSignProvider: parameters + the path-with-query of the request
-        // as it is actually sent (HttpUtils appends the form map as query for GET/HEAD)
+        // as it is actually sent (HttpUtils appends the form map as query for GET/HEAD/OPTIONS)
         String signData = base64Parameters + pathWithQuery;
         String sign = SignUtils.sign(SignUtils.SIGN_MD5, secureKey, signData).toUpperCase();
         Map<String, String> headers = new HashMap<>();

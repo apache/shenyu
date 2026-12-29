@@ -316,7 +316,8 @@ public final class HttpRouteTimeoutRoutingTest {
     }
 
     private void configure(final String request, final String backend) {
-        // Each timeout scenario reuses the same backend. Previous retries may have opened its breaker.
+        // Since #8253, each failed retry attempt charges UpstreamCircuitBreaker (default threshold 3),
+        // so isolate each reconfigured timeout scenario from breaker state opened by the previous sub-case.
         UpstreamCircuitBreaker.getInstance().resetSelector(id);
         JsonObject route = JsonParser.parseString("""
                 {"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"test","namespace":"ns"},
