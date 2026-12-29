@@ -44,6 +44,8 @@ import org.apache.shenyu.plugin.mcp.server.holder.ShenyuMcpExchangeHolder;
 import org.apache.shenyu.plugin.mcp.server.session.McpSessionHelper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -150,6 +152,20 @@ class ShenyuStreamableHttpServerTransportProviderTest {
         assertEquals(HttpStatus.OK, response.statusCode());
         String allowHeaders = response.headers().getFirst("Access-Control-Allow-Headers");
         assertTrue(allowHeaders.toLowerCase(Locale.ROOT).contains("xrequest"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"2025-03-26", "2025-06-18", "2025-11-25"})
+    void testInitializeAnswersWithTheRequestedProtocolVersion(final String version) {
+        ShenyuStreamableHttpServerTransportProvider provider = providerWithRealSessions();
+
+        MockServerHttpResponse response = performRequest(provider, postRequest(INITIALIZE_REQUEST_BODY.replace("2025-03-26", version), null));
+
+        String body = response.getBodyAsString().block();
+        assertEquals(HttpStatus.OK, response.getStatusCode(), body);
+        assertNotNull(body);
+        assertTrue(body.contains("\"protocolVersion\":\"" + version + "\""), body);
+        assertNotNull(response.getHeaders().getFirst(SESSION_ID_HEADER));
     }
 
     /**

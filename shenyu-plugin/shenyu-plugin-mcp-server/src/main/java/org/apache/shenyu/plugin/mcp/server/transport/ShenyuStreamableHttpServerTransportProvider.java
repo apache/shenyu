@@ -97,6 +97,7 @@ public class ShenyuStreamableHttpServerTransportProvider implements McpServerTra
      */
     private static final java.util.Set<String> SUPPORTED_PROTOCOL_VERSIONS = java.util.Set.of(
             DEFAULT_PROTOCOL_VERSION,
+            "2025-06-18",
             "2025-11-25"
     );
 
