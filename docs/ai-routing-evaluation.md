@@ -39,7 +39,7 @@ and decision criteria first. Record the following under one report ID.
   gateway revision, generation settings, concurrency, timeout, retry and
   repair budgets. Disable caching or report hits and misses separately.
 - Minimum paired sample size per group, feedback cutoff, quality and format
-  floors, maximum regressions by class, refusal and degradation limits,
+  floors, maximum regressions by class, policy refusal and degradation limits,
   selection time budget, end-to-end latency ceiling and required savings.
 
 Replay the same held-out IDs in both arms, alternating order across runs.
@@ -57,24 +57,38 @@ with the right category. Each cost expression sums the actual calls.
 | --- | --- | --- | ---: | --- | ---: |
 | 1 | billing | pass | 2 | pass | 1 |
 | 2 | account | wrong category | 2 | pass after repair | 1 + 1 |
-| 3 | shipping | pass | 2 | refused | 0 |
+| 3 | shipping | pass | 2 | policy refusal | 0 |
 | 4 | billing | pass | 2 | degraded | 1 |
 | 5 | account | pass after fallback | 1 + 2 | pass | 1 |
-| 6 | shipping | refused | 0 | refused | 0 |
+| 6 | shipping | policy refusal | 0 | policy refusal | 0 |
 
-In row 2, B needed a second generation to fix invalid JSON. Count the
-initial format failure as well as the final pass. In row 5, A's primary
-failed. Fallback succeeded, so record one task success and two attempts.
-Row 3 illustrates a false refusal by B. In row 6 neither arm has an
-eligible target. Both refusals by B happen before any billable call.
-Row 4 assumes explicit permission for a below-threshold local answer.
+A **policy refusal** means the policy chose to serve no answer. Keep
+the ticket in the full cohort. B declines a serviceable ticket in row 3.
+Neither arm has an eligible target in row 6. These decisions incur no
+billable calls here. A [local refusal](ai-proxy-local-refusal.md) occurs
+when the transport rejects an unsendable request before registering
+an upstream attempt.
+
+In this example, subtract policy refusals and degraded answers from all
+tickets to get the non-degraded answer count. A's five answers include
+the wrong category in row 2. B's three exclude the permitted degraded
+answer in row 4.
+
+Check JSON format on all answers, including degraded ones, before and
+after any repair. Only B's initial answer in row 2 fails this check.
+A second generation fixes its JSON. A's wrong category is valid JSON.
+In row 5, A's primary fails without producing an answer. Its fallback
+produces valid JSON, so count one answer and two attempts.
 
 | Measure | A | B |
 | --- | ---: | ---: |
 | Passes / all tickets | 4/6 | 3/6 |
-| Refusals / all tickets | 1/6 | 2/6 |
+| Incorrect answers / all tickets | 1/6 | 0/6 |
+| Policy refusals / all tickets | 1/6 | 2/6 |
 | Degraded answers / all tickets | 0/6 | 1/6 |
 | Passes / non-degraded answers | 4/5 | 3/3 |
+| Valid JSON before repair / all answers | 5/5 | 3/4 |
+| Valid JSON after repair / all answers | 5/5 | 4/4 |
 | Total cost | 11 | 5 |
 | Cost per pass | 2.75 | 1.67 |
 
@@ -89,7 +103,7 @@ Six examples cannot establish production savings.
 
 - Keep the full incoming cohort in the operator's environment. Pair by
   opaque case ID and run, never by response order. Report eligible, sampled,
-  evaluated and missing counts. A missing observation is not a refusal.
+  evaluated and missing counts. Separate missing data from policy refusals.
   Use [opt-in samples and feedback](../shenyu-plugin/shenyu-plugin-ai/AI_EVALUATION_SAMPLES.md)
   for metadata. The operator scores content locally. Do not log bodies or
   infer correctness from HTTP status. Separate pending, late and absent
@@ -107,7 +121,7 @@ Six examples cannot establish production savings.
   establish safety.
 - Measure selection time separately. Compare request start to final
   outcome including retries and repairs. Publish P50/P95/P99 by outcome
-  and cache group so fast refusals do not mask slow completions. Leave
+  and cache group so fast policy refusals do not mask slow completions. Leave
   TTFT and TPOT unavailable when only total duration is observed.
 
 ## Decide whether to proceed
