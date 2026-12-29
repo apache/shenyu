@@ -18,13 +18,10 @@
 package org.apache.shenyu.common.concurrent;
 
 import java.lang.instrument.Instrumentation;
+import java.util.concurrent.TimeUnit;
 
 /**
  * MemoryLimitedTaskQueue in the {@link org.apache.shenyu.common.concurrent.ShenyuThreadPoolExecutor}.
- * It offer a task if the executor's submittedTaskCount less than currentPoolThreadSize
- * or the currentPoolThreadSize more than executor's maximumPoolSize.
- * That can make the executor create new worker
- * when the task num is bigger than corePoolSize but less than maximumPoolSize.
  */
 public class MemoryLimitedTaskQueue<R extends Runnable> extends MemoryLimitedLinkedBlockingQueue<Runnable> implements TaskQueue<Runnable> {
 
@@ -51,7 +48,20 @@ public class MemoryLimitedTaskQueue<R extends Runnable> extends MemoryLimitedLin
     }
 
     @Override
+    public Runnable take() throws InterruptedException {
+        return ShenyuThreadPoolExecutor.awaitTask(getExecutor(), super::take);
+    }
+
+    @Override
+    public Runnable poll(final long timeout, final TimeUnit unit) throws InterruptedException {
+        return ShenyuThreadPoolExecutor.awaitTask(getExecutor(), () -> super.poll(timeout, unit));
+    }
+
+    @Override
     public boolean offer(final Runnable runnable) {
+        if (getExecutor() instanceof ShenyuThreadPoolExecutor pool) {
+            return pool.offerTask(this, runnable);
+        }
         return TaskQueue.super.offer(runnable);
     }
 

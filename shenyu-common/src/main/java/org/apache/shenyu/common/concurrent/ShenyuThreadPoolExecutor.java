@@ -32,6 +32,8 @@ public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements Eage
 
     private final LongAdder rejectedCount = new LongAdder();
 
+    private final WorkerHandoffs handoffs = new WorkerHandoffs();
+
     public ShenyuThreadPoolExecutor(final int corePoolSize,
                                     final int maximumPoolSize,
                                     final long keepAliveTime,
@@ -44,6 +46,49 @@ public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements Eage
                 unwrapHandler(Objects.requireNonNull(handler, "handler must not be null")),
                 rejectedCount));
         workQueue.setExecutor(this);
+    }
+
+    static Runnable awaitTask(final EagerExecutorService executor, final TaskWait wait) throws InterruptedException {
+        if (!(executor instanceof ShenyuThreadPoolExecutor pool)) {
+            return wait.await();
+        }
+        pool.handoffs.beginWait();
+        Runnable task = null;
+        try {
+            task = wait.await();
+            return task;
+        } finally {
+            pool.handoffs.endWait(Objects.nonNull(task));
+        }
+    }
+
+    boolean offerTask(final TaskQueue<Runnable> queue, final Runnable task) {
+        if (getPoolSize() >= getMaximumPoolSize()) {
+            return queue.doOffer(task);
+        }
+        // Keep the reservation through dequeue, when the task is already invisible to size()
+        // but the worker can still be missing from getActiveCount().
+        if (!handoffs.reserve(queue.size())) {
+            return false;
+        }
+        boolean offered = false;
+        try {
+            offered = queue.doOffer(task);
+            return offered;
+        } finally {
+            if (!offered) {
+                handoffs.release();
+            }
+        }
+    }
+
+    @Override
+    public boolean remove(final Runnable task) {
+        if (!super.remove(task)) {
+            return false;
+        }
+        handoffs.release();
+        return true;
     }
 
     /**
@@ -104,6 +149,44 @@ public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements Eage
             return countingHandler.delegate;
         }
         return handler;
+    }
+
+    @FunctionalInterface
+    interface TaskWait {
+        Runnable await() throws InterruptedException;
+    }
+
+    // Only protect the counts. Queue operations and rejection handlers run outside this lock.
+    private static final class WorkerHandoffs {
+
+        private int waiting;
+
+        private int reserved;
+
+        synchronized void beginWait() {
+            waiting++;
+        }
+
+        synchronized boolean reserve(final int queued) {
+            if (waiting <= Math.max(queued, reserved)) {
+                return false;
+            }
+            reserved++;
+            return true;
+        }
+
+        synchronized void endWait(final boolean received) {
+            waiting--;
+            if (received || reserved > waiting) {
+                release();
+            }
+        }
+
+        synchronized void release() {
+            if (reserved > 0) {
+                reserved--;
+            }
+        }
     }
 
     private static final class CountingRejectedExecutionHandler implements RejectedExecutionHandler {
