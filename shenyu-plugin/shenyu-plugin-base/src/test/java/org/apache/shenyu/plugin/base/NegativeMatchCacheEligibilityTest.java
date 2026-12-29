@@ -89,7 +89,7 @@ class NegativeMatchCacheEligibilityTest {
         BaseDataCache.getInstance().cacheSelectData(dynamic);
 
         execute(false);
-        assertNull(MatchDataCache.getInstance().obtainSelectorData(PLUGIN, "/x"));
+        assertNull(MatchDataCache.getInstance().obtainSelectorData(PLUGIN, selectorCacheKey()));
         assertNull(plugin.selector);
 
         execute(true);
@@ -105,7 +105,7 @@ class NegativeMatchCacheEligibilityTest {
         BaseDataCache.getInstance().cacheRuleData(dynamic);
 
         execute(false);
-        assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", "/x"));
+        assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", ruleCacheKey()));
         assertNull(plugin.rule);
 
         execute(true);
@@ -126,8 +126,8 @@ class NegativeMatchCacheEligibilityTest {
         BaseDataCache.getInstance().cacheRuleData(secondRule);
 
         execute(true);
-        assertNotNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN, first.getId(), "/x"));
-        assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN, second.getId(), "/x"));
+        assertNotNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN, first.getId(), ruleCacheKey()));
+        assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN, second.getId(), ruleCacheKey()));
 
         execute(false);
         assertSame(secondRule, plugin.rule);
@@ -146,7 +146,7 @@ class NegativeMatchCacheEligibilityTest {
 
             clock.set(predicateFalse(operator, boundary));
             execute(false);
-            assertNull(MatchDataCache.getInstance().obtainSelectorData(PLUGIN, "/x"));
+            assertNull(MatchDataCache.getInstance().obtainSelectorData(PLUGIN, selectorCacheKey()));
             assertNull(plugin.selector);
 
             clock.set(predicateTrue(operator, boundary));
@@ -170,7 +170,7 @@ class NegativeMatchCacheEligibilityTest {
 
             clock.set(predicateFalse(operator, boundary));
             execute(false);
-            assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", "/x"));
+            assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", ruleCacheKey()));
             assertNull(plugin.rule);
 
             clock.set(predicateTrue(operator, boundary));
@@ -185,7 +185,7 @@ class NegativeMatchCacheEligibilityTest {
 
         execute(false);
 
-        SelectorData cached = MatchDataCache.getInstance().obtainSelectorData(PLUGIN, "/x");
+        SelectorData cached = MatchDataCache.getInstance().obtainSelectorData(PLUGIN, selectorCacheKey());
         assertNotNull(cached);
         assertNull(cached.getId());
     }
@@ -197,7 +197,7 @@ class NegativeMatchCacheEligibilityTest {
 
         execute(false);
 
-        RuleData cached = MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", "/x");
+        RuleData cached = MatchDataCache.getInstance().obtainRuleData(PLUGIN, "selector", ruleCacheKey());
         assertNotNull(cached);
         assertNull(cached.getId());
     }
@@ -254,6 +254,26 @@ class NegativeMatchCacheEligibilityTest {
         BaseDataCache.getInstance().cleanRuleData();
         MatchDataCache.getInstance().cleanSelectorData();
         MatchDataCache.getInstance().cleanRuleDataData();
+    }
+
+    /**
+     * The path part of the match cache key of a rule, which carries the configuration
+     * generation. The selector id is added by the cache itself, so the path part is
+     * the same as the selector key.
+     *
+     * @return the path part of the cache key
+     */
+    private String ruleCacheKey() {
+        return selectorCacheKey();
+    }
+
+    /**
+     * The match cache key of the selector, which carries the configuration generation.
+     *
+     * @return the cache key
+     */
+    private String selectorCacheKey() {
+        return BaseDataCache.getInstance().getVersion() + ":/x";
     }
 
     private static final class RecordingPlugin extends AbstractShenyuPlugin {

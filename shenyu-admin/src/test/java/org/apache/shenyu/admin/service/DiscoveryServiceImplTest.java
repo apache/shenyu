@@ -1179,6 +1179,18 @@ public final class DiscoveryServiceImplTest {
     }
 
     @Test
+    public void testUpdateRejectsAPlaceholderNextToARestoredCredential() {
+        DiscoveryDO existing = DiscoveryDO.builder().id("d1").discoveryType("nacos").props("{\"password\":\"secret\"}").build();
+        when(discoveryMapper.selectById("d1")).thenReturn(existing);
+        DiscoveryDTO dto = new DiscoveryDTO();
+        dto.setId("d1");
+        dto.setProps("{\"password\":\"******\",\"token\":\"******\"}");
+        assertThrows(org.apache.shenyu.admin.exception.DiscoveryCredentialPlaceholderException.class,
+                () -> discoveryService.createOrUpdate(dto));
+        verify(discoveryMapper, never()).updateSelective(any());
+    }
+
+    @Test
     public void testFindDiscoveryHandlerWhenSelectorIsNotBound() {
         assertNull(discoveryService.findDiscoveryHandlerBySelectorId("unbound"));
         verify(discoveryHandlerMapper).selectBySelectorId("unbound");

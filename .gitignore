@@ -54,3 +54,7 @@ Thumbs.db
 # local worktrees
 .worktrees/
 .gitnexus
+
+# python cache
+__pycache__/
+*.pyc

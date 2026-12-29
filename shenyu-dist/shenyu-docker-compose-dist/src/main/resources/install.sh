@@ -72,12 +72,12 @@ echo "Downloading mysql-connector.jar ..."
 printf '\n'
 echo "Downloading shenyu-admin configuration ..."
 (cd shenyu-admin/conf/ && curl -OOOO https://raw.githubusercontent.com/apache/shenyu/${version}/shenyu-admin/src/main/resources/{application-mysql.yml,application.yml,application-h2.yml,application-pg.yml})
-(cd shenyu-admin/conf/ && curl -O https://raw.githubusercontent.com/apache/shenyu/${version}/shenyu-dist/shenyu-admin-dist/src/main/resources/logback.xml)
+(cd shenyu-admin/conf/ && curl -O https://raw.githubusercontent.com/apache/shenyu/${version}/shenyu-dist/shenyu-admin-dist/docker/logback.xml)
 
 printf '\n'
 echo "Downloading shenyu-bootstrap configuration ..."
 (cd shenyu-bootstrap/conf/ && curl -O https://raw.githubusercontent.com/apache/shenyu/${version}/shenyu-bootstrap/src/main/resources/application.yml)
-(cd shenyu-bootstrap/conf/ && curl -O https://raw.githubusercontent.com/apache/shenyu/${version}/shenyu-dist/shenyu-bootstrap-dist/src/main/resources/logback.xml)
+(cd shenyu-bootstrap/conf/ && curl -O https://raw.githubusercontent.com/apache/shenyu/${version}/shenyu-dist/shenyu-bootstrap-dist/docker/logback.xml)
 
 printf '\n'
 echo "Next steps? Please modify the configuration in ./shenyu-${version}"

@@ -44,6 +44,8 @@ import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.common.utils.SignUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.LoggerFactory;
@@ -282,6 +284,35 @@ final class SandboxServiceImplTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({
+        "PATCH, application/x-www-form-urlencoded, /proxy, status=paid",
+        "PATCH, application/json, /proxy, '{\"status\":\"paid\"}'",
+        "OPTIONS, application/x-www-form-urlencoded, /proxy?status=paid, ''",
+        "OPTIONS, application/json, /proxy, ''"
+    })
+    void requestProxyGatewayShouldSendPatchAndOptions(final String method, final String contentType, final String target, final String body) throws IOException {
+        RecordingServer server = startRecordingServer("ok");
+        when(shenyuDictService.list(anyString())).thenReturn(Collections.singletonList(buildDict(server.port)));
+        when(appAuthService.findByAppKey(TEST_APP_KEY)).thenReturn(new AppAuthDO(TEST_APP_KEY, TEST_APP_SECRET, true, true, null, null, null, null));
+        ProxyGatewayDTO dto = buildProxyGatewayDTO(server.port);
+        dto.setHttpMethod(method);
+        dto.setHeaders(Collections.singletonMap("Content-Type", contentType));
+        dto.setBizParam(Collections.singletonMap("status", "paid"));
+        dto.setAppKey(TEST_APP_KEY);
+        dto.setSignVersion("2.0.0");
+        try {
+            new SandboxServiceImpl(appAuthService, shenyuDictService).requestProxyGateway(dto, new MockHttpServletRequest(), new MockHttpServletResponse());
+
+            assertEquals(method, server.method);
+            assertEquals(target, server.requestTarget);
+            assertEquals(body, server.body);
+            assertSignatureMatchesReceivedTarget(server);
+        } finally {
+            server.stop();
+        }
+    }
+
     private void assertSignatureMatchesReceivedTarget(final RecordingServer server) {
         String authorization = server.headers.get(Constants.SHENYU_AUTHORIZATION.toLowerCase());
         assertThat(authorization).isNotNull();
@@ -344,6 +375,8 @@ final class SandboxServiceImplTest {
         RecordingServer recording = new RecordingServer(server.getAddress().getPort(), server);
         server.createContext("/proxy", exchange -> {
             recording.requestTarget = exchange.getRequestURI().toString();
+            recording.method = exchange.getRequestMethod();
+            recording.body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             // header-name case is not stable across client/server stacks: record lowercase
             exchange.getRequestHeaders().forEach((name, values) -> recording.headers.put(name.toLowerCase(), String.join(",", values)));
             try {
@@ -368,6 +401,10 @@ final class SandboxServiceImplTest {
         private final Map<String, String> headers = new ConcurrentHashMap<>();
 
         private volatile String requestTarget;
+
+        private volatile String method;
+
+        private volatile String body;
 
         RecordingServer(final int port, final HttpServer server) {
             this.port = port;
