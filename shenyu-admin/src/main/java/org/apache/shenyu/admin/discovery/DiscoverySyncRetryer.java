@@ -133,6 +133,18 @@ public class DiscoverySyncRetryer {
     }
 
     /**
+     * Apply the same retry policy to a registration failure during a batch sync.
+     *
+     * @param discoveryId failed discovery
+     * @param failure client or watch registration failure
+     */
+    public void retryIfTransient(final String discoveryId, final RuntimeException failure) {
+        if (shouldRetry(discoveryId, failure)) {
+            retryLater(Collections.singleton(discoveryId));
+        }
+    }
+
+    /**
      * Retry a pending discovery immediately.
      *
      * @param discoveryId discovery id
@@ -183,17 +195,22 @@ public class DiscoverySyncRetryer {
     private boolean synchronize(final String discoveryId) {
         try {
             return synchronizer.trySync(discoveryId);
-        } catch (ShenyuAdminException e) {
-            LOG.error("shenyu discovery {} is not configured correctly, stop retrying", discoveryId, e);
-            return true;
-        } catch (ShenyuException | NestedRuntimeException e) {
-            // the registry, or the database, is not available
-            LOG.warn("shenyu discovery {} cannot be synchronized yet: {}", discoveryId, e.getMessage());
-            return false;
         } catch (RuntimeException e) {
-            LOG.error("shenyu discovery {} cannot be synchronized, stop retrying", discoveryId, e);
+            return !shouldRetry(discoveryId, e);
+        }
+    }
+
+    private boolean shouldRetry(final String discoveryId, final RuntimeException failure) {
+        if (failure instanceof ShenyuAdminException) {
+            LOG.error("shenyu discovery {} is not configured correctly, stop retrying", discoveryId, failure);
+            return false;
+        }
+        if (failure instanceof ShenyuException || failure instanceof NestedRuntimeException) {
+            LOG.warn("shenyu discovery {} cannot be synchronized yet: {}", discoveryId, failure.getMessage());
             return true;
         }
+        LOG.error("shenyu discovery {} cannot be synchronized, stop retrying", discoveryId, failure);
+        return false;
     }
 
     private void keepPending(final String discoveryId, final int failedAttempts) {

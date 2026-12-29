@@ -20,6 +20,7 @@ package org.apache.shenyu.admin.service.impl;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.util.concurrent.Striped;
+import com.google.gson.JsonParseException;
 import jakarta.annotation.PreDestroy;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -499,15 +500,33 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         lock.lock();
         try {
             DiscoveryProcessor discoveryProcessor = discoveryProcessorHolder.chooseProcessor(d.getDiscoveryType());
-            discoveryProcessor.createDiscovery(d);
+            try {
+                discoveryProcessor.createDiscovery(d);
+            } catch (RuntimeException ex) {
+                handleRegistrationFailure(d, ex);
+                return;
+            }
             discoveryProcessor.setRecoveryListener(d.getId(), () -> syncRetryer.retryNow(d.getId()));
             forEachSelector(d, (discoveryHandlerDTO, proxySelectorDTO) -> {
-                discoveryProcessor.createProxySelector(discoveryHandlerDTO, proxySelectorDTO);
+                try {
+                    discoveryProcessor.createProxySelector(discoveryHandlerDTO, proxySelectorDTO);
+                } catch (ShenyuException | JsonParseException ex) {
+                    handleRegistrationFailure(d, ex);
+                    return;
+                }
                 discoveryProcessor.fetchAll(discoveryHandlerDTO, proxySelectorDTO);
             });
         } finally {
             lock.unlock();
         }
+    }
+
+    private void handleRegistrationFailure(final DiscoveryDO discovery, final RuntimeException failure) {
+        if (!DiscoveryMode.EUREKA.name().equalsIgnoreCase(discovery.getDiscoveryType())) {
+            throw failure;
+        }
+        // A failed Eureka registration must not roll back other discoveries in the caller's transaction.
+        syncRetryer.retryIfTransient(discovery.getId(), failure);
     }
 
     private void forEachSelector(final DiscoveryDO d, final BiConsumer<DiscoveryHandlerDTO, ProxySelectorDTO> action) {

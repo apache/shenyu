@@ -46,6 +46,8 @@ import org.apache.shenyu.registry.api.event.ChangedEventListener;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mybatis.spring.SqlSessionFactoryBean;
 import org.mybatis.spring.SqlSessionTemplate;
@@ -55,6 +57,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.annotation.EnableTransactionManagement;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -65,6 +69,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -159,11 +164,7 @@ class EurekaDiscoveryRecoveryTest {
     @Test
     void failedWatchDoesNotPreventRecoveryOfAnotherNamespace() throws Exception {
         persistSelector();
-        jdbc.update("INSERT INTO discovery (id, discovery_name, discovery_level, plugin_name, namespace_id, discovery_type, server_list, props) "
-                + "VALUES ('second', 'shipping', '1', 'tcp', 'shipping', 'eureka', 'http://localhost:8761/eureka/', '{}')");
-        jdbc.update("INSERT INTO proxy_selector (id, name, plugin_name, type, forward_port, namespace_id) VALUES ('proxy', 'shipping', 'tcp', 'tcp', 10000, 'shipping')");
-        jdbc.update("INSERT INTO discovery_handler (id, discovery_id, handler, listener_node) VALUES ('other', 'second', '{}', 'shipping')");
-        jdbc.update("INSERT INTO discovery_rel (id, plugin_name, discovery_handler_id, proxy_selector_id) VALUES ('r2', 'tcp', 'other', 'proxy')");
+        persistShippingProxy("shipping");
         ShenyuInstanceRegisterRepository provider = mock(ShenyuInstanceRegisterRepository.class);
         repositoryLoader.stubRepositories("eureka", provider);
         doThrow(new ShenyuException("registry unavailable")).when(provider).watchInstances(eq(SERVICE), any());
@@ -175,6 +176,79 @@ class EurekaDiscoveryRecoveryTest {
             assertEquals(1, context.getBean(APDiscoveryProcessor.class).watchCount());
             assertEquals(List.of("127.0.0.1:9090"), jdbc.queryForList("SELECT upstream_url FROM discovery_upstream WHERE namespace_id = 'shipping'", String.class));
         });
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void namespaceSyncCommitsHealthySelectorAndRetriesOnlyFailedDiscovery(final boolean failInit) throws Exception {
+        persistSelector();
+        ShenyuInstanceRegisterRepository healthy = mock(ShenyuInstanceRegisterRepository.class);
+        ShenyuInstanceRegisterRepository shipping = mock(ShenyuInstanceRegisterRepository.class);
+        when(healthy.selectInstances(SERVICE)).thenReturn(List.of(new InstanceEntity(SERVICE, "127.0.0.1", 8080)),
+                List.of(new InstanceEntity(SERVICE, "127.0.0.1", 8081)));
+        when(shipping.selectInstances("shipping")).thenReturn(List.of(new InstanceEntity("shipping", "127.0.0.1", 9091)));
+        ShenyuInstanceRegisterRepository failed = mock(ShenyuInstanceRegisterRepository.class);
+        if (failInit) {
+            repositoryLoader.stubRepositories("eureka", healthy, failed, shipping);
+            doThrow(new ShenyuException("client unavailable")).when(failed).init(any());
+        } else {
+            repositoryLoader.stubRepositories("eureka", healthy, shipping);
+            doThrow(new ShenyuException("watch unavailable")).doNothing().when(shipping).watchInstances(eq("shipping"), any());
+        }
+        standaloneAdmin().run(context -> {
+            DiscoveryService service = context.getBean(DiscoveryService.class);
+            service.startEurekaDiscovery(false);
+            persistShippingProxy(NAMESPACE);
+            jdbc.update("INSERT INTO discovery_upstream (id, discovery_handler_id, namespace_id, upstream_url, upstream_status, weight) "
+                    + "VALUES ('stored', 'other', ?, '127.0.0.1:9090', 0, 50)", NAMESPACE);
+            service.syncDataByNamespaceId(NAMESPACE);
+            assertEquals(List.of("127.0.0.1:8081"), upstreams());
+            assertEquals(List.of("127.0.0.1:9090"), shippingUpstreams());
+            if (failInit) {
+                verify(failed).close();
+            }
+            DiscoverySyncRetryer retryer = (DiscoverySyncRetryer) ReflectionTestUtils.getField(service, "syncRetryer");
+            retryer.retry();
+            assertEquals(List.of("127.0.0.1:9091"), shippingUpstreams());
+            assertEquals(2, context.getBean(APDiscoveryProcessor.class).watchCount());
+            retryer.retry();
+            verify(healthy, times(2)).selectInstances(SERVICE);
+            verify(shipping).selectInstances("shipping");
+        });
+    }
+
+    @Test
+    void fullSyncSkipsMalformedEurekaPropertiesUntilConfigurationIsFixed() throws Exception {
+        persistSelector();
+        ShenyuInstanceRegisterRepository provider = mock(ShenyuInstanceRegisterRepository.class);
+        repositoryLoader.stubRepositories("eureka", provider);
+        when(provider.selectInstances(SERVICE)).thenReturn(List.of(new InstanceEntity(SERVICE, "127.0.0.1", 8081)));
+        standaloneAdmin().run(context -> {
+            DiscoveryService service = context.getBean(DiscoveryService.class);
+            service.startEurekaDiscovery(false);
+            persistShippingProxy(NAMESPACE);
+            jdbc.update("UPDATE discovery SET props = 'invalid' WHERE id = 'second'");
+            service.syncData();
+            verify(provider, times(2)).selectInstances(SERVICE);
+            jdbc.update("UPDATE discovery SET props = '{}' WHERE id = 'second'");
+            DiscoverySyncRetryer retryer = (DiscoverySyncRetryer) ReflectionTestUtils.getField(service, "syncRetryer");
+            retryer.retry();
+            assertEquals(1, context.getBean(APDiscoveryProcessor.class).watchCount());
+            service.syncData();
+            verify(provider).watchInstances(eq("shipping"), any());
+        });
+    }
+
+    private void persistShippingProxy(final String namespace) {
+        jdbc.update("INSERT INTO discovery (id, discovery_name, discovery_level, plugin_name, namespace_id, discovery_type, server_list, props) "
+                + "VALUES ('second', 'shipping', '1', 'tcp', ?, 'eureka', 'http://localhost:8761/eureka/', '{}')", namespace);
+        jdbc.update("INSERT INTO proxy_selector (id, name, plugin_name, type, forward_port, namespace_id) VALUES ('proxy', 'shipping', 'tcp', 'tcp', 10000, ?)", namespace);
+        jdbc.update("INSERT INTO discovery_handler (id, discovery_id, handler, listener_node) VALUES ('other', 'second', '{}', 'shipping')");
+        jdbc.update("INSERT INTO discovery_rel (id, plugin_name, discovery_handler_id, proxy_selector_id) VALUES ('r2', 'tcp', 'other', 'proxy')");
+    }
+
+    private List<String> shippingUpstreams() {
+        return jdbc.queryForList("SELECT upstream_url FROM discovery_upstream WHERE discovery_handler_id = 'other'", String.class);
     }
 
     private void persistSelector() {
@@ -201,7 +275,7 @@ class EurekaDiscoveryRecoveryTest {
                 new ClassPathResource("mappers/discovery-handler-sqlmap.xml"), new ClassPathResource("mappers/selector-sqlmap.xml"),
                 new ClassPathResource("mappers/proxy-selector-sqlmap.xml"));
         SqlSessionTemplate sessions = new SqlSessionTemplate(factory.getObject());
-        return new ApplicationContextRunner().withUserConfiguration(StandaloneConfiguration.class, DiscoveryConfiguration.class, DiscoveryServiceImpl.class)
+        return new ApplicationContextRunner().withUserConfiguration(StandaloneConfiguration.class, DiscoveryConfiguration.class, DiscoveryServiceImpl.class, Transactions.class)
                 .withBean(DataSourceTransactionManager.class, () -> new DataSourceTransactionManager(dataSource))
                 .withBean(DiscoveryMapper.class, () -> sessions.getMapper(DiscoveryMapper.class))
                 .withBean(DiscoveryUpstreamMapper.class, () -> sessions.getMapper(DiscoveryUpstreamMapper.class))
@@ -215,5 +289,9 @@ class EurekaDiscoveryRecoveryTest {
                 .withBean(InstanceCheckService.class, () -> mock(InstanceCheckService.class))
                 .withBean(ScaleLifecycleService.class, () -> mock(ScaleLifecycleService.class))
                 .withBean(LoadServiceDocEntry.class, () -> mock(LoadServiceDocEntry.class));
+    }
+
+    @EnableTransactionManagement
+    static class Transactions {
     }
 }
