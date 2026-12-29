@@ -134,7 +134,7 @@ public final class WebSocketReconcilerTest {
     public void testReconcile() {
         Result result = ingressReconciler.reconcile(new Request("mockedNamespace", "mockedIngress"));
         Assertions.assertEquals(new Result(false), result);
-        verify(shenyuCacheRepository).saveOrUpdateSelectorData(any());
+        verify(shenyuCacheRepository).saveOrUpdateSelectorData(any(), any());
         verify(shenyuCacheRepository).saveOrUpdateRuleData(any());
     }
 }

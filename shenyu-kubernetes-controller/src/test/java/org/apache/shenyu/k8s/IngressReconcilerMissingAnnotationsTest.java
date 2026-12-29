@@ -129,7 +129,7 @@ public final class IngressReconcilerMissingAnnotationsTest {
                 () -> ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME)));
 
         Assertions.assertEquals(new Result(false), result);
-        verify(shenyuCacheRepository, atLeastOnce()).saveOrUpdateSelectorData(any());
+        verify(shenyuCacheRepository, atLeastOnce()).saveOrUpdateSelectorData(any(), any());
         Assertions.assertNotNull(IngressCache.getInstance().get(NAMESPACE, INGRESS_NAME));
         Assertions.assertFalse(ServiceIngressCache.getInstance().getIngressName(NAMESPACE, SERVICE_NAME).isEmpty());
     }

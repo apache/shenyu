@@ -67,6 +67,41 @@ The Ingress controller MUST record for every Divide and WebSocket selector the b
 - **WHEN** an already-applied ShenYu Ingress changes its IngressClass away from `shenyu`
 - **THEN** its selectors, rules, Service relations, TLS entries, and caches are removed using the same cleanup path as deletion
 
+### Requirement: Decouple selector metadata from snapshot-diffed upstream publication
+
+`ShenyuCacheRepository` MUST provide a structured publication entry `saveOrUpdateSelectorData(SelectorData, List<PublishedUpstream>)` carrying immutable `(url, protocol, weight)` upstreams separately from `SelectorData.handle`. Selectors published through this contract MUST store `handle = "[]"` and MUST be diffed per selector ID against the repository's last-published sorted upstream snapshot (order-insensitive, duplicate-preserving, and weight-sensitive) rather than `UpstreamCacheManager`'s health view. The structured publication path MUST serialize publish, delete, and invalidation per selector ID, MUST publish discovery upstreams before subscribing the selector, MUST write explicit `warmup = "0"` and `upstreamHost = ""` properties, and MUST NOT emit synthetic `status = 1` offline markers when endpoints scale down or clear. `saveSelectorWithoutUpstreams(SelectorData)` MUST delegate to this contract with an empty upstream list. `deleteSelectorData`, public `saveOrUpdateDiscoveryUpstreamData`, and failed discovery writes MUST invalidate the selector's stored snapshot; when a selector is absent from `BaseDataCache`, the repository MUST treat it as having no snapshot and publish both upstreams and selector. When a selector already has a stored snapshot, legacy single-argument `saveOrUpdateSelectorData(SelectorData)` MUST update only the selector metadata (normalizing its handle to `"[]"`) without modifying upstreams or the snapshot, while unmanaged selectors (such as Dubbo, gRPC, Request, Redirect, and unbound Ingress selectors) retain existing legacy behavior. Both `HTTPRouteReconciler` (for Divide selectors) and `IngressUpstreamPublisher` (for bound Divide and WebSocket selectors) MUST publish through this contract while preserving existing three-argument and five-argument `IngressConfiguration` constructors.
+
+#### Scenario: Scale-down removes stale endpoints from both pools and circuit breaker without offline markers
+
+- **WHEN** a selector published with `[A, B]` is republished with `[A]` through `saveOrUpdateSelectorData(SelectorData, List<PublishedUpstream>)`
+- **THEN** only `A` is published with `status = 0` and `warmup = "0"` (no `status = 1` offline entry), `B` is removed from both healthy and unhealthy pools, `B`'s circuit-breaker state is evicted while `A`'s remains, and `SelectorData` is not rewritten
+
+#### Scenario: Empty upstream publication clears pools and breaker and is idempotent
+
+- **WHEN** a selector with upstreams is republished with an empty list or through `saveSelectorWithoutUpstreams`
+- **THEN** healthy pools, unhealthy pools, and circuit-breaker state are cleared, `SelectorData.handle` remains `"[]"`, and repeated empty publications trigger no redundant discovery or selector writes
+
+#### Scenario: Snapshot diffing is order-insensitive, duplicate-preserving, weight-sensitive, and decoupled from health-pool drift
+
+- **WHEN** the same upstream multiset is republished in a different order or after health checks move an upstream to the unhealthy pool
+- **THEN** no discovery or selector write is emitted; removing a duplicate entry or changing weight republishes only discovery upstreams, and changing selector sort or conditions republishes only the selector
+
+#### Scenario: Deletion, external discovery writes, missing cached selectors, and failed writes invalidate the snapshot baseline
+
+- **WHEN** a selector is deleted (including default-backend ID `"1"` handoff), updated through public `saveOrUpdateDiscoveryUpstreamData`, missing from `BaseDataCache`, or encounters an exception during discovery publication
+- **THEN** the next structured publication with an identical upstream list republishes instead of skipping
+
+#### Scenario: Legacy single-argument saves protect managed selectors while preserving legacy callers
+
+- **WHEN** a selector already managed by the snapshot contract is passed to single-argument `saveOrUpdateSelectorData(SelectorData)` (with an empty or legacy handle and changed sort)
+- **THEN** only selector metadata is updated with `handle = "[]"` and existing upstreams remain untouched, while unmanaged selectors continue using legacy handle-derived publication
+
+#### Scenario: Concurrent publish and delete remain consistent per selector
+
+- **WHEN** structured publish and `deleteSelectorData` race concurrently on the same selector ID
+- **THEN** per-selector locking ensures `BaseDataCache`, `UpstreamCacheManager`, and the repository snapshot converge to a consistent present or absent state
+
 Source SPEC comments:
 - https://github.com/apache/shenyu/issues/8793#issuecomment-7283599393
 - https://github.com/apache/shenyu/issues/8793#issuecomment-7959888864
+- https://github.com/apache/shenyu/issues/8793#issuecomment-8188782067

@@ -40,6 +40,7 @@ import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.k8s.cache.IngressCache;
 import org.apache.shenyu.k8s.cache.IngressSelectorCache;
 import org.apache.shenyu.k8s.cache.ServiceIngressCache;
+import org.apache.shenyu.k8s.common.PublishedUpstream;
 import org.apache.shenyu.k8s.parser.IngressParser;
 import org.apache.shenyu.k8s.repository.ShenyuCacheRepository;
 import org.junit.jupiter.api.AfterEach;
@@ -47,6 +48,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -60,8 +62,6 @@ import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -103,6 +103,8 @@ public final class IngressConcurrencyTest {
 
     private Map<String, SelectorData> selectorStore;
 
+    private Map<String, List<PublishedUpstream>> upstreamStore;
+
     private IngressReconciler ingressReconciler;
 
     private EndpointsReconciler endpointsReconciler;
@@ -114,6 +116,7 @@ public final class IngressConcurrencyTest {
     public void setUp() {
         executor = Executors.newFixedThreadPool(2);
         selectorStore = new ConcurrentHashMap<>();
+        upstreamStore = new ConcurrentHashMap<>();
         SharedIndexInformer<V1Ingress> ingressInformer = mock(SharedIndexInformer.class);
         ingressIndexer = mock(Indexer.class);
         when(ingressInformer.getIndexer()).thenReturn(ingressIndexer);
@@ -135,12 +138,21 @@ public final class IngressConcurrencyTest {
         }).when(repository).saveOrUpdateSelectorData(any());
         doAnswer(inv -> {
             SelectorData data = inv.getArgument(0);
+            List<PublishedUpstream> upstreams = inv.getArgument(1);
             selectorStore.put(data.getId(), data);
+            upstreamStore.put(data.getId(), upstreams);
+            return null;
+        }).when(repository).saveOrUpdateSelectorData(any(), any());
+        doAnswer(inv -> {
+            SelectorData data = inv.getArgument(0);
+            selectorStore.put(data.getId(), data);
+            upstreamStore.put(data.getId(), Collections.emptyList());
             return null;
         }).when(repository).saveSelectorWithoutUpstreams(any());
         doAnswer(inv -> {
             String selectorId = inv.getArgument(1);
             selectorStore.remove(selectorId);
+            upstreamStore.remove(selectorId);
             return null;
         }).when(repository).deleteSelectorData(anyString(), anyString());
         when(repository.findSelectorData(anyString(), anyString())).thenAnswer(inv -> selectorStore.get(inv.getArgument(1)));
@@ -218,7 +230,8 @@ public final class IngressConcurrencyTest {
 
         assertEquals(1, selectorStore.size());
         SelectorData selector = selectorStore.values().iterator().next();
-        assertThat(selector.getHandle(), containsString("10.0.0.2:" + PORT));
+        assertEquals("[]", selector.getHandle());
+        assertTrue(upstreamStore.get(selector.getId()).stream().anyMatch(u -> ("10.0.0.2:" + PORT).equals(u.url())));
     }
 
     @Test
@@ -227,7 +240,9 @@ public final class IngressConcurrencyTest {
         when(endpointsIndexer.getByKey(NS + "/" + PRIMARY)).thenReturn(null);
         mockEndpoints(FALLBACK, "10.0.0.99");
         ingressReconciler.reconcile(new Request(NS, INGRESS));
-        assertThat(selectorStore.values().iterator().next().getHandle(), containsString("10.0.0.99:" + PORT));
+        SelectorData initialSelector = selectorStore.values().iterator().next();
+        assertEquals("[]", initialSelector.getHandle());
+        assertTrue(upstreamStore.get(initialSelector.getId()).stream().anyMatch(u -> ("10.0.0.99:" + PORT).equals(u.url())));
 
         CountDownLatch inFallbackRefresh = new CountDownLatch(1);
         CountDownLatch releaseFallbackRefresh = new CountDownLatch(1);
@@ -251,7 +266,8 @@ public final class IngressConcurrencyTest {
 
         assertEquals(1, selectorStore.size());
         SelectorData selector = selectorStore.values().iterator().next();
-        assertThat(selector.getHandle(), containsString("10.0.0.2:" + PORT));
+        assertEquals("[]", selector.getHandle());
+        assertTrue(upstreamStore.get(selector.getId()).stream().anyMatch(u -> ("10.0.0.2:" + PORT).equals(u.url())));
     }
 
     @Test

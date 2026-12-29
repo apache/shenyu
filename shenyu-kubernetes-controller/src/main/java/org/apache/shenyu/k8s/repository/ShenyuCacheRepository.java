@@ -27,6 +27,7 @@ import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.selector.DivideUpstream;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.k8s.common.PublishedUpstream;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
@@ -41,11 +42,13 @@ import org.slf4j.LoggerFactory;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 /**
@@ -61,6 +64,22 @@ public class ShenyuCacheRepository {
     private static final Logger LOG = LoggerFactory.getLogger(ShenyuCacheRepository.class);
 
     private static final String EMPTY_HANDLE = "[]";
+
+    private static final int LOCK_STRIPES = 64;
+
+    private static final int ONLINE_STATUS = 0;
+
+    private static final String PROP_WARMUP = "warmup";
+
+    private static final String PROP_UPSTREAM_HOST = "upstreamHost";
+
+    private static final String DEFAULT_WARMUP = "0";
+
+    private static final String DEFAULT_UPSTREAM_PROPS = createDefaultUpstreamProps();
+
+    private final Object[] selectorLocks = createSelectorLocks();
+
+    private final ConcurrentHashMap<String, List<PublishedUpstream>> publishedUpstreamSnapshots = new ConcurrentHashMap<>();
 
     private final CommonPluginDataSubscriber subscriber;
 
@@ -129,6 +148,81 @@ public class ShenyuCacheRepository {
      * @param selectorData SelectorData
      */
     public void saveOrUpdateSelectorData(final SelectorData selectorData) {
+        if (Objects.isNull(selectorData)) {
+            return;
+        }
+        String selectorId = selectorData.getId();
+        if (Objects.isNull(selectorId)) {
+            saveOrUpdateLegacySelectorData(selectorData);
+            return;
+        }
+        synchronized (lockFor(selectorId)) {
+            if (publishedUpstreamSnapshots.containsKey(selectorId)) {
+                SelectorData normalizedSelector = normalizeSelectorHandle(selectorData);
+                SelectorData cachedSelector = findSelectorData(normalizedSelector.getPluginName(), selectorId);
+                if (!Objects.equals(cachedSelector, normalizedSelector)) {
+                    subscriber.onSelectorSubscribe(normalizedSelector);
+                }
+                return;
+            }
+            saveOrUpdateLegacySelectorData(selectorData);
+        }
+    }
+
+    /**
+     * Save or update SelectorData together with its authoritative structured upstream list.
+     * The stored selector handle is always normalized to {@code []}. Upstreams are diffed against
+     * the last published snapshot (order-insensitive, duplicate-preserving, weight-sensitive)
+     * rather than the data plane's health view, and no offline markers are emitted.
+     *
+     * @param selectorData selector data whose handle will be normalized to {@code []}
+     * @param upstreams authoritative upstream list; {@code null} or empty clears all upstreams
+     */
+    public void saveOrUpdateSelectorData(final SelectorData selectorData, final List<PublishedUpstream> upstreams) {
+        if (Objects.isNull(selectorData)) {
+            return;
+        }
+        SelectorData normalizedSelector = normalizeSelectorHandle(selectorData);
+        String selectorId = normalizedSelector.getId();
+        if (Objects.isNull(selectorId)) {
+            LOG.warn("Skipping structured selector publish with null id for plugin {}", normalizedSelector.getPluginName());
+            return;
+        }
+        List<PublishedUpstream> normalizedSnapshot = normalizeUpstreams(upstreams);
+        synchronized (lockFor(selectorId)) {
+            publishSnapshotUnderLock(normalizedSelector, normalizedSnapshot);
+        }
+    }
+
+    private void publishSnapshotUnderLock(final SelectorData selectorData, final List<PublishedUpstream> snapshot) {
+        String selectorId = selectorData.getId();
+        SelectorData cachedSelector = findSelectorData(selectorData.getPluginName(), selectorId);
+        boolean selectorMissing = Objects.isNull(cachedSelector);
+        boolean selectorChanged = selectorMissing || !Objects.equals(cachedSelector, selectorData);
+        List<PublishedUpstream> previousSnapshot = selectorMissing ? null : publishedUpstreamSnapshots.get(selectorId);
+        boolean upstreamsChanged = Objects.isNull(previousSnapshot) || !previousSnapshot.equals(snapshot);
+        if (!selectorChanged && !upstreamsChanged) {
+            return;
+        }
+        // Publish upstreams before selector so a new selector never matches traffic with missing backends.
+        if (upstreamsChanged) {
+            try {
+                publishDiscoveryUpstreams(selectorData, snapshot);
+                publishedUpstreamSnapshots.put(selectorId, snapshot);
+            } catch (RuntimeException ex) {
+                publishedUpstreamSnapshots.remove(selectorId);
+                throw ex;
+            }
+            LOG.info("Published {} upstream(s) for selector {}", snapshot.size(), selectorId);
+        }
+        if (selectorChanged) {
+            subscriber.onSelectorSubscribe(selectorData);
+            LOG.info("Published {} selector {} for coordinates {}",
+                    selectorData.getPluginName(), selectorId, selectorData.getName());
+        }
+    }
+
+    private void saveOrUpdateLegacySelectorData(final SelectorData selectorData) {
         if (isRuleHandleSelector(selectorData.getPluginName())) {
             if (selectorData.equals(findSelectorData(selectorData.getPluginName(), selectorData.getId()))) {
                 return;
@@ -174,19 +268,7 @@ public class ShenyuCacheRepository {
      * @param selectorData selector data to save with an empty handle
      */
     public void saveSelectorWithoutUpstreams(final SelectorData selectorData) {
-        SelectorData emptySelector = EMPTY_HANDLE.equals(selectorData.getHandle())
-                ? selectorData
-                : copySelectorWithHandle(selectorData, EMPTY_HANDLE);
-        List<Upstream> cachedUpstreams = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId(emptySelector.getId());
-        SelectorData cachedSelector = findSelectorData(emptySelector.getPluginName(), emptySelector.getId());
-        boolean selectorChanged = !emptySelector.equals(cachedSelector);
-        if (!selectorChanged && CollectionUtils.isEmpty(cachedUpstreams)) {
-            return;
-        }
-        saveOrUpdateDiscoveryUpstreamData(buildDiscoverySyncData(emptySelector, Collections.emptyList()));
-        if (selectorChanged) {
-            subscriber.onSelectorSubscribe(emptySelector);
-        }
+        saveOrUpdateSelectorData(selectorData, Collections.emptyList());
     }
 
     /**
@@ -214,6 +296,65 @@ public class ShenyuCacheRepository {
                 .matchRestful(selectorData.getMatchRestful())
                 .namespaceId(selectorData.getNamespaceId())
                 .build();
+    }
+
+    private static Object[] createSelectorLocks() {
+        Object[] locks = new Object[LOCK_STRIPES];
+        for (int i = 0; i < LOCK_STRIPES; i++) {
+            locks[i] = new Object();
+        }
+        return locks;
+    }
+
+    private Object lockFor(final String selectorId) {
+        return selectorLocks[Math.floorMod(selectorId.hashCode(), LOCK_STRIPES)];
+    }
+
+    private static String createDefaultUpstreamProps() {
+        Properties properties = new Properties();
+        properties.setProperty(PROP_WARMUP, DEFAULT_WARMUP);
+        properties.setProperty(PROP_UPSTREAM_HOST, "");
+        return GsonUtils.getInstance().toJson(properties);
+    }
+
+    private static SelectorData normalizeSelectorHandle(final SelectorData selectorData) {
+        return EMPTY_HANDLE.equals(selectorData.getHandle())
+                ? selectorData
+                : copySelectorWithHandle(selectorData, EMPTY_HANDLE);
+    }
+
+    private static List<PublishedUpstream> normalizeUpstreams(final List<PublishedUpstream> upstreams) {
+        if (CollectionUtils.isEmpty(upstreams)) {
+            return Collections.emptyList();
+        }
+        List<PublishedUpstream> normalized = upstreams.stream()
+                .filter(Objects::nonNull)
+                .map(upstream -> PublishedUpstream.of(upstream.url(), upstream.protocol(), upstream.weight()))
+                .sorted(Comparator.naturalOrder())
+                .collect(Collectors.toList());
+        return Collections.unmodifiableList(normalized);
+    }
+
+    private void publishDiscoveryUpstreams(final SelectorData selectorData, final List<PublishedUpstream> snapshot) {
+        discoveryUpstreamDataSubscriber.onSubscribe(buildDiscoverySyncData(selectorData, convertToDiscoveryUpstreams(snapshot)));
+    }
+
+    private static List<DiscoveryUpstreamData> convertToDiscoveryUpstreams(final List<PublishedUpstream> snapshot) {
+        if (CollectionUtils.isEmpty(snapshot)) {
+            return Collections.emptyList();
+        }
+        Timestamp now = new Timestamp(System.currentTimeMillis());
+        return snapshot.stream().map(upstream -> {
+            DiscoveryUpstreamData upstreamData = new DiscoveryUpstreamData();
+            upstreamData.setUrl(upstream.url());
+            upstreamData.setProtocol(upstream.protocol());
+            upstreamData.setWeight(upstream.weight());
+            upstreamData.setStatus(ONLINE_STATUS);
+            upstreamData.setProps(DEFAULT_UPSTREAM_PROPS);
+            upstreamData.setDateCreated(now);
+            upstreamData.setDateUpdated(now);
+            return upstreamData;
+        }).collect(Collectors.toList());
     }
 
     private static DiscoverySyncData buildDiscoverySyncData(final SelectorData selectorData,
@@ -262,7 +403,7 @@ public class ShenyuCacheRepository {
             return null;
         }
         return selectors.stream()
-                .filter(selector -> selector.getId().equals(selectorId))
+                .filter(selector -> Objects.equals(selector.getId(), selectorId))
                 .findFirst().orElse(null);
     }
 
@@ -288,8 +429,8 @@ public class ShenyuCacheRepository {
             upstreamData.setWeight(up.getWeight());
             upstreamData.setStatus(up.isStatus() ? 0 : 1);
             Properties properties = new Properties();
-            properties.setProperty("warmup", String.valueOf(up.getWarmup()));
-            properties.setProperty("upstreamHost", String.valueOf(up.getUpstreamHost()));
+            properties.setProperty(PROP_WARMUP, String.valueOf(up.getWarmup()));
+            properties.setProperty(PROP_UPSTREAM_HOST, String.valueOf(up.getUpstreamHost()));
             upstreamData.setDateUpdated(registeredAt(up));
             upstreamData.setProps(GsonUtils.getInstance().toJson(properties));
             upstreamData.setDateCreated(registeredAt(up));
@@ -314,7 +455,21 @@ public class ShenyuCacheRepository {
      * @param data data
      */
     public void saveOrUpdateDiscoveryUpstreamData(final DiscoverySyncData data) {
-        discoveryUpstreamDataSubscriber.onSubscribe(data);
+        if (Objects.isNull(data)) {
+            return;
+        }
+        String selectorId = data.getSelectorId();
+        if (Objects.isNull(selectorId)) {
+            discoveryUpstreamDataSubscriber.onSubscribe(data);
+            return;
+        }
+        synchronized (lockFor(selectorId)) {
+            try {
+                discoveryUpstreamDataSubscriber.onSubscribe(data);
+            } finally {
+                publishedUpstreamSnapshots.remove(selectorId);
+            }
+        }
     }
 
     /**
@@ -324,7 +479,17 @@ public class ShenyuCacheRepository {
      * @param selectorId selector id
      */
     public void deleteSelectorData(final String pluginName, final String selectorId) {
-        subscriber.unSelectorSubscribe(SelectorData.builder().pluginName(pluginName).id(selectorId).build());
+        if (Objects.isNull(selectorId)) {
+            subscriber.unSelectorSubscribe(SelectorData.builder().pluginName(pluginName).id(null).build());
+            return;
+        }
+        synchronized (lockFor(selectorId)) {
+            try {
+                subscriber.unSelectorSubscribe(SelectorData.builder().pluginName(pluginName).id(selectorId).build());
+            } finally {
+                publishedUpstreamSnapshots.remove(selectorId);
+            }
+        }
     }
 
     /**

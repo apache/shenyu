@@ -42,7 +42,6 @@ import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.RedirectHandle;
 import org.apache.shenyu.common.dto.convert.rule.RequestHandle;
 import org.apache.shenyu.common.dto.convert.rule.impl.DivideRuleHandle;
-import org.apache.shenyu.common.dto.convert.selector.DivideUpstream;
 import org.apache.shenyu.common.enums.LoadBalanceEnum;
 import org.apache.shenyu.common.enums.MatchModeEnum;
 import org.apache.shenyu.common.enums.OperatorEnum;
@@ -53,6 +52,7 @@ import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.k8s.common.GatewayApiConstants;
 import org.apache.shenyu.k8s.common.IngressConfiguration;
 import org.apache.shenyu.k8s.common.JsonFields;
+import org.apache.shenyu.k8s.common.PublishedUpstream;
 import org.apache.shenyu.k8s.common.ReferenceGrants;
 import org.apache.shenyu.k8s.common.ShenyuMemoryConfig;
 import org.slf4j.Logger;
@@ -166,6 +166,10 @@ public class HttpRouteParser {
     private static final String ADDRESS_TYPE_IPV4 = "IPv4";
 
     private static final String ADDRESS_TYPE_IPV6 = "IPv6";
+
+    private static final String EMPTY_HANDLE = "[]";
+
+    private static final String HTTP_PROTOCOL = "http://";
 
     private final Lister<V1Endpoints> endpointsLister;
 
@@ -652,7 +656,7 @@ public class HttpRouteParser {
     private void emitRuleSelectors(final JsonObject rule, final List<String> hostnames, final String namespace,
                                    final String routeName, final int ruleIndex,
                                    final List<IngressConfiguration> routeConfigList,
-                                   final List<DivideUpstream> upstreamList, final DivideRuleHandle handle) {
+                                   final List<PublishedUpstream> upstreamList, final DivideRuleHandle handle) {
         // One selector per hostname: AND semantics cannot express "any of these hostnames".
         JsonArray matches = JsonFields.getJsonArray(rule, FIELD_MATCHES);
         if (Objects.nonNull(matches) && !matches.isEmpty()) {
@@ -693,7 +697,7 @@ public class HttpRouteParser {
     private void addSelectorRule(final List<IngressConfiguration> routeConfigList,
                                  final String namespace, final String routeName, final int ruleIndex,
                                  final String hostname, final int matchIndex, final int sort,
-                                 final List<ConditionData> conditions, final List<DivideUpstream> upstreamList, final DivideRuleHandle handle) {
+                                 final List<ConditionData> conditions, final List<PublishedUpstream> upstreamList, final DivideRuleHandle handle) {
         // A CUSTOM_FLOW selector with no conditions never matches; match-all fills the gap.
         if (conditions.isEmpty()) {
             conditions.add(matchAllCondition());
@@ -703,10 +707,9 @@ public class HttpRouteParser {
         String hostComponent = Objects.isNull(hostname) ? "" : NAME_SEPARATOR + hostname;
         String selectorName = routeName + "-rule-" + ruleIndex + hostComponent + "-m" + matchIndex;
         // Only the selector is padded: rules compete only within their own selector, so padding them would add nothing.
-        SelectorData selectorData = buildSelectorData(selectorId, selectorName, sort,
-                padToConditionFloor(conditions), upstreamList);
+        SelectorData selectorData = buildSelectorData(selectorId, selectorName, sort, padToConditionFloor(conditions));
         RuleData ruleData = buildRuleData(ruleId, selectorId, selectorName, conditions, handle);
-        routeConfigList.add(new IngressConfiguration(selectorData, List.of(ruleData), null));
+        routeConfigList.add(new IngressConfiguration(selectorData, List.of(ruleData), null, upstreamList));
     }
 
     /** Pad to the fixed condition count so the precedence-encoded sort alone decides (see class javadoc). */
@@ -767,7 +770,7 @@ public class HttpRouteParser {
     }
 
     private SelectorData buildSelectorData(final String selectorId, final String selectorName, final int sort,
-                                           final List<ConditionData> conditions, final List<DivideUpstream> upstreamList) {
+                                           final List<ConditionData> conditions) {
         return SelectorData.builder()
                 .id(selectorId)
                 .pluginId(String.valueOf(PluginEnum.DIVIDE.getCode()))
@@ -780,7 +783,7 @@ public class HttpRouteParser {
                 .logged(false)
                 .continued(true)
                 .conditionList(conditions)
-                .handle(GsonUtils.getInstance().toJson(upstreamList))
+                .handle(EMPTY_HANDLE)
                 .build();
     }
 
@@ -946,14 +949,14 @@ public class HttpRouteParser {
     }
 
     /** Spread each backend's scaled weight over its endpoints without independently rounding their shares. */
-    private List<DivideUpstream> buildUpstreams(final List<ResolvedBackend> backends) {
+    private List<PublishedUpstream> buildUpstreams(final List<ResolvedBackend> backends) {
         // Reduce the whole ratio, including the fail target, before the per-endpoint int limit caps the scale.
         long divisor = backends.stream()
                 .filter(backend -> !backend.urls.isEmpty() && backend.declaredWeight > 0)
                 .mapToLong(backend -> backend.declaredWeight)
                 .reduce(LongMath::gcd).orElse(1L);
         long scale = weightScale(backends, divisor);
-        List<DivideUpstream> upstreams = new ArrayList<>();
+        List<PublishedUpstream> upstreams = new ArrayList<>();
         for (ResolvedBackend backend : backends) {
             int count = backend.urls.size();
             if (count == 0) {
@@ -966,16 +969,10 @@ public class HttpRouteParser {
             // If the scale was capped, distribute the remainder without losing any of the backend's weight.
             int remainder = (int) (total % count);
             for (int i = 0; i < count; i++) {
-                DivideUpstream upstream = new DivideUpstream();
-                upstream.setUpstreamUrl(backend.urls.get(i));
-                upstream.setWeight(perEndpointWeight + (i < remainder ? 1 : 0));
-                upstream.setProtocol("http://");
-                upstream.setWarmup(0);
-                upstream.setStatus(true);
-                upstream.setUpstreamHost("");
-                // Constant timestamp keeps the handle json byte-identical for the unchanged-check.
-                upstream.setTimestamp(0L);
-                upstreams.add(upstream);
+                upstreams.add(PublishedUpstream.of(
+                        backend.urls.get(i),
+                        HTTP_PROTOCOL,
+                        perEndpointWeight + (i < remainder ? 1 : 0)));
             }
         }
         return upstreams;
@@ -1401,13 +1398,13 @@ public class HttpRouteParser {
     /** Rule-level result; non-zero unresolvedCount means the reconciler reports ResolvedRefs=False. */
     private static final class BackendResolveResult {
 
-        private final List<DivideUpstream> upstreams;
+        private final List<PublishedUpstream> upstreams;
 
         private final int unresolvedCount;
 
         private final String unresolvedReason;
 
-        BackendResolveResult(final List<DivideUpstream> upstreams, final int unresolvedCount,
+        BackendResolveResult(final List<PublishedUpstream> upstreams, final int unresolvedCount,
                              final String unresolvedReason) {
             this.upstreams = upstreams;
             this.unresolvedCount = unresolvedCount;

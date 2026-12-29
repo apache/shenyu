@@ -55,6 +55,7 @@ import org.apache.shenyu.k8s.cache.IngressSelectorCache;
 import org.apache.shenyu.k8s.cache.ServiceIngressCache;
 import org.apache.shenyu.k8s.common.IngressConfiguration;
 import org.apache.shenyu.k8s.common.IngressConstants;
+import org.apache.shenyu.k8s.common.PublishedUpstream;
 import org.apache.shenyu.k8s.common.ServiceIngressRelation;
 import org.apache.shenyu.k8s.common.ShenyuMemoryConfig;
 import org.apache.shenyu.k8s.parser.EndpointsUnavailableException;
@@ -78,8 +79,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -129,10 +128,13 @@ public final class IngressReconcilerTest {
 
     private final List<SelectorData> savedSelectorData = new ArrayList<>();
 
+    private final List<List<PublishedUpstream>> savedUpstreams = new ArrayList<>();
+
     @BeforeEach
     @SuppressWarnings("unchecked")
     public void init() {
         savedSelectorData.clear();
+        savedUpstreams.clear();
         SharedIndexInformer<V1Ingress> ingressInformer = mock(SharedIndexInformer.class);
         ingressIndexer = mock(Indexer.class);
         when(ingressInformer.getIndexer()).thenReturn(ingressIndexer);
@@ -168,7 +170,15 @@ public final class IngressReconcilerTest {
         }).when(shenyuCacheRepository).saveOrUpdateSelectorData(any());
         doAnswer(invocation -> {
             SelectorData data = invocation.getArgument(0);
+            List<PublishedUpstream> upstreams = invocation.getArgument(1);
             savedSelectorData.add(data);
+            savedUpstreams.add(upstreams);
+            return null;
+        }).when(shenyuCacheRepository).saveOrUpdateSelectorData(any(), any());
+        doAnswer(invocation -> {
+            SelectorData data = invocation.getArgument(0);
+            savedSelectorData.add(data);
+            savedUpstreams.add(Collections.emptyList());
             return null;
         }).when(shenyuCacheRepository).saveSelectorWithoutUpstreams(any());
         when(shenyuCacheRepository.findSelectorDataList(anyString())).thenAnswer(invocation -> new ArrayList<>(savedSelectorData));
@@ -207,7 +217,9 @@ public final class IngressReconcilerTest {
         // Published exactly once directly with the resolved endpoint port (no initial declared-port write)
         assertEquals(1, savedSelectorData.size());
         assertEquals(PluginEnum.DIVIDE.getName(), savedSelectorData.get(0).getPluginName());
-        assertThat(savedSelectorData.get(0).getHandle(), containsString("10.0.0.1:" + ENDPOINT_PORT));
+        assertEquals("[]", savedSelectorData.get(0).getHandle());
+        assertEquals(1, savedUpstreams.size());
+        assertTrue(savedUpstreams.get(0).stream().anyMatch(u -> ("10.0.0.1:" + ENDPOINT_PORT).equals(u.url())));
     }
 
     @Test
@@ -225,9 +237,11 @@ public final class IngressReconcilerTest {
                 .anyMatch(pluginData -> PluginEnum.WEB_SOCKET.getName().equals(pluginData.getName())));
 
         SelectorData savedSelector = savedSelectorData.get(savedSelectorData.size() - 1);
+        List<PublishedUpstream> published = savedUpstreams.get(savedUpstreams.size() - 1);
         assertEquals(PluginEnum.WEB_SOCKET.getName(), savedSelector.getPluginName());
-        assertThat(savedSelector.getHandle(), containsString("\"protocol\":\"ws://\""));
-        assertThat(savedSelector.getHandle(), containsString("10.0.0.1:" + ENDPOINT_PORT));
+        assertEquals("[]", savedSelector.getHandle());
+        assertTrue(published.stream().anyMatch(u -> "ws://".equals(u.protocol())
+                && ("10.0.0.1:" + ENDPOINT_PORT).equals(u.url())));
     }
 
     @Test
@@ -240,6 +254,7 @@ public final class IngressReconcilerTest {
 
         assertEquals(new Result(false), result);
         verify(shenyuCacheRepository, never()).saveOrUpdateSelectorData(any());
+        verify(shenyuCacheRepository, never()).saveOrUpdateSelectorData(any(), any());
         assertNull(IngressCache.getInstance().get(NAMESPACE, INGRESS_NAME));
     }
 
@@ -458,7 +473,7 @@ public final class IngressReconcilerTest {
         Result result = ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
 
         assertEquals(new Result(false), result);
-        verify(shenyuCacheRepository, atLeastOnce()).saveOrUpdateSelectorData(any());
+        verify(shenyuCacheRepository, atLeastOnce()).saveOrUpdateSelectorData(any(), any());
         assertNotNull(IngressCache.getInstance().get(NAMESPACE, INGRESS_NAME));
     }
 
@@ -503,8 +518,10 @@ public final class IngressReconcilerTest {
             assertEquals(new Result(false), result);
             assertFalse(savedSelectorData.isEmpty(), "the default backend must be saved as the global default");
             SelectorData globalDefault = savedSelectorData.get(savedSelectorData.size() - 1);
+            List<PublishedUpstream> defaultUpstreams = savedUpstreams.get(savedUpstreams.size() - 1);
             assertEquals(PluginEnum.DIVIDE.getName(), globalDefault.getPluginName());
-            assertThat(globalDefault.getHandle(), containsString("10.0.0.1:" + ENDPOINT_PORT));
+            assertEquals("[]", globalDefault.getHandle());
+            assertTrue(defaultUpstreams.stream().anyMatch(u -> ("10.0.0.1:" + ENDPOINT_PORT).equals(u.url())));
             assertNotNull(IngressSelectorCache.getInstance().get(NAMESPACE, INGRESS_NAME, PluginEnum.DIVIDE.getName()));
 
             // Endpoints become empty -> global default backend selector is cleared
