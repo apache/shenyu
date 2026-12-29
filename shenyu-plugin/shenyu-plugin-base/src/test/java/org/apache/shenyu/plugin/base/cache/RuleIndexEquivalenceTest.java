@@ -17,25 +17,27 @@
 
 package org.apache.shenyu.plugin.base.cache;
 
+import org.apache.commons.lang3.tuple.Pair;
 import org.apache.shenyu.common.config.ShenyuConfig;
-import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.config.ShenyuConfig.MatchCacheConfig;
 import org.apache.shenyu.common.dto.ConditionData;
+import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
+import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.MatchModeEnum;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
-import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.ApplicationContext;
+import org.springframework.context.support.StaticApplicationContext;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -47,17 +49,20 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 /**
- * Asserts that the indexed rule path selects the same rule as the production path.
+ * Pins the rule index against the production matcher.
  *
- * <p>The production matcher is {@code AbstractShenyuPlugin.matchRule}, a private
- * method. This test calls it reflectively rather than re-implementing it, because a
- * re-implementation would only prove that the copy agrees with itself. Both paths
- * therefore run the same production matcher — the indexed path only differs in the
- * candidate set it hands over.</p>
+ * <p>The rule index buckets the rules of a selector by the value of a single
+ * equality condition on a header or a query parameter, and keeps the rules that
+ * cannot be bucketed in a general list. A request reads the keying value once,
+ * takes that bucket together with the general list, and the production matcher
+ * decides the winner over that candidate set.</p>
+ *
+ * <p>The candidate set is therefore not the rule list. The test runs the
+ * production matcher over the complete rule list and over the candidate set the
+ * index hands over, and compares the two on the winner and on the uniqueness
+ * flag.</p>
  *
  * <p>The rule side carries one property the selector side does not: the production
  * matcher also reports whether the candidate set held exactly one distinct matching
@@ -68,8 +73,9 @@ import static org.mockito.Mockito.when;
  * <p>The cases here are the ones a narrowing candidate set could break: the
  * {@code matchSortFirst} configuration, which changes which of two equally specific
  * candidates wins; the tie-break when specificity and sort are both equal; the
- * de-duplication of the same rule appearing twice; and the cache eligibility that
- * requires every candidate to be decided by the path alone.</p>
+ * merge order of the bucket and the general list; the de-duplication of the same
+ * rule appearing twice; and the cache eligibility that requires every candidate to
+ * be decided by the path alone.</p>
  */
 public final class RuleIndexEquivalenceTest {
 
@@ -79,49 +85,92 @@ public final class RuleIndexEquivalenceTest {
 
     private static final String SELECTOR_ID = "selector-0";
 
+    private static final String PLUGIN_NAME = "SHENYU";
+
     private TestPlugin plugin;
 
     private ServerWebExchange exchange;
 
-    /**
-     * Loads a production class by name, so that the test can call the private
-     * production members the same way the production code does.
-     *
-     * @param name the fully qualified class name
-     * @return the class
-     */
-    private static Class<?> classOf(final String name) {
-        try {
-            return Class.forName(name);
-        } catch (ClassNotFoundException e) {
-            throw new IllegalStateException(e);
-        }
-    }
+    private ShenyuConfig shenyuConfig;
+
+    private StaticApplicationContext context;
+
+    private ApplicationContext previousContext;
 
     @BeforeEach
     public void setUp() {
-        final ConfigurableApplicationContext context = mock(ConfigurableApplicationContext.class);
-        when(context.getBean(ShenyuConfig.class)).thenReturn(new ShenyuConfig());
+        previousContext = SpringBeanUtils.getInstance().getApplicationContext();
+        shenyuConfig = new ShenyuConfig();
+        context = new StaticApplicationContext();
+        context.getBeanFactory().registerSingleton("shenyuConfig", shenyuConfig);
         SpringBeanUtils.getInstance().setApplicationContext(context);
-        plugin = new TestPlugin();
+        plugin = newPlugin();
         exchange = MockServerWebExchange.from(
                 MockServerHttpRequest.get(PATH).header(TENANT_HEADER, "t1").build());
-        final ShenyuContext shenyuContext = mock(ShenyuContext.class);
-        exchange.getAttributes().put(Constants.CONTEXT, shenyuContext);
+        clearCaches();
+        BaseDataCache.getInstance().cachePluginData(
+                PluginData.builder().name(PLUGIN_NAME).enabled(true).build());
+        BaseDataCache.getInstance().cacheSelectData(selector());
+    }
+
+    /**
+     * The selector the request matches, so that the request reaches the rule
+     * matching.
+     *
+     * @return the selector
+     */
+    private SelectorData selector() {
+        final SelectorData selector =
+                SelectorData.builder()
+                        .id(SELECTOR_ID)
+                        .pluginName(PLUGIN_NAME)
+                        .enabled(true)
+                        .logged(false)
+                        .matchRestful(false)
+                        .continued(true)
+                        .matchMode(MatchModeEnum.AND.getCode())
+                        .type(1)
+                        .conditionList(List.of(pathCondition()))
+                        .build();
+        return selector;
     }
 
     @AfterEach
     public void tearDown() {
+        clearCaches();
+        SpringBeanUtils.getInstance().setApplicationContext(previousContext);
+        context.close();
+    }
+
+    /**
+     * Clears the caches the test observes.
+     */
+    private void clearCaches() {
         BaseDataCache.getInstance().cleanRuleData();
+        BaseDataCache.getInstance().cleanSelectorData();
         MatchDataCache.getInstance().cleanRuleDataData();
     }
 
     /**
-     * T1: a single matching rule is the winner, and the candidate set holds only that
-     * one rule.
+     * Builds a plugin that has loaded the match configuration.
+     *
+     * <p>The production matcher reads the matching mode from the field the
+     * configuration was loaded into, so the configuration must be loaded before the
+     * matcher runs.</p>
+     *
+     * @return the plugin
+     */
+    private TestPlugin newPlugin() {
+        final TestPlugin created = new TestPlugin();
+        created.loadMatchConfig();
+        return created;
+    }
+
+    /**
+     * T1: a single matching rule is the winner, and the set is reported as unique.
      */
     @Test
-    public void aSingleMatchingRuleIsTheOnlyCandidate() {
+    public void aSingleMatchingRuleWins() {
         final RuleData matching = pathRule("only", 0);
 
         final MatchResult result = match(matching);
@@ -196,8 +245,8 @@ public final class RuleIndexEquivalenceTest {
      */
     @Test
     public void theLowerSortWinsAgainstAMoreSpecificRuleWhenSortComesFirst() {
-        plugin.setMatchSortFirst(true);
-        assertTrue(plugin.isMatchSortFirst(), "the sort-first mode must be on");
+        shenyuConfig.setMatchSortFirst(true);
+        plugin = newPlugin();
 
         final MatchResult result = match(
                 twoConditionRule("specific", 9),
@@ -213,7 +262,8 @@ public final class RuleIndexEquivalenceTest {
      */
     @Test
     public void theMoreSpecificRuleWinsWhenSortComesFirstAndTheSortIsEqual() {
-        plugin.setMatchSortFirst(true);
+        shenyuConfig.setMatchSortFirst(true);
+        plugin = newPlugin();
 
         final MatchResult result = match(
                 pathRule("simple", 2),
@@ -229,8 +279,8 @@ public final class RuleIndexEquivalenceTest {
      */
     @Test
     public void theMoreSpecificRuleWinsWhenTheSortIsEqual() {
-        plugin.setMatchSortFirst(false);
-        assertFalse(plugin.isMatchSortFirst(), "the sort-first mode must be off");
+        shenyuConfig.setMatchSortFirst(false);
+        plugin = newPlugin();
 
         final MatchResult result = match(
                 pathRule("simple", 2),
@@ -287,13 +337,18 @@ public final class RuleIndexEquivalenceTest {
     /**
      * T12: a restful rule is not decided by the path alone, so the path cache must
      * not be written for it.
+     *
+     * <p>The rule is driven through the public request path, so that the cache
+     * eligibility the production code decides is the one under observation.</p>
      */
     @Test
     public void aRestfulRuleIsNotCacheableByPath() {
         final RuleData restful = restfulRule("restful", 0);
 
-        assertFalse(pathOnlyRuleSet(restful),
-                "a restful rule must not be treated as decided by the path");
+        final String cacheKey = executeWithRules(restful);
+
+        assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN_NAME, SELECTOR_ID, cacheKey),
+                "a restful rule must not be cached by the path");
     }
 
     /**
@@ -304,8 +359,10 @@ public final class RuleIndexEquivalenceTest {
     public void aRuleWithANonPathConditionIsNotCacheableByPath() {
         final RuleData headerRule = tenantRule("t1", 0);
 
-        assertFalse(pathOnlyRuleSet(headerRule),
-                "a rule with a header condition must not be treated as decided by the path");
+        final String cacheKey = executeWithRules(headerRule);
+
+        assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN_NAME, SELECTOR_ID, cacheKey),
+                "a rule with a header condition must not be cached by the path");
     }
 
     /**
@@ -313,26 +370,32 @@ public final class RuleIndexEquivalenceTest {
      */
     @Test
     public void noCacheEntryIsWrittenWhenTheRuleCacheIsDisabled() {
-        plugin.setRuleCacheEnabled(false);
+        disableRuleCache();
 
-        final RuleData rule = pathRule("cached", 0);
-        final String cacheKey = plugin.matchRuleAndExecuteForTest(exchange, List.of(rule), SELECTOR_ID, PATH);
+        final String cacheKey = executeWithRules(pathRule("cached", 0));
 
-        assertNull(MatchDataCache.getInstance().obtainRuleData(plugin.named(), SELECTOR_ID, cacheKey),
+        assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN_NAME, SELECTOR_ID, cacheKey),
                 "no cache entry may be written when the rule cache is disabled");
     }
 
     /**
      * T15: when nothing matches, the negative entry is written only if every
      * candidate is decided by the path alone.
+     *
+     * <p>The candidate does not match the request path, so the matcher takes the
+     * negative branch and writes the empty entry that records "no rule matched".</p>
      */
     @Test
     public void aNegativeEntryIsWrittenOnlyWhenEveryCandidateIsPathOnly() {
-        final RuleData pathOnly = pathRule("path-only", 0);
-        final String cacheKey = plugin.matchRuleAndExecuteForTest(exchange, List.of(pathOnly), SELECTOR_ID, PATH);
+        final RuleData pathOnly = otherPathRule("path-only", 0);
 
-        assertNotNull(MatchDataCache.getInstance().obtainRuleData(plugin.named(), SELECTOR_ID, cacheKey),
+        final String cacheKey = executeWithRules(pathOnly);
+
+        final RuleData cached = MatchDataCache.getInstance().obtainRuleData(PLUGIN_NAME, SELECTOR_ID, cacheKey);
+        assertNotNull(cached,
                 "a negative entry must be written when every candidate is decided by the path");
+        assertNull(cached.getId(),
+                "the negative entry must carry no rule id");
     }
 
     /**
@@ -342,9 +405,10 @@ public final class RuleIndexEquivalenceTest {
     @Test
     public void noNegativeEntryIsWrittenWhenACandidateIsNotPathOnly() {
         final RuleData headerRule = tenantRule("t1", 0);
-        final String cacheKey = plugin.matchRuleAndExecuteForTest(exchange, List.of(headerRule), SELECTOR_ID, PATH);
 
-        assertNull(MatchDataCache.getInstance().obtainRuleData(plugin.named(), SELECTOR_ID, cacheKey),
+        final String cacheKey = executeWithRules(headerRule);
+
+        assertNull(MatchDataCache.getInstance().obtainRuleData(PLUGIN_NAME, SELECTOR_ID, cacheKey),
                 "no negative entry may be written when a candidate is not decided by the path");
     }
 
@@ -388,8 +452,8 @@ public final class RuleIndexEquivalenceTest {
      */
     @Test
     public void indexedPathAgreesWithProductionWhenSortComesFirst() {
-        plugin.setMatchSortFirst(true);
-        assertTrue(plugin.isMatchSortFirst(), "the sort-first mode must be on");
+        shenyuConfig.setMatchSortFirst(true);
+        plugin = newPlugin();
 
         assertEquivalent(
                 twoConditionRule("specific", 9),
@@ -442,6 +506,34 @@ public final class RuleIndexEquivalenceTest {
     }
 
     /**
+     * The candidate set the index hands over must be narrower than the rule list,
+     * and the winner must not change because of it.
+     *
+     * <p>The general rule stands in front of the bucketed rule in the rule list, and
+     * both carry two conditions and the same sort, so the tie is decided by the
+     * order of the candidate set. The candidate set must keep that order, so the
+     * general rule stays the winner.</p>
+     */
+    @Test
+    public void theCandidateSetKeepsTheRuleListOrderWhenTheGeneralRuleComesFirst() {
+        final RuleData general = twoConditionRule("general", 0);
+        final RuleData bucketed = tenantRule("t1", 0);
+        final RuleData otherBucket = tenantRule("t2", 0);
+        final List<RuleData> allRules = List.of(general, bucketed, otherBucket);
+
+        final RuleIndex index = RuleIndex.build(allRules);
+        assertTrue(index.isPartitionable(), "the index must be partitionable for this case");
+        final List<RuleData> candidates = index.candidates("t1");
+        assertTrue(candidates.size() < allRules.size(),
+                "the candidate set must be narrower than the rule list");
+        assertEquals("general", candidates.get(0).getId(),
+                "the candidate set must keep the rule list order");
+        assertEquals("general", matchRule(candidates).idOfWinner(),
+                "the general rule must win the tie because it comes first in the rule list");
+        assertEquivalent(general, bucketed, otherBucket);
+    }
+
+    /**
      * Runs the production matcher over the given rules.
      *
      * @param rules the rules to match
@@ -454,6 +546,11 @@ public final class RuleIndexEquivalenceTest {
     /**
      * Runs the production matcher over the given rules.
      *
+     * <p>The production matcher is private and returns the uniqueness flag next to
+     * the winning rule, and the public request path does not report that flag, so
+     * the matcher is called reflectively here. Everything else in this test goes
+     * through the public path.</p>
+     *
      * @param rules the rules to match
      * @return the result the production matcher returned
      */
@@ -462,64 +559,41 @@ public final class RuleIndexEquivalenceTest {
             final Method method = AbstractShenyuPlugin.class
                     .getDeclaredMethod("matchRule", ServerWebExchange.class, Collection.class);
             method.setAccessible(true);
-            final Object pair = method.invoke(plugin, exchange, rules);
-            return new MatchResult(readLeft(pair), readRight(pair));
+            final Pair<?, ?> pair = (Pair<?, ?>) method.invoke(plugin, exchange, rules);
+            return new MatchResult((Boolean) pair.getLeft(), (RuleData) pair.getRight());
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException(e);
         }
     }
 
     /**
-     * Reads the uniqueness flag out of the pair the production matcher returned.
-     *
-     * @param pair the pair
-     * @return the uniqueness flag
+     * Turns the rule cache off, so that the cache eligibility can be observed.
      */
-    private Boolean readLeft(final Object pair) {
-        try {
-            final Field left = pair.getClass().getDeclaredField("left");
-            left.setAccessible(true);
-            return (Boolean) left.get(pair);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+    private void disableRuleCache() {
+        final MatchCacheConfig cache = new MatchCacheConfig();
+        cache.setEnabled(false);
+        shenyuConfig.getRuleMatchCache().setCache(cache);
+        plugin = newPlugin();
     }
 
     /**
-     * Reads the winning rule out of the pair the production matcher returned.
+     * Runs the public request path with the given rules and returns the rule cache
+     * key the production code used.
      *
-     * @param pair the pair
-     * @return the winning rule, or {@code null}
+     * <p>The cache key carries the configuration generation. The test builds the key
+     * from {@code BaseDataCache.getVersion() + ":" + path}, mirroring the
+     * production key format.</p>
+     *
+     * @param rules the rules the matcher sees
+     * @return the rule cache key
      */
-    private RuleData readRight(final Object pair) {
-        try {
-            final Field right = pair.getClass().getDeclaredField("right");
-            right.setAccessible(true);
-            return (RuleData) right.get(pair);
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
+    private String executeWithRules(final RuleData... rules) {
+        for (RuleData rule : rules) {
+            rule.setSelectorId(SELECTOR_ID);
+            BaseDataCache.getInstance().cacheRuleData(rule);
         }
-    }
-
-    /**
-     * Whether every enabled candidate is decided by the request path.
-     *
-     * <p>This mirrors the production check so that the test asserts the production
-     * contract rather than a copy of it. The production method is private, so it is
-     * called reflectively.</p>
-     *
-     * @param rule the rule
-     * @return {@code true} when the rule is decided by the path alone
-     */
-    private boolean pathOnlyRuleSet(final RuleData rule) {
-        try {
-            final Method method = AbstractShenyuPlugin.class
-                    .getDeclaredMethod("pathOnlyRuleSet", List.class);
-            method.setAccessible(true);
-            return (Boolean) method.invoke(plugin, List.of(rule));
-        } catch (ReflectiveOperationException e) {
-            throw new IllegalStateException(e);
-        }
+        plugin.execute(exchange, chain -> Mono.empty()).block();
+        return BaseDataCache.getInstance().getVersion() + ":" + PATH;
     }
 
     private RuleData tenantRule(final String tenant, final int sort) {
@@ -546,6 +620,23 @@ public final class RuleIndexEquivalenceTest {
 
     private RuleData pathRule(final String id, final int sort) {
         return rule(id, sort, MatchModeEnum.AND, List.of(pathCondition()));
+    }
+
+    /**
+     * A rule that is decided by the path alone but does not match the request path,
+     * so that the matcher takes its negative branch.
+     *
+     * @param id the rule id
+     * @param sort the sort
+     * @return the rule
+     */
+    private RuleData otherPathRule(final String id, final int sort) {
+        final ConditionData condition = new ConditionData();
+        condition.setOperator("match");
+        condition.setParamType("uri");
+        condition.setParamName("/");
+        condition.setParamValue("/other/**");
+        return rule(id, sort, MatchModeEnum.AND, List.of(condition));
     }
 
     private RuleData disabledRule(final String id, final int sort) {
@@ -592,7 +683,7 @@ public final class RuleIndexEquivalenceTest {
         return RuleData.builder()
                 .id(id)
                 .name(id)
-                .pluginName("SHENYU")
+                .pluginName(PLUGIN_NAME)
                 .selectorId(SELECTOR_ID)
                 .enabled(true)
                 .matchRestful(false)
@@ -632,7 +723,7 @@ public final class RuleIndexEquivalenceTest {
 
         @Override
         protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain,
-                                       final org.apache.shenyu.common.dto.SelectorData selector,
+                                       final SelectorData selector,
                                        final RuleData rule) {
             return Mono.empty();
         }
@@ -644,64 +735,18 @@ public final class RuleIndexEquivalenceTest {
 
         @Override
         public String named() {
-            return "SHENYU";
+            return PLUGIN_NAME;
         }
 
         /**
-         * Sets the sort-first matching mode the production matcher reads.
+         * Loads the match configuration, so that the production matcher reads the
+         * configured matching mode.
          *
-         * @param sortFirst whether the sort decides before the specificity
+         * <p>The production matcher reads {@code matchSortFirst} from the field the
+         * configuration was loaded into, so the configuration must be loaded before
+         * the matcher runs.</p>
          */
-        void setMatchSortFirst(final boolean sortFirst) {
-            try {
-                final Field field = AbstractShenyuPlugin.class.getDeclaredField("matchSortFirst");
-                field.setAccessible(true);
-                field.set(this, sortFirst);
-            } catch (ReflectiveOperationException e) {
-                throw new IllegalStateException(e);
-            }
-        }
-
-        /**
-         * Whether the sort-first matching mode is on.
-         *
-         * @return {@code true} when the sort decides before the specificity
-         */
-        boolean isMatchSortFirst() {
-            try {
-                final Field field = AbstractShenyuPlugin.class.getDeclaredField("matchSortFirst");
-                field.setAccessible(true);
-                final Object value = field.get(this);
-                return Boolean.TRUE.equals(value);
-            } catch (ReflectiveOperationException e) {
-                throw new IllegalStateException(e);
-            }
-        }
-
-        /**
-         * Turns the rule cache off, so that the cache eligibility can be observed.
-         *
-         * @param enabled whether the rule cache is on
-         */
-        void setRuleCacheEnabled(final boolean enabled) {
-            initMatchConfig();
-            try {
-                final Field field = AbstractShenyuPlugin.class.getDeclaredField("ruleMatchConfig");
-                field.setAccessible(true);
-                final Object config = field.get(this);
-                final Method method = config.getClass().getMethod("getCache");
-                final Object cache = method.invoke(config);
-                final Method enabledMethod = cache.getClass().getMethod("setEnabled", Boolean.class);
-                enabledMethod.invoke(cache, enabled);
-            } catch (ReflectiveOperationException e) {
-                throw new IllegalStateException(e);
-            }
-        }
-
-        /**
-         * Loads the match configuration, so that the cache settings are available.
-         */
-        private void initMatchConfig() {
+        void loadMatchConfig() {
             try {
                 final Method method = AbstractShenyuPlugin.class.getDeclaredMethod("initMatchConfig");
                 method.setAccessible(true);
@@ -709,46 +754,6 @@ public final class RuleIndexEquivalenceTest {
             } catch (ReflectiveOperationException e) {
                 throw new IllegalStateException(e);
             }
-        }
-
-        /**
-         * Runs the production rule matcher with its caching side effects, so that
-         * the cache entries can be observed.
-         *
-         * @param exchange the exchange
-         * @param rules the rules
-         * @param selectorId the selector id
-         * @param path the request path
-         * @return the rule cache key the production code used
-         */
-        String matchRuleAndExecuteForTest(final ServerWebExchange exchange, final List<RuleData> rules,
-                                          final String selectorId, final String path) {
-            initMatchConfig();
-            try {
-                final Class<?> keysClass = matchCacheKeysClass();
-                final Method of = keysClass.getDeclaredMethod("of", String.class, boolean.class, boolean.class);
-                of.setAccessible(true);
-                final Object keys = of.invoke(null, path, false, true);
-                final Method method = AbstractShenyuPlugin.class
-                        .getDeclaredMethod("defaultMatchRule", ServerWebExchange.class, List.class,
-                                String.class, keysClass);
-                method.setAccessible(true);
-                method.invoke(this, exchange, rules, selectorId, keys);
-                final Method ruleKey = keysClass.getDeclaredMethod("ruleKey");
-                ruleKey.setAccessible(true);
-                return (String) ruleKey.invoke(keys);
-            } catch (ReflectiveOperationException e) {
-                throw new IllegalStateException(e);
-            }
-        }
-
-        /**
-         * The private class the production matcher takes its cache keys in.
-         *
-         * @return the class of the match cache keys
-         */
-        private static Class<?> matchCacheKeysClass() {
-            return classOf("org.apache.shenyu.plugin.base.AbstractShenyuPlugin$MatchCacheKeys");
         }
     }
 }
