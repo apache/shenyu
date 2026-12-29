@@ -73,8 +73,9 @@ public final class ShenyuPluginClassLoaderHolder {
         String jarKey = Optional.ofNullable(pluginJar.getAbsolutePath()).orElse(pluginJar.getJarKey());
         ReentrantLock lock = pluginLocks.computeIfAbsent(jarKey, key -> new ReentrantLock());
         lock.lock();
-        ShenyuPluginClassLoader candidate = new ShenyuPluginClassLoader(pluginJar);
         ShenyuPluginClassLoader previous = pluginCache.get(jarKey);
+        Set<String> requiredClasses = Objects.isNull(previous) ? Set.of() : previous.getLoadedBeanClasses();
+        ShenyuPluginClassLoader candidate = new ShenyuPluginClassLoader(pluginJar, requiredClasses);
         try {
             activation.accept(candidate);
             if (Objects.nonNull(previous)) {

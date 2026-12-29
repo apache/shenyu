@@ -17,12 +17,14 @@
 
 package org.apache.shenyu.web.loader;
 
+import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.spi.ExtensionLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.asm.ClassReader;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.support.GenericBeanDefinition;
 import org.springframework.stereotype.Component;
@@ -49,6 +51,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Stream;
 
 /**
  * ShenyuUploadPluginClassLoader.
@@ -82,11 +85,26 @@ public final class ShenyuPluginClassLoader extends ClassLoader implements Closea
 
     private final AtomicBoolean closed = new AtomicBoolean();
 
+    private final Set<String> loadedBeanClasses = ConcurrentHashMap.newKeySet();
+
     private final PluginJarParser.PluginJar pluginJar;
 
+    private final Set<String> requiredClasses;
+
     public ShenyuPluginClassLoader(final PluginJarParser.PluginJar pluginJar) {
+        this(pluginJar, Set.of());
+    }
+
+    /**
+     * Instantiates a class loader that replaces another one.
+     *
+     * @param pluginJar plugin jar
+     * @param requiredClasses classes that must not be skipped if the jar has them, because the replaced loader uses them
+     */
+    ShenyuPluginClassLoader(final PluginJarParser.PluginJar pluginJar, final Set<String> requiredClasses) {
         super(ShenyuPluginClassLoader.class.getClassLoader());
         this.pluginJar = pluginJar;
+        this.requiredClasses = requiredClasses;
     }
 
     /**
@@ -118,14 +136,20 @@ public final class ShenyuPluginClassLoader extends ClassLoader implements Closea
                 if (Objects.nonNull(instance)) {
                     ShenyuLoaderResult result = buildResult(instance);
                     results.add(result);
+                    loadedBeanClasses.add(className);
                     if (Objects.nonNull(result.getShenyuPlugin())) {
                         loadedPluginNames.add(result.getShenyuPlugin().named());
                     }
                     LOG.info("The class successfully loaded into a upload-Jar-plugin {} is registered as a spring bean", className);
                 }
-            } catch (ClassNotFoundException | IllegalAccessException | InstantiationException | LinkageError e) {
-                // A bundled library can have classes for an optional dependency that is not in the jar.
+            } catch (ClassNotFoundException | IllegalAccessException | InstantiationException e) {
                 LOG.warn("Registering upload-Jar-plugins succeeds spring bean fails:{}", className, e);
+            } catch (LinkageError e) {
+                if (requiredClasses.contains(className) || isPluginClass(className)) {
+                    throw new ShenyuException("The class " + className + " of the plugin jar cannot be loaded", e);
+                }
+                // A bundled library can have classes for an optional dependency that is not in the jar.
+                LOG.warn("The class {} of the plugin jar is skipped because it cannot be loaded", className, e);
             }
         });
         return results;
@@ -348,6 +372,27 @@ public final class ShenyuPluginClassLoader extends ClassLoader implements Closea
         return pluginKey + "#" + generation + "#" + className;
     }
 
+    /**
+     * Read from the class file whether a class that cannot be loaded is a plugin or a plugin data handler.
+     *
+     * @param className name of a class, or of a parent class or interface
+     * @return whether the class has one of these types
+     */
+    private boolean isPluginClass(final String className) {
+        byte[] bytes = pluginJar.getClazzMap().get(className);
+        if (Objects.isNull(bytes)) {
+            try {
+                Class<?> clazz = Class.forName(className, false, getParent());
+                return ShenyuPlugin.class.isAssignableFrom(clazz) || PluginDataHandler.class.isAssignableFrom(clazz);
+            } catch (ClassNotFoundException | LinkageError e) {
+                return false;
+            }
+        }
+        ClassReader reader = new ClassReader(bytes);
+        return Stream.concat(Stream.ofNullable(reader.getSuperName()), Arrays.stream(reader.getInterfaces()))
+                .anyMatch(name -> isPluginClass(name.replace('/', '.')));
+    }
+
     private ShenyuLoaderResult buildResult(final Object instance) {
         ShenyuLoaderResult result = new ShenyuLoaderResult();
         if (instance instanceof ShenyuPlugin) {
@@ -379,6 +424,10 @@ public final class ShenyuPluginClassLoader extends ClassLoader implements Closea
      */
     public Set<String> getLoadedPluginNames() {
         return Set.copyOf(loadedPluginNames);
+    }
+
+    Set<String> getLoadedBeanClasses() {
+        return Set.copyOf(loadedBeanClasses);
     }
 
 }

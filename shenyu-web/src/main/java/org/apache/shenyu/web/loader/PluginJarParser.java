@@ -66,7 +66,7 @@ public class PluginJarParser {
                     }
                     continue;
                 }
-                if (!jarEntry.isDirectory() && entryName.endsWith(".class") && !isResourceClass(entryName)) {
+                if (!jarEntry.isDirectory() && entryName.endsWith(".class") && !isNonLoadableClassEntry(entryName)) {
                     String className = jarEntry.getName().substring(0, entryName.length() - 6).replaceAll("/", ".");
                     pluginJar.clazzMap.put(className, getClassByteArray(jarInputStream));
                 } else {
@@ -87,10 +87,10 @@ public class PluginJarParser {
      * for other Java releases. The name of such a version does not match its path in the jar.
      *
      * @param entryName jar entry name
-     * @return whether the entry is only a resource
+     * @return whether the entry is a class file that cannot be loaded under its name
      */
-    static boolean isResourceClass(final String entryName) {
-        return MODULE_DESCRIPTOR.equals(entryName) || entryName.startsWith("META-INF/versions/");
+    static boolean isNonLoadableClassEntry(final String entryName) {
+        return entryName.endsWith(".class") && (MODULE_DESCRIPTOR.equals(entryName) || entryName.startsWith("META-INF/versions/"));
     }
 
     /**
