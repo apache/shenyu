@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.k8s;
 
+import io.kubernetes.client.custom.IntOrString;
 import io.kubernetes.client.extended.controller.reconciler.Request;
 import io.kubernetes.client.extended.controller.reconciler.Result;
 import io.kubernetes.client.informer.SharedIndexInformer;
@@ -35,34 +36,47 @@ import io.kubernetes.client.openapi.models.V1IngressBackendBuilder;
 import io.kubernetes.client.openapi.models.V1IngressBuilder;
 import io.kubernetes.client.openapi.models.V1IngressRule;
 import io.kubernetes.client.openapi.models.V1IngressRuleBuilder;
+import io.kubernetes.client.openapi.models.V1IngressTLSBuilder;
 import io.kubernetes.client.openapi.models.V1Secret;
 import io.kubernetes.client.openapi.models.V1Service;
+import io.kubernetes.client.openapi.models.V1ServiceBuilder;
+import io.kubernetes.client.openapi.models.V1ServicePort;
+import io.netty.util.concurrent.ImmediateEventExecutor;
 import org.apache.shenyu.common.config.ssl.ShenyuSniAsyncMapping;
+import org.apache.shenyu.common.config.ssl.SslCrtAndKeyStream;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.PluginRoleEnum;
 import org.apache.shenyu.k8s.cache.IngressCache;
+import org.apache.shenyu.k8s.cache.IngressSecretCache;
 import org.apache.shenyu.k8s.cache.IngressSelectorCache;
 import org.apache.shenyu.k8s.cache.ServiceIngressCache;
 import org.apache.shenyu.k8s.common.IngressConfiguration;
 import org.apache.shenyu.k8s.common.IngressConstants;
 import org.apache.shenyu.k8s.common.ServiceIngressRelation;
 import org.apache.shenyu.k8s.common.ShenyuMemoryConfig;
-import org.apache.shenyu.k8s.parser.IngressPluginDefinition;
+import org.apache.shenyu.k8s.parser.EndpointsUnavailableException;
 import org.apache.shenyu.k8s.parser.IngressParser;
+import org.apache.shenyu.k8s.parser.IngressPluginDefinition;
+import org.apache.shenyu.k8s.reconciler.EndpointsReconciler;
 import org.apache.shenyu.k8s.reconciler.IngressReconciler;
 import org.apache.shenyu.k8s.repository.ShenyuCacheRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -101,6 +115,14 @@ public final class IngressReconcilerTest {
 
     private Indexer<V1Ingress> ingressIndexer;
 
+    private Indexer<V1Service> serviceIndexer;
+
+    private Indexer<V1Endpoints> endpointsIndexer;
+
+    private SharedIndexInformer<V1Service> serviceInformer;
+
+    private SharedIndexInformer<V1Endpoints> endpointsInformer;
+
     private ShenyuCacheRepository shenyuCacheRepository;
 
     private IngressReconciler ingressReconciler;
@@ -110,22 +132,29 @@ public final class IngressReconcilerTest {
     @BeforeEach
     @SuppressWarnings("unchecked")
     public void init() {
+        savedSelectorData.clear();
         SharedIndexInformer<V1Ingress> ingressInformer = mock(SharedIndexInformer.class);
         ingressIndexer = mock(Indexer.class);
         when(ingressInformer.getIndexer()).thenReturn(ingressIndexer);
 
-        SharedIndexInformer<V1Service> serviceInformer = mock(SharedIndexInformer.class);
-        when(serviceInformer.getIndexer()).thenReturn(mock(Indexer.class));
+        serviceInformer = mock(SharedIndexInformer.class);
+        serviceIndexer = mock(Indexer.class);
+        when(serviceInformer.getIndexer()).thenReturn(serviceIndexer);
+        when(serviceIndexer.getByKey(NAMESPACE + "/" + SERVICE_NAME)).thenReturn(new V1ServiceBuilder()
+                .withNewMetadata().withNamespace(NAMESPACE).withName(SERVICE_NAME).endMetadata()
+                .withNewSpec().withPorts(new V1ServicePort().name("http").port(BACKEND_PORT)
+                        .targetPort(new IntOrString(ENDPOINT_PORT)).protocol("TCP")).endSpec()
+                .build());
 
-        SharedIndexInformer<V1Endpoints> endpointsInformer = mock(SharedIndexInformer.class);
-        Indexer<V1Endpoints> endpointsIndexer = mock(Indexer.class);
+        endpointsInformer = mock(SharedIndexInformer.class);
+        endpointsIndexer = mock(Indexer.class);
         when(endpointsInformer.getIndexer()).thenReturn(endpointsIndexer);
         V1Endpoints endpoints = new V1EndpointsBuilder()
                 .withKind("Endpoints")
                 .withNewMetadata().withNamespace(NAMESPACE).withName(SERVICE_NAME).endMetadata()
                 .withSubsets(new V1EndpointSubsetBuilder()
                         .withAddresses(new V1EndpointAddress().ip("10.0.0.1"))
-                        .withPorts(new CoreV1EndpointPort().port(ENDPOINT_PORT).protocol("TCP"))
+                        .withPorts(new CoreV1EndpointPort().name("http").port(ENDPOINT_PORT).protocol("TCP"))
                         .build())
                 .build();
         when(endpointsIndexer.getByKey(NAMESPACE + "/" + SERVICE_NAME)).thenReturn(endpoints);
@@ -133,10 +162,24 @@ public final class IngressReconcilerTest {
         shenyuCacheRepository = mock(ShenyuCacheRepository.class);
         when(shenyuCacheRepository.findRuleDataList(anyString())).thenReturn(Collections.emptyList());
         doAnswer(invocation -> {
-            savedSelectorData.add(invocation.getArgument(0));
+            SelectorData data = invocation.getArgument(0);
+            savedSelectorData.add(data);
             return null;
         }).when(shenyuCacheRepository).saveOrUpdateSelectorData(any());
+        doAnswer(invocation -> {
+            SelectorData data = invocation.getArgument(0);
+            savedSelectorData.add(data);
+            return null;
+        }).when(shenyuCacheRepository).saveSelectorWithoutUpstreams(any());
         when(shenyuCacheRepository.findSelectorDataList(anyString())).thenAnswer(invocation -> new ArrayList<>(savedSelectorData));
+        when(shenyuCacheRepository.findSelectorData(anyString(), anyString())).thenAnswer(invocation -> {
+            String plugin = invocation.getArgument(0);
+            String id = invocation.getArgument(1);
+            return savedSelectorData.stream()
+                    .filter(s -> plugin.equals(s.getPluginName()) && id.equals(s.getId()))
+                    .reduce((first, second) -> second)
+                    .orElse(null);
+        });
 
         SharedIndexInformer<V1Secret> secretInformer = mock(SharedIndexInformer.class);
         ingressReconciler = new IngressReconciler(ingressInformer, secretInformer, shenyuCacheRepository,
@@ -149,7 +192,7 @@ public final class IngressReconcilerTest {
     }
 
     @Test
-    public void testReconcileNewIngressSavesConfigAndRefreshesUpstreamFromEndpoints() {
+    public void testReconcileNewIngressPublishesOnceWithResolvedEndpointPort() {
         mockIngress(shenyuAnnotations(new HashMap<>()), "/test", "Exact", null);
 
         Result result = ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
@@ -161,12 +204,10 @@ public final class IngressReconcilerTest {
         assertTrue(ingressRelations.stream().anyMatch(relation -> relation.isSameIngress(NAMESPACE, INGRESS_NAME)));
         verify(shenyuCacheRepository).saveOrUpdateRuleData(any());
 
-        // the selector is first saved with the ingress backend port and then refreshed with the endpoints port
-        assertEquals(2, savedSelectorData.size());
+        // Published exactly once directly with the resolved endpoint port (no initial declared-port write)
+        assertEquals(1, savedSelectorData.size());
         assertEquals(PluginEnum.DIVIDE.getName(), savedSelectorData.get(0).getPluginName());
-        assertThat(savedSelectorData.get(0).getHandle(), containsString("10.0.0.1:" + BACKEND_PORT));
-        assertThat(savedSelectorData.get(1).getHandle(), containsString("10.0.0.1:" + ENDPOINT_PORT));
-        assertEquals(savedSelectorData.get(0).getId(), savedSelectorData.get(1).getId());
+        assertThat(savedSelectorData.get(0).getHandle(), containsString("10.0.0.1:" + ENDPOINT_PORT));
     }
 
     @Test
@@ -203,6 +244,201 @@ public final class IngressReconcilerTest {
     }
 
     @Test
+    public void testRemovingIngressClassCleansUpSelectorsRulesRelationsAndCache() throws IOException {
+        final String domain = "class-exit.example.com";
+        final ShenyuSniAsyncMapping mapping = new ShenyuSniAsyncMapping();
+        IngressParser parserWithTls = mock(IngressParser.class);
+        when(parserWithTls.getServiceLister()).thenReturn(new Lister<>(serviceIndexer));
+        when(parserWithTls.getEndpointsLister()).thenReturn(new Lister<>(endpointsIndexer));
+        when(parserWithTls.findPluginDefinition(any())).thenReturn(Optional.empty());
+        List<ShenyuMemoryConfig> configs = new IngressParser(serviceInformer, endpointsInformer)
+                .parse(buildIngress(shenyuAnnotations(new HashMap<>()), "/test", "Prefix", IngressConstants.SHENYU_INGRESS_CLASS), null);
+        configs.get(0).setTlsConfigList(List.of(new SslCrtAndKeyStream(domain,
+                new ByteArrayInputStream(sslResource("/ssl/localhost-cert.pem")),
+                new ByteArrayInputStream(sslResource("/ssl/localhost-key.pem")))));
+        when(parserWithTls.parse(any(), any())).thenReturn(configs);
+
+        final IngressReconciler localReconciler = new IngressReconciler(ingressInformerFor(ingressIndexer), mockInformer(),
+                shenyuCacheRepository, mapping, parserWithTls, mock(ApiClient.class));
+        V1Ingress owned = new V1IngressBuilder(buildIngress(new HashMap<>(), "/test", "Prefix", IngressConstants.SHENYU_INGRESS_CLASS))
+                .editSpec().withTls(new V1IngressTLSBuilder().withSecretName("tls-secret").withHosts(domain).build()).endSpec()
+                .build();
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(owned);
+        when(shenyuCacheRepository.findRuleDataList(anyString())).thenReturn(List.of(RuleData.builder().id("rule-exit").build()));
+        try {
+            localReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+            assertNotNull(IngressCache.getInstance().get(NAMESPACE, INGRESS_NAME));
+            assertFalse(ServiceIngressCache.getInstance().getIngressName(NAMESPACE, SERVICE_NAME).isEmpty());
+            assertTrue(mapping.map(domain, ImmediateEventExecutor.INSTANCE.newPromise()).isSuccess());
+
+            IngressSecretCache.getInstance().markTlsDirty(NAMESPACE, INGRESS_NAME);
+            mockIngress(new HashMap<>(), "/test", "Prefix", "nginx");
+            Result result = localReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+            assertEquals(new Result(false), result);
+            final String selectorId = savedSelectorData.get(0).getId();
+            verify(shenyuCacheRepository).deleteRuleData(eq(PluginEnum.DIVIDE.getName()), eq(selectorId), eq("rule-exit"));
+            verify(shenyuCacheRepository, atLeastOnce()).deleteSelectorData(eq(PluginEnum.DIVIDE.getName()), eq(selectorId));
+            assertNull(IngressCache.getInstance().get(NAMESPACE, INGRESS_NAME));
+            assertNull(IngressSelectorCache.getInstance().get(NAMESPACE, INGRESS_NAME, PluginEnum.DIVIDE.getName()));
+            assertTrue(ServiceIngressCache.getInstance().getIngressName(NAMESPACE, SERVICE_NAME).isEmpty());
+            assertNull(IngressSecretCache.getInstance().getDomainByIngress(NAMESPACE, INGRESS_NAME));
+            assertFalse(IngressSecretCache.getInstance().isTlsDirty(NAMESPACE, INGRESS_NAME));
+            assertFalse(mapping.map(domain, ImmediateEventExecutor.INSTANCE.newPromise()).isSuccess());
+        } finally {
+            IngressSecretCache.getInstance().consumeTlsDirty(NAMESPACE, INGRESS_NAME);
+            IngressSecretCache.getInstance().removeDomainByIngress(NAMESPACE, INGRESS_NAME);
+            IngressSecretCache.getInstance().releaseDomain(domain, NAMESPACE, INGRESS_NAME);
+            IngressSecretCache.getInstance().removeTlsRevision(NAMESPACE, INGRESS_NAME, domain);
+        }
+    }
+
+    @Test
+    public void testTlsStreamIoExceptionLeavesOldStateAndRelationsUnchanged() throws IOException {
+        final String otherService = "other-service";
+        IngressParser parser = mock(IngressParser.class);
+        when(parser.getServiceLister()).thenReturn(new Lister<>(serviceIndexer));
+        when(parser.getEndpointsLister()).thenReturn(new Lister<>(endpointsIndexer));
+        when(parser.findPluginDefinition(any())).thenReturn(Optional.empty());
+        V1Ingress first = buildIngress(shenyuAnnotations(new HashMap<>()), "/first", "Exact", null);
+        List<ShenyuMemoryConfig> firstConfigs = new IngressParser(serviceInformer, endpointsInformer).parse(first, null);
+        when(parser.parse(any(), any())).thenReturn(firstConfigs);
+
+        IngressReconciler localReconciler = new IngressReconciler(ingressInformerFor(ingressIndexer), mockInformer(),
+                shenyuCacheRepository, new ShenyuSniAsyncMapping(), parser, mock(ApiClient.class));
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(first);
+        localReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+        final String oldSelectorId = savedSelectorData.get(0).getId();
+
+        InputStream failingStream = mock(InputStream.class);
+        when(failingStream.readAllBytes()).thenThrow(new IOException("tls read failure"));
+        ShenyuMemoryConfig failingConfig = new ShenyuMemoryConfig();
+        failingConfig.setRouteConfigList(firstConfigs.get(0).getRouteConfigList());
+        failingConfig.setTlsConfigList(List.of(new SslCrtAndKeyStream("broken.example.com",
+                failingStream, new ByteArrayInputStream(new byte[]{1}))));
+        when(parser.parse(any(), any())).thenReturn(List.of(failingConfig));
+
+        V1Ingress second = new V1IngressBuilder(first)
+                .editSpec().editFirstRule().editHttp().editFirstPath()
+                .editBackend().editService().withName(otherService).endService().endBackend()
+                .endPath().endHttp().endRule().endSpec()
+                .build();
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(second);
+
+        Result retry = localReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+        assertEquals(new Result(true), retry);
+        verify(shenyuCacheRepository, never()).deleteSelectorData(anyString(), eq(oldSelectorId));
+        assertFalse(ServiceIngressCache.getInstance().getIngressName(NAMESPACE, SERVICE_NAME).isEmpty());
+        assertTrue(ServiceIngressCache.getInstance().getIngressName(NAMESPACE, otherService).isEmpty());
+        assertEquals(first, IngressCache.getInstance().get(NAMESPACE, INGRESS_NAME));
+    }
+
+    @Test
+    public void testTlsDirtyMarkedDuringParseRemainsDirtyAfterReconcile() {
+        IngressParser parser = mock(IngressParser.class);
+        when(parser.getServiceLister()).thenReturn(new Lister<>(serviceIndexer));
+        when(parser.getEndpointsLister()).thenReturn(new Lister<>(endpointsIndexer));
+        when(parser.findPluginDefinition(any())).thenReturn(Optional.empty());
+        V1Ingress ingress = buildIngress(shenyuAnnotations(new HashMap<>()), "/dirty", "Exact", null);
+        List<ShenyuMemoryConfig> configs = new IngressParser(serviceInformer, endpointsInformer).parse(ingress, null);
+        when(parser.parse(any(), any())).thenReturn(configs);
+
+        IngressReconciler localReconciler = new IngressReconciler(ingressInformerFor(ingressIndexer), mockInformer(),
+                shenyuCacheRepository, new ShenyuSniAsyncMapping(), parser, mock(ApiClient.class));
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(ingress);
+        try {
+            localReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+            IngressSecretCache.getInstance().markTlsDirty(NAMESPACE, INGRESS_NAME);
+            when(parser.parse(any(), any())).thenAnswer(invocation -> {
+                IngressSecretCache.getInstance().markTlsDirty(NAMESPACE, INGRESS_NAME);
+                return configs;
+            });
+
+            Result result = localReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+            assertEquals(new Result(false), result);
+            assertTrue(IngressSecretCache.getInstance().isTlsDirty(NAMESPACE, INGRESS_NAME));
+        } finally {
+            IngressSecretCache.getInstance().consumeTlsDirty(NAMESPACE, INGRESS_NAME);
+        }
+    }
+
+    @Test
+    public void testUppercaseWebSocketAnnotationIndexesAndCleansUnderWebSocketPlugin() {
+        Map<String, String> annotations = new HashMap<>();
+        annotations.put(IngressConstants.PLUGIN_WEB_SOCKET_ENABLED, "TRUE");
+        mockIngress(shenyuAnnotations(annotations), "/ws-upper", "Prefix", null);
+
+        Result result = ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+        assertEquals(new Result(false), result);
+        assertEquals(1, IngressSelectorCache.getInstance().getBindings(NAMESPACE, INGRESS_NAME, PluginEnum.WEB_SOCKET.getName()).size());
+        assertNull(IngressSelectorCache.getInstance().get(NAMESPACE, INGRESS_NAME, PluginEnum.DIVIDE.getName()));
+
+        mockIngress(new HashMap<>(), "/ws-upper", "Prefix", "nginx");
+        ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+        verify(shenyuCacheRepository, atLeastOnce()).deleteSelectorData(eq(PluginEnum.WEB_SOCKET.getName()), anyString());
+        assertNull(IngressSelectorCache.getInstance().get(NAMESPACE, INGRESS_NAME, PluginEnum.WEB_SOCKET.getName()));
+    }
+
+    @Test
+    public void testRulelessDefaultBackendWithTlsActivatesCertificate() throws IOException {
+        final String domain = "default-tls.example.com";
+        final ShenyuSniAsyncMapping mapping = new ShenyuSniAsyncMapping();
+        mockIngressWithOnlyADefaultBackend(NAMESPACE, INGRESS_NAME);
+        V1Ingress base = ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME);
+        V1Ingress withTls = new V1IngressBuilder(base)
+                .editSpec().withTls(new V1IngressTLSBuilder().withSecretName("tls-default").withHosts(domain).build()).endSpec()
+                .build();
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(withTls);
+
+        IngressParser parser = mock(IngressParser.class);
+        when(parser.getServiceLister()).thenReturn(new Lister<>(serviceIndexer));
+        when(parser.getEndpointsLister()).thenReturn(new Lister<>(endpointsIndexer));
+        when(parser.findPluginDefinition(any())).thenReturn(Optional.empty());
+        List<ShenyuMemoryConfig> configs = new IngressParser(serviceInformer, endpointsInformer).parse(base, null);
+        configs.get(0).setTlsConfigList(List.of(new SslCrtAndKeyStream(domain,
+                new ByteArrayInputStream(sslResource("/ssl/localhost-cert.pem")),
+                new ByteArrayInputStream(sslResource("/ssl/localhost-key.pem")))));
+        when(parser.parse(any(), any())).thenReturn(configs);
+
+        IngressReconciler localReconciler = new IngressReconciler(ingressInformerFor(ingressIndexer), mockInformer(),
+                shenyuCacheRepository, mapping, parser, mock(ApiClient.class));
+        try {
+            Result result = localReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+            assertEquals(new Result(false), result);
+            assertTrue(mapping.map(domain, ImmediateEventExecutor.INSTANCE.newPromise()).isSuccess());
+        } finally {
+            when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(null);
+            localReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+            IngressSecretCache.getInstance().releaseDomain(domain, NAMESPACE, INGRESS_NAME);
+            IngressSecretCache.getInstance().removeTlsRevision(NAMESPACE, INGRESS_NAME, domain);
+        }
+    }
+
+    @Test
+    public void testDefaultBackendDoesNotOverrideFirstPathPortInServiceRelation() {
+        V1Ingress ingress = new V1IngressBuilder(buildIngress(shenyuAnnotations(new HashMap<>()), "/api", "Prefix", null))
+                .editSpec().withDefaultBackend(new V1IngressBackendBuilder()
+                        .withNewService().withName(SERVICE_NAME).withNewPort().withNumber(9091).endPort().endService()
+                        .build())
+                .endSpec()
+                .build();
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(ingress);
+
+        Result result = ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+        assertEquals(new Result(false), result);
+        List<ServiceIngressRelation> relations = ServiceIngressCache.getInstance().getIngressName(NAMESPACE, SERVICE_NAME);
+        assertEquals(1, relations.size());
+        assertEquals(Integer.valueOf(BACKEND_PORT), relations.get(0).getPort().getNumber());
+    }
+
+    @Test
     public void testUnownedIngressCannotEnableGlobalPlugin() {
         Map<String, String> annotations = new HashMap<>();
         annotations.put(IngressConstants.K8S_INGRESS_CLASS_ANNOTATION_KEY, "nginx");
@@ -227,8 +463,40 @@ public final class IngressReconcilerTest {
     }
 
     @Test
-    public void testReconcileIngressWithoutRulesSavesItsDefaultBackend() {
-        mockIngressWithOnlyADefaultBackend();
+    public void testParseFailureLeavesOldConfigurationUnchanged() {
+        IngressParser failingParser = mock(IngressParser.class);
+        when(failingParser.getServiceLister()).thenReturn(new Lister<>(serviceIndexer));
+        when(failingParser.getEndpointsLister()).thenReturn(new Lister<>(endpointsIndexer));
+        when(failingParser.findPluginDefinition(any())).thenReturn(java.util.Optional.empty());
+        List<ShenyuMemoryConfig> initial = new IngressParser(serviceInformer, endpointsInformer)
+                .parse(buildIngress(shenyuAnnotations(new HashMap<>()), "/test", "Exact", null), null);
+        when(failingParser.parse(any(), any())).thenReturn(initial);
+
+        SharedIndexInformer<V1Ingress> localIngressInformer = mockIngressInformer();
+        V1Ingress first = buildIngress(shenyuAnnotations(new HashMap<>()), "/test", "Exact", null);
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(first);
+        IngressReconciler localReconciler = new IngressReconciler(localIngressInformer, mockInformer(), shenyuCacheRepository,
+                new ShenyuSniAsyncMapping(), failingParser, mock(ApiClient.class));
+        localReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+        final String oldSelectorId = savedSelectorData.get(0).getId();
+
+        // Update triggers parse(), which throws EndpointsUnavailableException
+        V1Ingress second = buildIngress(shenyuAnnotations(new HashMap<>()), "/test-updated", "Exact", null);
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(second);
+        when(failingParser.parse(any(), any())).thenThrow(new EndpointsUnavailableException(NAMESPACE, "primary-svc"));
+
+        Result retry = localReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+
+        assertEquals(new Result(true), retry);
+        verify(shenyuCacheRepository, never()).deleteSelectorData(anyString(), eq(oldSelectorId));
+        assertEquals(first, IngressCache.getInstance().get(NAMESPACE, INGRESS_NAME));
+    }
+
+    @Test
+    public void testReconcileIngressWithoutRulesSavesClearsAndReleasesGlobalDefaultBackend() {
+        String secondIngress = "second-default-ingress";
+        mockIngressWithOnlyADefaultBackend(NAMESPACE, INGRESS_NAME);
+        mockIngressWithOnlyADefaultBackend(NAMESPACE, secondIngress);
         try {
             Result result = ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
 
@@ -236,22 +504,37 @@ public final class IngressReconcilerTest {
             assertFalse(savedSelectorData.isEmpty(), "the default backend must be saved as the global default");
             SelectorData globalDefault = savedSelectorData.get(savedSelectorData.size() - 1);
             assertEquals(PluginEnum.DIVIDE.getName(), globalDefault.getPluginName());
-            assertThat(globalDefault.getHandle(), containsString("10.0.0.1:"));
+            assertThat(globalDefault.getHandle(), containsString("10.0.0.1:" + ENDPOINT_PORT));
             assertNotNull(IngressSelectorCache.getInstance().get(NAMESPACE, INGRESS_NAME, PluginEnum.DIVIDE.getName()));
-            assertNotNull(IngressCache.getInstance().get(NAMESPACE, INGRESS_NAME));
-        } finally {
-            // deleting the ingress releases the global default backend, which the reconciler keeps for every instance
+
+            // Endpoints become empty -> global default backend selector is cleared
+            when(endpointsIndexer.getByKey(NAMESPACE + "/" + SERVICE_NAME)).thenReturn(null);
+            new EndpointsReconciler(endpointsInformer, serviceInformer, shenyuCacheRepository)
+                    .reconcile(new Request(NAMESPACE, SERVICE_NAME));
+            verify(shenyuCacheRepository).saveSelectorWithoutUpstreams(any());
+
+            // Delete owner -> deletes the fixed-ID selector BEFORE releasing globalDefaultBackend
             when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(null);
             ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+            verify(shenyuCacheRepository).deleteSelectorData(eq(PluginEnum.DIVIDE.getName()), eq(globalDefault.getId()));
+            assertNull(IngressSelectorCache.getInstance().get(NAMESPACE, INGRESS_NAME, PluginEnum.DIVIDE.getName()));
+
+            // New Ingress claims ownership
+            ingressReconciler.reconcile(new Request(NAMESPACE, secondIngress));
+            assertNotNull(IngressSelectorCache.getInstance().get(NAMESPACE, secondIngress, PluginEnum.DIVIDE.getName()));
+        } finally {
+            when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(null);
+            when(ingressIndexer.getByKey(NAMESPACE + "/" + secondIngress)).thenReturn(null);
+            ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+            ingressReconciler.reconcile(new Request(NAMESPACE, secondIngress));
         }
-        assertNull(IngressSelectorCache.getInstance().get(NAMESPACE, INGRESS_NAME, PluginEnum.DIVIDE.getName()));
     }
 
     @Test
     public void testReconcileUpdatesConfigWhenIngressChanged() {
         mockIngress(shenyuAnnotations(new HashMap<>()), "/test", "Exact", null);
         ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
-        assertEquals(2, savedSelectorData.size());
+        assertEquals(1, savedSelectorData.size());
 
         mockIngress(shenyuAnnotations(new HashMap<>()), "/test-changed", "Exact", null);
         Result result = ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
@@ -259,8 +542,7 @@ public final class IngressReconcilerTest {
         assertEquals(new Result(false), result);
         verify(shenyuCacheRepository, atLeastOnce())
                 .deleteSelectorData(eq(PluginEnum.DIVIDE.getName()), eq(savedSelectorData.get(0).getId()));
-        // the stale config is deleted and the changed ingress is saved again with a refreshed upstream handle
-        assertEquals(4, savedSelectorData.size());
+        assertEquals(2, savedSelectorData.size());
     }
 
     @Test
@@ -380,8 +662,8 @@ public final class IngressReconcilerTest {
         return allAnnotations;
     }
 
-    private void mockIngress(final Map<String, String> annotations, final String path,
-                             final String pathType, final String ingressClassName) {
+    private V1Ingress buildIngress(final Map<String, String> annotations, final String path,
+                                   final String pathType, final String ingressClassName) {
         V1IngressRule rule = new V1IngressRuleBuilder().withNewHttp().withPaths(new V1HTTPIngressPathBuilder()
                         .withPath(path)
                         .withPathType(pathType)
@@ -390,18 +672,23 @@ public final class IngressReconcilerTest {
                         .endBackend()
                         .build())
                 .endHttp().build();
-        V1Ingress ingress = new V1IngressBuilder()
+        return new V1IngressBuilder()
                 .withNewMetadata().withName(INGRESS_NAME).withNamespace(NAMESPACE)
                 .withAnnotations(annotations).withLabels(new HashMap<>()).endMetadata()
                 .withNewSpec().withRules(rule).withIngressClassName(ingressClassName).endSpec()
                 .withKind("Ingress")
                 .build();
-        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(ingress);
     }
 
-    private void mockIngressWithOnlyADefaultBackend() {
+    private void mockIngress(final Map<String, String> annotations, final String path,
+                             final String pathType, final String ingressClassName) {
+        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME))
+                .thenReturn(buildIngress(annotations, path, pathType, ingressClassName));
+    }
+
+    private void mockIngressWithOnlyADefaultBackend(final String namespace, final String ingressName) {
         V1Ingress ingress = new V1IngressBuilder()
-                .withNewMetadata().withName(INGRESS_NAME).withNamespace(NAMESPACE)
+                .withNewMetadata().withName(ingressName).withNamespace(namespace)
                 .withAnnotations(shenyuAnnotations(new HashMap<>())).endMetadata()
                 .withNewSpec()
                     .withDefaultBackend(new V1IngressBackendBuilder()
@@ -410,7 +697,7 @@ public final class IngressReconcilerTest {
                 .endSpec()
                 .withKind("Ingress")
                 .build();
-        when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(ingress);
+        when(ingressIndexer.getByKey(namespace + "/" + ingressName)).thenReturn(ingress);
     }
 
     @SuppressWarnings("unchecked")
@@ -419,6 +706,19 @@ public final class IngressReconcilerTest {
         ingressIndexer = mock(Indexer.class);
         when(ingressInformer.getIndexer()).thenReturn(ingressIndexer);
         return ingressInformer;
+    }
+
+    @SuppressWarnings("unchecked")
+    private SharedIndexInformer<V1Ingress> ingressInformerFor(final Indexer<V1Ingress> indexer) {
+        SharedIndexInformer<V1Ingress> ingressInformer = mock(SharedIndexInformer.class);
+        when(ingressInformer.getIndexer()).thenReturn(indexer);
+        return ingressInformer;
+    }
+
+    private static byte[] sslResource(final String path) throws IOException {
+        try (InputStream inputStream = Objects.requireNonNull(IngressReconcilerTest.class.getResourceAsStream(path))) {
+            return inputStream.readAllBytes();
+        }
     }
 
     @SuppressWarnings("unchecked")

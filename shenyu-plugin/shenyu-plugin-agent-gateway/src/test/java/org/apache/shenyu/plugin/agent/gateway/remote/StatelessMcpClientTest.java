@@ -331,6 +331,37 @@ class StatelessMcpClientTest {
         assertEquals("lookup", fixture.client.listTools(null).block(WAIT).tools().get(0).name());
     }
 
+    @Test
+    void allowsOmittedNullAndBlankDescriptionButRejectsNonTextualDescription() {
+        Fixture fixture = new Fixture();
+        fixture.client.initialize().block(WAIT);
+        fixture.mutate = envelope -> {
+            ((ObjectNode) envelope.at("/result/tools/0")).remove("description");
+            return envelope;
+        };
+        assertEquals("lookup", fixture.client.listTools(null).block(WAIT).tools().get(0).name());
+
+        fixture.mutate = envelope -> {
+            ((ObjectNode) envelope.at("/result/tools/0")).putNull("description");
+            return envelope;
+        };
+        assertEquals("lookup", fixture.client.listTools(null).block(WAIT).tools().get(0).name());
+
+        fixture.mutate = envelope -> {
+            ((ObjectNode) envelope.at("/result/tools/0")).put("description", "  ");
+            return envelope;
+        };
+        assertEquals("  ", fixture.client.listTools(null).block(WAIT).tools().get(0).description());
+
+        fixture.mutate = envelope -> {
+            ((ObjectNode) envelope.at("/result/tools/0")).put("description", 123);
+            return envelope;
+        };
+        StepVerifier.create(fixture.client.listTools(null))
+                .expectErrorMessage("Invalid upstream tool definition")
+                .verify(WAIT);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"event: unrelated\ndata: %s\n\n", "data: %s\n", "data: %s\n\ndata: torn", "data\n\ndata: %s\n\n"})
     void rejectsUnsupportedOrIncompleteSseWithoutReplay(final String stream) {

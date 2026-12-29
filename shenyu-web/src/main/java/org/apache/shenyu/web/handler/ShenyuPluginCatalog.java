@@ -20,6 +20,7 @@ package org.apache.shenyu.web.handler;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.enums.PluginEnum;
+import org.apache.shenyu.common.utils.PluginOrderResolver;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
 import org.apache.shenyu.plugin.base.utils.ResponseCachePolicy;
@@ -31,6 +32,8 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -71,6 +74,8 @@ public final class ShenyuPluginCatalog {
 
     private volatile Set<String> enabledPluginNames;
 
+    private final Map<String, AnchorKey> deferredAnchors = new HashMap<>();
+
     /**
      * Instantiates a new shared plugin catalog.
      *
@@ -84,7 +89,7 @@ public final class ShenyuPluginCatalog {
                 : new ArrayList<>(initialPlugins);
         this.sourcePlugins = new ArrayList<>(initial);
         this.cacheBypassWarning = Objects.requireNonNull(cacheBypassWarning, "cacheBypassWarning must not be null");
-        List<ShenyuPlugin> ordered = orderResponseCache(new ArrayList<>(initial));
+        List<ShenyuPlugin> ordered = sortPlugins(new ArrayList<>(initial));
         publishState(ordered);
     }
 
@@ -187,6 +192,10 @@ public final class ShenyuPluginCatalog {
      * <p>Returns {@link PluginExecutionLease#NOOP} without allocating when all plugins come from
      * non-extension class loaders.</p>
      *
+     * <p>Acquisition is all-or-nothing: when any extension class loader rejects the lease (for
+     * example because it was retired concurrently), every lease already acquired for earlier
+     * loaders is released before the failure is rethrown.</p>
+     *
      * @param plugins plugins participating in an execution snapshot
      * @return idempotent lease handle to close when the execution terminates
      */
@@ -211,10 +220,26 @@ public final class ShenyuPluginCatalog {
             return PluginExecutionLease.NOOP;
         }
         List<AutoCloseable> leases = new ArrayList<>(loaders.size());
-        for (ShenyuPluginClassLoader loader : loaders) {
-            leases.add(loader.acquireLease());
+        try {
+            for (ShenyuPluginClassLoader loader : loaders) {
+                leases.add(loader.acquireLease());
+            }
+        } catch (RuntimeException ex) {
+            releaseLeases(leases, ex);
+            throw ex;
         }
         return new CompositeExecutionLease(leases);
+    }
+
+    private static void releaseLeases(final List<AutoCloseable> leases, final RuntimeException failure) {
+        for (AutoCloseable lease : leases) {
+            try {
+                lease.close();
+            } catch (Exception releaseFailure) {
+                LOG.warn("Failed to release partially acquired plugin execution lease", releaseFailure);
+                failure.addSuppressed(releaseFailure);
+            }
+        }
     }
 
     /**
@@ -473,12 +498,102 @@ public final class ShenyuPluginCatalog {
         }
     }
 
+    private void resolveDeferredOrders(final List<ShenyuPlugin> list) {
+        Map<String, PluginData> dataByName = new HashMap<>();
+        Map<String, AnchorKey> anchors = new HashMap<>();
+        Map<String, AnchorKey> deferred = new HashMap<>();
+        for (ShenyuPlugin plugin : list) {
+            String name = plugin.named();
+            PluginData data = BaseDataCache.getInstance().obtainPluginData(name);
+            if (Objects.nonNull(data)) {
+                dataByName.put(name, data);
+            }
+            AnchorKey key = anchorKey(plugin, data);
+            anchors.put(name, key);
+            if (isDeferred(name, key, data)) {
+                deferred.put(name, key);
+            }
+        }
+        if (deferred.isEmpty()) {
+            deferredAnchors.clear();
+            return;
+        }
+        commitDeferredOrders(list, dataByName, anchors, deferred);
+    }
+
+    private boolean isDeferred(final String name, final AnchorKey key, final PluginData data) {
+        if (key.isEmpty()) {
+            return false;
+        }
+        boolean marked = Objects.isNull(data)
+                || Integer.valueOf(PluginOrderResolver.DEFERRED_ORDER).equals(data.getSort());
+        return marked || Objects.equals(deferredAnchors.get(name), key);
+    }
+
+    private void commitDeferredOrders(final List<ShenyuPlugin> list,
+                                      final Map<String, PluginData> dataByName,
+                                      final Map<String, AnchorKey> anchors,
+                                      final Map<String, AnchorKey> deferred) {
+        List<PluginOrderResolver.Node> nodes = new ArrayList<>(list.size());
+        for (ShenyuPlugin plugin : list) {
+            String name = plugin.named();
+            Integer fixed = deferred.containsKey(name) ? null : effectiveSort(plugin, dataByName.get(name));
+            AnchorKey key = anchors.get(name);
+            nodes.add(PluginOrderResolver.node(name, fixed, plugin.getOrder(), key.after(), key.before()));
+        }
+        PluginOrderResolver.Result result = PluginOrderResolver.resolve(nodes, false);
+        if (!result.isSolved()) {
+            LOG.error("Unsatisfiable plugin sortAfter/sortBefore constraints for plugins: {}", result.getCyclePlugins());
+            throw new IllegalStateException("Unsatisfiable plugin sortAfter/sortBefore constraints for plugins: " + result.getCyclePlugins());
+        }
+        deferredAnchors.clear();
+        deferredAnchors.putAll(deferred);
+        for (ShenyuPlugin plugin : list) {
+            String name = plugin.named();
+            if (deferred.containsKey(name)) {
+                commitDeferredOrder(plugin, dataByName.get(name), result.getEffectiveOrders().get(name));
+            }
+        }
+    }
+
+    private AnchorKey anchorKey(final ShenyuPlugin plugin, final PluginData data) {
+        Set<String> after = Objects.nonNull(data) ? data.getSortAfter() : plugin.sortAfter();
+        Set<String> before = Objects.nonNull(data) ? data.getSortBefore() : plugin.sortBefore();
+        return new AnchorKey(normalizeAnchors(after), normalizeAnchors(before));
+    }
+
+    private Set<String> normalizeAnchors(final Set<String> anchors) {
+        return Objects.isNull(anchors) ? Collections.emptySet() : anchors;
+    }
+
+    private Integer effectiveSort(final ShenyuPlugin plugin, final PluginData data) {
+        return Objects.nonNull(data) && Objects.nonNull(data.getSort()) ? data.getSort() : plugin.getOrder();
+    }
+
+    private void commitDeferredOrder(final ShenyuPlugin plugin, final PluginData data, final Integer newOrder) {
+        if (Objects.isNull(newOrder)) {
+            throw new IllegalStateException("Unable to resolve order for anchored plugin: " + plugin.named());
+        }
+        plugin.setOrder(newOrder);
+        if (Objects.isNull(data)) {
+            return;
+        }
+        PluginData updated = PluginData.builder()
+                .id(data.getId()).name(data.getName()).config(data.getConfig()).role(data.getRole())
+                .enabled(data.getEnabled()).sort(newOrder).pluginJar(data.getPluginJar())
+                .namespaceId(data.getNamespaceId()).sortAfter(data.getSortAfter()).sortBefore(data.getSortBefore())
+                .build();
+        BaseDataCache.getInstance().cachePluginData(updated);
+    }
+
     private List<ShenyuPlugin> sortPlugins(final List<ShenyuPlugin> list) {
-        Map<String, Integer> pluginSortMap = list.stream().collect(Collectors.toMap(ShenyuPlugin::named, plugin -> {
+        resolveDeferredOrders(list);
+        Map<ShenyuPlugin, Integer> pluginSortMap = new IdentityHashMap<>(list.size());
+        for (ShenyuPlugin plugin : list) {
             PluginData pluginData = BaseDataCache.getInstance().obtainPluginData(plugin.named());
-            return Optional.ofNullable(pluginData).map(PluginData::getSort).orElse(plugin.getOrder());
-        }));
-        list.sort(Comparator.comparingLong((ShenyuPlugin plugin) -> pluginSortMap.get(plugin.named()))
+            pluginSortMap.put(plugin, Optional.ofNullable(pluginData).map(PluginData::getSort).orElse(plugin.getOrder()));
+        }
+        list.sort(Comparator.comparingLong((ShenyuPlugin plugin) -> pluginSortMap.get(plugin))
                 .thenComparingInt(ShenyuPlugin::getOrder));
         return orderResponseCache(list);
     }
@@ -558,6 +673,13 @@ public final class ShenyuPluginCatalog {
                     LOG.warn("Failed to release plugin execution lease", ex);
                 }
             }
+        }
+    }
+
+    private record AnchorKey(Set<String> after, Set<String> before) {
+
+        private boolean isEmpty() {
+            return after.isEmpty() && before.isEmpty();
         }
     }
 }

@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.logging.kafka.handler;
 
 import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -34,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedConstruction;
 
 import java.lang.reflect.Field;
@@ -46,7 +48,9 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.verify;
 
 /**
  * The Test Case For LoggingKafkaPluginDataHandler.
@@ -95,6 +99,37 @@ public class LoggingKafkaPluginDataHandlerTest {
     public void testHandlerSelector() {
         loggingKafkaPluginDataHandler.handlerSelector(selectorData);
         Assertions.assertNotEquals(AbstractLogPluginDataHandler.getSelectApiConfigMap().toString(), "{}");
+    }
+
+    @Test
+    public void testSelectorWithoutTopicUsesTheTopicOfThePlugin() throws Exception {
+        pluginData.setEnabled(true);
+        selectorData.setHandle("{\"topic\":\"\", \"bootstrapServer\":\"localhost:9093\"}");
+        try (MockedConstruction<KafkaProducer> construction = mockConstruction(KafkaProducer.class)) {
+            loggingKafkaPluginDataHandler.handlerPlugin(pluginData);
+            loggingKafkaPluginDataHandler.handlerSelector(selectorData);
+            Assertions.assertEquals("test", topicOfTheNextLog(construction));
+
+            pluginData.setConfig("{\"topic\":\"renamed\", \"bootstrapServer\":\"localhost:8082\"}");
+            loggingKafkaPluginDataHandler.handlerPlugin(pluginData);
+            Assertions.assertEquals("renamed", topicOfTheNextLog(construction));
+        } finally {
+            loggingKafkaPluginDataHandler.removeSelector(selectorData);
+            pluginData.setEnabled(false);
+            loggingKafkaPluginDataHandler.handlerPlugin(pluginData);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private String topicOfTheNextLog(final MockedConstruction<KafkaProducer> construction) throws Exception {
+        ShenyuRequestLog log = new ShenyuRequestLog();
+        log.setSelectorId(selectorData.getId());
+        KafkaClientCache.getInstance().getKafkaClient(selectorData.getId()).consume(List.of(log));
+        // the client of the selector is created after the one of the plugin
+        KafkaProducer<String, String> producer = construction.constructed().get(construction.constructed().size() - 1);
+        ArgumentCaptor<ProducerRecord<String, String>> sent = ArgumentCaptor.forClass(ProducerRecord.class);
+        verify(producer).send(sent.capture(), any());
+        return sent.getValue().topic();
     }
 
     @ParameterizedTest

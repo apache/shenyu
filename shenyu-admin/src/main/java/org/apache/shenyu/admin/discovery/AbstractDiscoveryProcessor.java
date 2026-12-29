@@ -123,6 +123,14 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
         dataChangedEventListenerCache.put(discoveryDO.getId(), new HashSet<>());
     }
 
+    @Override
+    public void setRecoveryListener(final String discoveryId, final Runnable listener) {
+        ShenyuInstanceRegisterRepository repository = discoveryServiceCache.get(discoveryId);
+        if (Objects.nonNull(repository)) {
+            repository.setRecoveryListener(listener);
+        }
+    }
+
 
     /**
      * removeDiscovery by ShenyuDiscoveryService#shutdown .
