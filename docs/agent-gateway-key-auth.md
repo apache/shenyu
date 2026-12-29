@@ -72,6 +72,10 @@ remain in effect. The adapter adds no prompts/resources authorization.
 - Authentication is a credential-free, immutable reference in the request-bound
   Reactor Context. A different exchange cannot borrow it; disabled or unmatched
   key-auth execution cannot inherit an earlier authentication result.
+- When key-auth rejects a missing or invalid credential before the MCP handler
+  runs, the configured response writer can return HTTP 200 with a ShenYu error
+  body containing `code: 401`. Check the response envelope as well as the HTTP
+  status before treating a call as successful.
 - Missing authentication, an unbound reference or an existing principal produces
   no trusted identity and the MCP handler responds with HTTP 401. An existing
   principal is rejected conservatively, even if it names the same subject. The
