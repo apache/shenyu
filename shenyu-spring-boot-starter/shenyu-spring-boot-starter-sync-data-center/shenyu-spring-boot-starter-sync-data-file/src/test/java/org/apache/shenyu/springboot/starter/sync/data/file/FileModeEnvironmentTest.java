@@ -20,7 +20,7 @@ package org.apache.shenyu.springboot.starter.sync.data.file;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.plugin.sync.data.websocket.WebsocketSyncDataService;
 import org.apache.shenyu.springboot.starter.sync.data.websocket.WebsocketSyncDataConfiguration;
-import org.springframework.boot.autoconfigure.web.ServerProperties;
+import org.springframework.boot.web.server.autoconfigure.ServerProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;

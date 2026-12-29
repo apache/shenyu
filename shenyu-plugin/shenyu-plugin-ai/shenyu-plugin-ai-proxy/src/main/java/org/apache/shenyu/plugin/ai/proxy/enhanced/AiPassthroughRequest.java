@@ -46,7 +46,7 @@ record AiPassthroughRequest(AiUpstreamRequest upstream, String protocol) {
             "te", "trailer", "transfer-encoding", "upgrade");
 
     static AiPassthroughRequest from(final ServerHttpRequest client, final AiProxyHandle selector) {
-        if ("CONNECT".equals(client.getMethod().name()) || client.getHeaders().containsKey(HttpHeaders.UPGRADE)) {
+        if ("CONNECT".equals(client.getMethod().name()) || client.getHeaders().containsHeader(HttpHeaders.UPGRADE)) {
             throw new AiProxyException(AiProxyException.Kind.REQUEST, "AI passthrough does not support protocol upgrades or tunnels", null);
         }
         String path = vendorPath(client.getURI().getRawPath(), selector.getStripPrefix());
@@ -60,9 +60,9 @@ record AiPassthroughRequest(AiUpstreamRequest upstream, String protocol) {
         request.setUri(URI.create(base.getScheme() + "://" + base.getRawAuthority() + directory + path + (Objects.isNull(query) ? "" : "?" + query)));
         request.setMethod(client.getMethod().name());
         HttpHeaders headers = new HttpHeaders();
-        copyEndToEndHeaders(client.getHeaders(), headers);
+        copyEndToEndHeaders(client.getHeaders().asMultiValueMap(), headers);
         headers.remove(HttpHeaders.HOST);
-        request.setHeaders(headers);
+        request.setHeaders(headers.asMultiValueMap());
         return new AiPassthroughRequest(request, protocol(path));
     }
 

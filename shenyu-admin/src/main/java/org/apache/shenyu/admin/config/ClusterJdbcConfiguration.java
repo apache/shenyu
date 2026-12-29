@@ -36,7 +36,7 @@ import org.springframework.integration.jdbc.lock.JdbcLockRegistry;
 import org.springframework.integration.jdbc.lock.LockRepository;
 
 import javax.sql.DataSource;
-import java.util.concurrent.TimeUnit;
+import java.time.Duration;
 
 /**
  * The type Cluster jdbc configuration.
@@ -58,12 +58,10 @@ public class ClusterJdbcConfiguration {
      * Shenyu Admin distributed lock by spring-integration-jdbc.
      *
      * @param dataSource the dataSource
-     * @param clusterProperties the cluster properties
      * @return  defaultLockRepository
      */
     @Bean
-    public DefaultLockRepository defaultLockRepository(final DataSource dataSource,
-                                                       final ClusterProperties clusterProperties) {
+    public DefaultLockRepository defaultLockRepository(final DataSource dataSource) {
         final String host = IpUtils.getHost();
         String fullPath = host + ":" + port;
         if (StringUtils.isNoneBlank(contextPath)) {
@@ -71,9 +69,6 @@ public class ClusterJdbcConfiguration {
         }
         DefaultLockRepository defaultLockRepository = new DefaultLockRepository(dataSource, fullPath);
         defaultLockRepository.setPrefix("SHENYU_");
-        // set lock ttl
-        long millis = TimeUnit.SECONDS.toMillis(clusterProperties.getLockTtl());
-        defaultLockRepository.setTimeToLive(Long.valueOf(millis).intValue());
         return defaultLockRepository;
     }
     
@@ -81,11 +76,12 @@ public class ClusterJdbcConfiguration {
      * Shenyu Admin distributed lock by spring-integration-jdbc.
      *
      * @param lockRepository the lockRepository
+     * @param clusterProperties the cluster properties
      * @return the shenyu Admin register repository
      */
     @Bean
-    public JdbcLockRegistry jdbcLockRegistry(final LockRepository lockRepository) {
-        return new JdbcLockRegistry(lockRepository);
+    public JdbcLockRegistry jdbcLockRegistry(final LockRepository lockRepository, final ClusterProperties clusterProperties) {
+        return new JdbcLockRegistry(lockRepository, Duration.ofSeconds(clusterProperties.getLockTtl()));
     }
     
     /**

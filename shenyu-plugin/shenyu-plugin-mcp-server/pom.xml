@@ -69,15 +69,10 @@
             <artifactId>spring-ai-model</artifactId>
         </dependency>
 
-        <dependency>
-            <groupId>org.springframework.ai</groupId>
-            <artifactId>spring-ai-mcp</artifactId>
-        </dependency>
-
         <!-- MCP SDK - Explicit version from parent BOM -->
         <dependency>
             <groupId>io.modelcontextprotocol.sdk</groupId>
-            <artifactId>mcp-spring-webflux</artifactId>
+            <artifactId>mcp-core</artifactId>
             <!-- Version managed by mcp-bom in parent pom.xml (${mcp.version}) -->
         </dependency>
         <dependency>

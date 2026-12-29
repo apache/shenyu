@@ -18,9 +18,14 @@
 package org.apache.shenyu.plugin.mcp.server.transport;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.modelcontextprotocol.client.McpClient;
+import io.modelcontextprotocol.client.McpSyncClient;
+import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpServerSession;
 import io.modelcontextprotocol.spec.McpServerTransportProvider;
+import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.mcp.server.holder.ShenyuMcpExchangeHolder;
 import org.apache.shenyu.plugin.mcp.server.manager.ShenyuMcpServerManager;
 import org.awaitility.Awaitility;
@@ -42,6 +47,7 @@ import org.springframework.web.server.ResponseStatusException;
 import reactor.core.Disposable;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
+import reactor.core.scheduler.Schedulers;
 import reactor.netty.DisposableServer;
 import reactor.netty.http.server.HttpServer;
 import reactor.netty.resources.LoopResources;
@@ -297,6 +303,54 @@ class LegacySessionBoundsTest {
                 server.disposeNow();
                 loops.disposeLater().block(Duration.ofSeconds(10));
             }
+        }
+    }
+
+    @Test
+    void registeredToolReceivesRequestArgumentsAndReturnsOnlyPublicResults() {
+        final String endpoint = "/mcp/streamablehttp";
+        try (ShenyuMcpServerManager manager = new ShenyuMcpServerManager()) {
+            final ShenyuStreamableHttpServerTransportProvider provider = manager.getOrCreateStreamableHttpTransport(endpoint);
+            manager.addTool("/mcp", "echo", "Echo arguments",
+                    "{\"requestTemplate\":{\"url\":\"/echo\",\"method\":\"POST\",\"argsToJsonBody\":true},\"argsPosition\":{\"name\":\"body\"}}",
+                    "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"}}}");
+            final AtomicReference<ShenyuPluginChain> chain = new AtomicReference<>(exchange -> {
+                assertFalse(Schedulers.isInNonBlockingThread());
+                return exchange.getResponse().writeWith(exchange.getRequest().getBody());
+            });
+            final ReactorHttpHandlerAdapter adapter = new ReactorHttpHandlerAdapter(RouterFunctions.toHttpHandler(
+                    RouterFunctions.route(RequestPredicates.path(endpoint), request -> {
+                        request.exchange().getAttributes().put(Constants.CHAIN, chain.get());
+                        return provider.handleUnifiedEndpoint(request);
+                    })));
+            final DisposableServer server = HttpServer.create().host("127.0.0.1").port(0).handle(adapter).bindNow();
+            try {
+                verifyToolCalls(server.port(), endpoint, chain);
+            } finally {
+                server.disposeNow();
+            }
+        }
+    }
+
+    private void verifyToolCalls(final int port, final String endpoint, final AtomicReference<ShenyuPluginChain> chain) {
+        final HttpClientStreamableHttpTransport transport = HttpClientStreamableHttpTransport.builder("http://127.0.0.1:" + port)
+                .endpoint(endpoint).openConnectionOnStartup(false).build();
+        try (McpSyncClient client = McpClient.sync(transport).requestTimeout(Duration.ofSeconds(10)).initializationTimeout(Duration.ofSeconds(10)).build()) {
+            client.initialize();
+            final McpSchema.Tool tool = client.listTools().tools().get(0);
+            assertEquals("echo", tool.name());
+            assertTrue(tool.inputSchema().properties().containsKey("name"));
+            final McpSchema.CallToolRequest request = new McpSchema.CallToolRequest("echo", Map.of("name", "Ada"));
+            final McpSchema.CallToolResult response = client.callTool(request);
+            assertEquals(Boolean.FALSE, response.isError());
+            assertEquals("{\"name\":\"Ada\"}", ((McpSchema.TextContent) response.content().get(0)).text());
+            chain.set(exchange -> {
+                throw new IllegalStateException("internal detail");
+            });
+            final McpSchema.CallToolResult error = client.callTool(request);
+            assertEquals(Boolean.TRUE, error.isError());
+            assertEquals("Tool execution failed", ((McpSchema.TextContent) error.content().get(0)).text());
+            assertFalse(error.toString().contains("internal detail"));
         }
     }
 

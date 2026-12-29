@@ -87,6 +87,7 @@ class AgentGatewayPluginOrderTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
+        "db/upgrade/2.7.1-upgrade-2.7.2-h2.sql",
         "db/upgrade/2.7.1-upgrade-2.7.2-mysql.sql",
         "db/upgrade/2.7.1-upgrade-2.7.2-pg.sql",
         "db/upgrade/2.7.1-upgrade-2.7.2-og.sql",

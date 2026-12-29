@@ -44,7 +44,7 @@ public class DeepSeekModelFactory implements AiModelFactory {
         Optional.ofNullable(config.getTemperature()).ifPresent(model::temperature);
         Optional.ofNullable(config.getMaxTokens()).ifPresent(model::maxTokens);
         return DeepSeekChatModel.builder().deepSeekApi(deepSeekApi)
-                .defaultOptions(model.build())
+                .options(model.build())
                 .build();
     }
 

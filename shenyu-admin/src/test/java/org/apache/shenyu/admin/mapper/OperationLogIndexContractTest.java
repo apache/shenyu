@@ -90,11 +90,11 @@ class OperationLogIndexContractTest {
                         alterAddIndex("idx_operation_log_time", TIME),
                         alterAddIndex("idx_operation_log_operator_time", OPERATOR_TIME)),
                 Arguments.of("pg", "upgrade", "db/upgrade/2.7.1-upgrade-2.7.2-pg.sql",
-                        pgIndex("idx_operation_log_time", TIME),
-                        pgIndex("idx_operation_log_operator_time", PG_OPERATOR_TIME)),
+                        pgUpgradeIndex("idx_operation_log_time", TIME),
+                        pgUpgradeIndex("idx_operation_log_operator_time", PG_OPERATOR_TIME)),
                 Arguments.of("og", "upgrade", "db/upgrade/2.7.1-upgrade-2.7.2-og.sql",
-                        pgIndex("idx_operation_log_time", TIME),
-                        pgIndex("idx_operation_log_operator_time", PG_OPERATOR_TIME)),
+                        pgUpgradeIndex("idx_operation_log_time", TIME),
+                        pgUpgradeIndex("idx_operation_log_operator_time", PG_OPERATOR_TIME)),
                 Arguments.of("oracle", "upgrade", "db/upgrade/2.7.1-upgrade-2.7.2-oracle.sql",
                         createIndex("idx_operation_log_time", TIME),
                         createIndex(ORACLE_OPERATOR_INDEX, OPERATOR_TIME)));
@@ -112,6 +112,10 @@ class OperationLogIndexContractTest {
         return "create index " + name + " on public.operation_record_log using btree (" + columns + ")";
     }
 
+    private static String pgUpgradeIndex(final String name, final String columns) {
+        return "create index if not exists " + name + " on public.operation_record_log using btree (" + columns + ")";
+    }
+
     private static Path repositoryRoot() {
         Path root = Paths.get(System.getProperty("user.dir")).toAbsolutePath();
         while (Objects.nonNull(root) && !Files.isDirectory(root.resolve("db/upgrade"))) {
@@ -125,7 +129,7 @@ class OperationLogIndexContractTest {
         final String sql = new String(Files.readAllBytes(script), StandardCharsets.UTF_8)
                 .replaceAll("(?m)^\\s*--[^\\r\\n]*", "")
                 .replace("`", "").replace("\"", "").toLowerCase(Locale.ROOT);
-        return Arrays.stream(sql.split(";"))
+        return Arrays.stream(sql.replaceAll("'((?:create index |alter table )[^']+)'", ";$1;").split(";"))
                 .map(value -> value.trim().replaceAll("\\s+", " "))
                 .collect(Collectors.toList());
     }

@@ -15,5 +15,5 @@
 # specific language governing permissions and limitations
 # under the License.
 
-org.springframework.boot.env.EnvironmentPostProcessor=\
+org.springframework.boot.EnvironmentPostProcessor=\
 org.apache.shenyu.springboot.starter.sync.data.file.FileModeEnvironmentPostProcessor

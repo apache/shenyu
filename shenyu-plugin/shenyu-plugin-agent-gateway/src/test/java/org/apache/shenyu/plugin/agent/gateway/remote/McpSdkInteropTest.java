@@ -120,7 +120,7 @@ class McpSdkInteropTest {
                 catalog.reload(config).block(Duration.ofSeconds(10));
                 AgentMcpDispatcher dispatcher = new AgentMcpDispatcher(new AgentToolRegistry(List.of()), "interop", "1", catalog);
                 AgentMcpHttpHandler handler = new AgentMcpHttpHandler(dispatcher, exchange -> Mono.just(new AgentMcpIdentity("fixture-agent",
-                        exchange.getRequest().getHeaders().containsKey("X-Fixture-No-Grants") ? Set.of() : tools)));
+                        exchange.getRequest().getHeaders().containsHeader("X-Fixture-No-Grants") ? Set.of() : tools)));
                 AgentGatewayMcpConfig rule = AgentGatewayMcpConfig.parse(JsonParser.parseString("""
                         {"allowedTools":["json.count","sse.count","legacy.count"],"responseMode":"%s","progressTools":%s}
                         """.formatted(responseMode, "sse".equals(responseMode) ? "[\"json.count\",\"sse.count\",\"legacy.count\"]" : "[]")), true);

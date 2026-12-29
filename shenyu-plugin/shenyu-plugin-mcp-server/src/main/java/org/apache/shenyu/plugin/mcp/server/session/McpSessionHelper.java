@@ -47,7 +47,7 @@ public class McpSessionHelper {
      * SDK version for compatibility checking.
      * This should be updated when testing with new SDK versions.
      */
-    private static final String SUPPORTED_SDK_VERSION = "0.18.3";
+    private static final String SUPPORTED_SDK_VERSION = "1.1.5";
 
     /**
      * Cached field reference for McpSyncServerExchange.exchange field.

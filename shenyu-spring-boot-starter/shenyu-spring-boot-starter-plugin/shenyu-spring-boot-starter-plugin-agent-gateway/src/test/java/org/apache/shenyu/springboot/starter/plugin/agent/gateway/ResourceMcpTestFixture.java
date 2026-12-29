@@ -108,11 +108,11 @@ final class ResourceMcpTestFixture {
                 request.apply("resources/read", uri).expectStatus().isOk().expectBody(String.class)
                         .value(body -> org.junit.jupiter.api.Assertions.assertTrue(body.contains("contents")));
             } else {
-                request.apply("resources/read", uri).expectStatus().isForbidden();
+                request.apply("resources/read", uri).expectStatus().isForbidden().expectBody(Void.class);
             }
         }
         for (String uri : List.of("test://hidden", "test://outside")) {
-            request.apply("resources/read", uri).expectStatus().isForbidden();
+            request.apply("resources/read", uri).expectStatus().isForbidden().expectBody(Void.class);
         }
     }
 

@@ -26,9 +26,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.UUID;
@@ -51,7 +51,7 @@ import static org.mockito.Mockito.when;
 
 @ActiveProfiles("h2")
 @SpringBootTest(classes = ShenyuAdminBootstrap.class, webEnvironment = SpringBootTest.WebEnvironment.NONE,
-        properties = {"spring.autoconfigure.exclude=org.springframework.boot.actuate.autoconfigure.jdbc.DataSourceHealthContributorAutoConfiguration",
+        properties = {"spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.health.DataSourceHealthContributorAutoConfiguration",
                 "shenyu.sync.websocket.enabled=false"})
 class NamespaceRevisionPersistenceTest {
 
@@ -71,10 +71,10 @@ class NamespaceRevisionPersistenceTest {
     @Autowired
     private TransactionTemplate transactions;
 
-    @MockBean
+    @MockitoBean
     private RewriteRevisionAccess access;
 
-    @MockBean
+    @MockitoBean
     private RewriteRevisionTopology topology;
 
     @BeforeEach

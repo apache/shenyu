@@ -240,6 +240,8 @@ public final class InstanceInfoUpsertTest {
     }
 
     private void runMigration() {
+        jdbc.execute("CREATE TABLE SHENYU_LOCK (LOCK_KEY CHAR(36), REGION VARCHAR(100), CLIENT_ID CHAR(36), CREATED_DATE TIMESTAMP NOT NULL, PRIMARY KEY (LOCK_KEY, REGION))");
+        jdbc.update("INSERT INTO SHENYU_LOCK VALUES ('old-lock', 'DEFAULT', 'old-admin', CURRENT_TIMESTAMP)");
         jdbc.update("INSERT INTO selector VALUES (1, 'selector')");
         jdbc.update("INSERT INTO rule VALUES (0, 'rule')");
         jdbc.execute("CREATE TABLE mock_request_record (header VARCHAR(1024))");
@@ -265,8 +267,14 @@ public final class InstanceInfoUpsertTest {
             root = root.getParent();
         }
         assertNotNull(root);
-        new ResourceDatabasePopulator(new FileSystemResource(root.resolve("db/upgrade/2.7.2-upgrade-2.7.3-h2.sql")))
-                .execute(Objects.requireNonNull(jdbc.getDataSource()));
+        ResourceDatabasePopulator migration = new ResourceDatabasePopulator(new FileSystemResource(root.resolve("db/upgrade/2.7.2-upgrade-2.7.3-h2.sql")));
+        migration.execute(Objects.requireNonNull(jdbc.getDataSource()));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM SHENYU_LOCK WHERE LOCK_KEY = 'old-lock' AND EXPIRED_AFTER < CURRENT_TIMESTAMP", Integer.class));
+
+        Timestamp lease = Timestamp.valueOf("2099-01-01 00:00:00");
+        jdbc.update("UPDATE SHENYU_LOCK SET EXPIRED_AFTER = ? WHERE LOCK_KEY = 'old-lock'", lease);
+        migration.execute(Objects.requireNonNull(jdbc.getDataSource()));
+        assertEquals(lease, jdbc.queryForObject("SELECT EXPIRED_AFTER FROM SHENYU_LOCK WHERE LOCK_KEY = 'old-lock'", Timestamp.class));
     }
 
     private void assertMigratedSchema(final int expectedTokenVersion) {

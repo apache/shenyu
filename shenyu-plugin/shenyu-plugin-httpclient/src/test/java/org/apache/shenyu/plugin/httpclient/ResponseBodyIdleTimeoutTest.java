@@ -93,7 +93,7 @@ final class ResponseBodyIdleTimeoutTest {
                 ResponseStatusException status = assertInstanceOf(ResponseStatusException.class, error);
                 assertEquals(HttpStatus.GATEWAY_TIMEOUT, status.getStatusCode());
                 assertInstanceOf(StreamIdleTimeoutException.class, status.getCause());
-                assertFalse(exchange.getResponse().getHeaders().containsKey(HttpHeaders.SET_COOKIE));
+                assertFalse(exchange.getResponse().getHeaders().containsHeader(HttpHeaders.SET_COOKIE));
                 assertEquals("Origin", exchange.getResponse().getHeaders().getFirst(HttpHeaders.VARY));
             }
         }).verify();

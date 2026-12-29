@@ -237,7 +237,7 @@ class AiProxyHttpCompatibilityTest {
             String actual = exchange.getResponse().getBodyAsString().block(TIMEOUT);
             assertEquals(200, exchange.getResponse().getStatusCode().value());
             assertEquals("retained", exchange.getResponse().getHeaders().getFirst("X-Upstream"));
-            assertTrue(!exchange.getResponse().getHeaders().containsKey("ETag"));
+            assertTrue(!exchange.getResponse().getHeaders().containsHeader("ETag"));
             if (stream) {
                 assertTrue(actual.contains("event: response.output_text.delta\n"));
                 assertEquals(1, actual.split("event: response.completed\n", -1).length - 1);

@@ -32,7 +32,7 @@ import java.util.List;
  * Test case for {@link TarsRpcExt}.
  */
 @ExtendWith(MockitoExtension.class)
-@TestMethodOrder(MethodOrderer.Alphanumeric.class)
+@TestMethodOrder(MethodOrderer.MethodName.class)
 public class TarsRpcExtTest {
 
     @Test

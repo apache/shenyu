@@ -94,7 +94,7 @@ public final class GatewayCorsHeaders {
         final HttpHeaders snapshot = new HttpHeaders();
         final HttpHeaders headers = response.getHeaders();
         if (Objects.nonNull(headers.getFirst(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN))) {
-            CORS_HEADERS.stream().filter(headers::containsKey).forEach(name -> snapshot.put(name, new ArrayList<>(headers.get(name))));
+            CORS_HEADERS.stream().filter(headers::containsHeader).forEach(name -> snapshot.put(name, new ArrayList<>(headers.get(name))));
         }
         // an empty snapshot is kept too, or a retry would take the origin of the previous upstream for the one of the gateway
         final Map<String, Object> attributes = exchange.getAttributes();

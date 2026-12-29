@@ -22,7 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.openai.OpenAiChatModel;
-import org.springframework.ai.openai.api.OpenAiApi;
+import org.springframework.ai.openai.OpenAiChatOptions;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -51,13 +51,9 @@ class ChatClientCacheTest {
     @Test
     void testInitAndGetClient() {
 
-        ChatModel chatModel = OpenAiChatModel
-                .builder()
-                .openAiApi(
-                        OpenAiApi.builder()
-                                .apiKey("test-ak")
-                                .build()
-                ).build();
+        ChatModel chatModel = OpenAiChatModel.builder()
+                .options(OpenAiChatOptions.builder().apiKey("test-ak").build())
+                .build();
 
         String ruleId = "testRuleId";
         ChatClient chatClient = chatClientCache.init(ruleId, chatModel);

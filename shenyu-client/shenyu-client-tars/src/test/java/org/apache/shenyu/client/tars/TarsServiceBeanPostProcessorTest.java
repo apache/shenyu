@@ -57,7 +57,7 @@ import static org.mockito.Mockito.times;
  * Test case for {@link TarsServiceBeanEventListener}.
  */
 @ExtendWith(MockitoExtension.class)
-@TestMethodOrder(MethodOrderer.Alphanumeric.class)
+@TestMethodOrder(MethodOrderer.MethodName.class)
 public final class TarsServiceBeanPostProcessorTest {
     private final MockedStatic<RegisterUtils> registerUtilsMockedStatic = mockStatic(RegisterUtils.class);
 

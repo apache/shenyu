@@ -70,7 +70,7 @@ final class WasmRequestBridge {
         request.put("method", exchange.getRequest().getMethod().name());
         request.put("uri", exchange.getRequest().getURI().toASCIIString());
         request.put("path", exchange.getRequest().getURI().getRawPath());
-        request.put("headers", exchange.getRequest().getHeaders());
+        request.put("headers", exchange.getRequest().getHeaders().asMultiValueMap());
         request.put("queryParams", exchange.getRequest().getQueryParams());
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("version", 1);

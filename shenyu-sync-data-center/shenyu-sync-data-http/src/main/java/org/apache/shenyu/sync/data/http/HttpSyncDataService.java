@@ -56,7 +56,7 @@ import org.apache.shenyu.sync.data.http.config.HttpConfig;
 import org.apache.shenyu.sync.data.http.refresh.DataRefreshFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.web.context.WebServerInitializedEvent;
+import org.springframework.boot.web.server.context.WebServerInitializedEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.http.HttpStatus;
 import org.springframework.util.Assert;
@@ -300,7 +300,7 @@ public class HttpSyncDataService implements SyncDataService {
         }
         Headers headers = headerBuilder.build();
         String listenerUrl = server + Constants.SHENYU_ADMIN_PATH_CONFIGS_LISTENER;
-        String uri = UriComponentsBuilder.fromHttpUrl(listenerUrl).queryParams(params).build(true).toUriString();
+        String uri = UriComponentsBuilder.fromUriString(listenerUrl).queryParams(params).build(true).toUriString();
         return new Request.Builder()
                 .url(uri)
                 .headers(headers)

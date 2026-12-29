@@ -18,11 +18,13 @@
 package org.apache.shenyu.admin.aspect;
 
 import com.github.pagehelper.Page;
+import com.github.pagehelper.page.PageMethod;
 import org.apache.shenyu.admin.model.page.CommonPager;
 import org.apache.shenyu.admin.model.page.PageParameter;
 import org.apache.shenyu.admin.model.query.MetaDataQuery;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.aspectj.lang.ProceedingJoinPoint;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -48,6 +50,12 @@ public class PageableAspectTest {
 
     @Mock
     private ProceedingJoinPoint point;
+
+    @AfterEach
+    public void clearPage() {
+        // The mocked join point bypasses the MyBatis interceptor that normally clears the page.
+        PageMethod.clearPage();
+    }
 
     @Test
     public void testMapperAround() {

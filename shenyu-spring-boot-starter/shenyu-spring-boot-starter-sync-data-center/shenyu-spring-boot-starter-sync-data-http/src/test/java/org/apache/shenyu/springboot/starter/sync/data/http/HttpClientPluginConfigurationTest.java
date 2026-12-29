@@ -30,11 +30,11 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
-import org.springframework.boot.web.servlet.server.ServletWebServerFactory;
+import org.springframework.boot.web.server.servlet.ServletWebServerFactory;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 import wiremock.org.apache.hc.core5.http.ContentType;
 import wiremock.org.apache.hc.core5.http.HttpHeaders;
@@ -72,7 +72,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
         })
 @DirtiesContext
 @EnableAutoConfiguration
-@MockBean({PluginDataSubscriber.class, ServletWebServerFactory.class, ShenyuConfig.class})
+@MockitoBean(types = {PluginDataSubscriber.class, ServletWebServerFactory.class, ShenyuConfig.class})
 public final class HttpClientPluginConfigurationTest {
 
     private static final WireMockServer WIRE_MOCK_SERVER = new WireMockServer(options().dynamicPort());

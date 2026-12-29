@@ -66,7 +66,7 @@ class ResponseUtilsTest {
 
         assertEquals(MediaType.TEXT_PLAIN, message.getHeaders().getContentType());
         assertEquals("req-1", message.getHeaders().getFirst("X-Request-Id"));
-        assertFalse(message.getHeaders().containsKey(HttpHeaders.CONTENT_LENGTH));
+        assertFalse(message.getHeaders().containsHeader(HttpHeaders.CONTENT_LENGTH));
         assertEquals(8, exchange.getRequest().getHeaders().getContentLength());
         assertSame(exchange.getResponse().bufferFactory(), message.bufferFactory());
     }
@@ -119,7 +119,7 @@ class ResponseUtilsTest {
                     })
                     .verifyComplete();
 
-            assertFalse(headers.containsKey(HttpHeaders.CONTENT_LENGTH));
+            assertFalse(headers.containsHeader(HttpHeaders.CONTENT_LENGTH));
             assertEquals("chunked", headers.getFirst(HttpHeaders.TRANSFER_ENCODING));
             assertEquals(MediaType.TEXT_PLAIN, headers.getContentType());
             assertFalse(first.isAllocated());
@@ -196,7 +196,7 @@ class ResponseUtilsTest {
         StepVerifier.create(write).verifyComplete();
         assertSame(upstream, exchange.getAttribute(Constants.CLIENT_RESPONSE_ATTR));
         assertEquals("chunked", exchange.getResponse().getHeaders().getFirst(HttpHeaders.TRANSFER_ENCODING));
-        assertFalse(exchange.getResponse().getHeaders().containsKey(HttpHeaders.CONTENT_LENGTH));
+        assertFalse(exchange.getResponse().getHeaders().containsHeader(HttpHeaders.CONTENT_LENGTH));
         StepVerifier.create(exchange.getResponse().getBodyAsString()).expectNext("replacement").verifyComplete();
     }
 

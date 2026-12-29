@@ -23,8 +23,8 @@ import org.apache.shenyu.plugin.ai.common.spring.ai.AiModelFactory;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.openai.OpenAiChatModel;
 import org.springframework.ai.openai.OpenAiChatOptions;
-import org.springframework.ai.openai.api.OpenAiApi;
 
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -36,16 +36,15 @@ public class OpenAiModelFactory implements AiModelFactory {
 
     @Override
     public ChatModel createAiModel(final AiCommonConfig config) {
-        OpenAiApi openAiApi = OpenAiApi.builder()
-                .baseUrl(config.getBaseUrl())
+        // The OpenAI SDK appends only /chat/completions to the configured base URL.
+        String baseUrl = Objects.requireNonNull(config.getBaseUrl(), "baseUrl").replaceFirst("/$", "");
+        OpenAiChatOptions.Builder model = OpenAiChatOptions.builder()
+                .baseUrl(baseUrl.endsWith("/v1") ? baseUrl : baseUrl + "/v1")
                 .apiKey(config.getApiKey())
-                .build();
-        OpenAiChatOptions.Builder model = OpenAiChatOptions.builder().model(config.getModel());
+                .model(config.getModel());
         Optional.ofNullable(config.getTemperature()).ifPresent(model::temperature);
         Optional.ofNullable(config.getMaxTokens()).ifPresent(model::maxCompletionTokens);
-        return OpenAiChatModel.builder().openAiApi(openAiApi)
-                .defaultOptions(model.build())
-                .build();
+        return OpenAiChatModel.builder().options(model.build()).build();
     }
 
     @Override

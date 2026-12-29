@@ -406,10 +406,17 @@ class UpstreamCheckServiceSyncTest {
     }
 
     @Test
-    void testRejectedProtectedMemberDoesNotBlockLegacyFailurePublication() {
+    void testRejectedProtectedMemberDoesNotBlockLegacyFailurePublication() throws Exception {
+        // The probes run on worker threads. Reserve both failed endpoints without listening.
+        try (Socket protectedSocket = new Socket(); Socket legacySocket = new Socket()) {
+            protectedSocket.bind(new InetSocketAddress("127.0.0.1", 0));
+            legacySocket.bind(new InetSocketAddress("127.0.0.1", 0));
+            verifyLegacyFailurePublication("127.0.0.1:" + protectedSocket.getLocalPort(), "127.0.0.1:" + legacySocket.getLocalPort());
+        }
+    }
+
+    private void verifyLegacyFailurePublication(final String protectedUrl, final String legacyFailedUrl) {
         ReflectionTestUtils.setField(service, "transactionManager", transactionManager(new ArrayList<>()));
-        String protectedUrl = "127.0.0.1:8080";
-        String legacyFailedUrl = "127.0.0.1:8081";
         when(selectorMapper.selectByIdForUpdate(SELECTOR_ID)).thenReturn(SelectorDO.builder().id(SELECTOR_ID).selectorName("/divide")
                 .namespaceId("namespace").pluginId("divide-id").handle("[]").build());
         DiscoveryUpstreamData protectedData = DiscoveryUpstreamData.builder().url(protectedUrl).protocol("http://").status(0).build();
@@ -432,12 +439,8 @@ class UpstreamCheckServiceSyncTest {
                 .getField(UpstreamCheckService.class, "UPSTREAM_MAP")).get(SELECTOR_ID);
 
         ReflectionTestUtils.setField(service, "invokeExecutor", new ScheduledThreadPoolExecutor(2));
-        try (MockedStatic<UpstreamCheckUtils> checks = mockStatic(UpstreamCheckUtils.class)) {
-            checks.when(() -> UpstreamCheckUtils.checkUrl(protectedUrl)).thenReturn(false);
-            checks.when(() -> UpstreamCheckUtils.checkUrl(legacyFailedUrl)).thenReturn(false);
-            ReflectionTestUtils.invokeMethod(service, "check", SELECTOR_ID, current);
-            ReflectionTestUtils.invokeMethod(service, "waitFinish");
-        }
+        ReflectionTestUtils.invokeMethod(service, "check", SELECTOR_ID, current);
+        ReflectionTestUtils.invokeMethod(service, "waitFinish");
 
         DiscoverySyncData published = publishedSnapshot();
         assertEquals(1, published.getUpstreamDataList().size());

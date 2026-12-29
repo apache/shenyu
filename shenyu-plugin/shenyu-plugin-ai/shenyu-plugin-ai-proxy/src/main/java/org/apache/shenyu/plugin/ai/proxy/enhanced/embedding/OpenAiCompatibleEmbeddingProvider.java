@@ -17,14 +17,14 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced.embedding;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.Objects;
@@ -39,8 +39,6 @@ import java.util.concurrent.TimeoutException;
  * status remains available to the caller.</p>
  */
 public final class OpenAiCompatibleEmbeddingProvider implements AiEmbeddingProvider {
-
-    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private static final String FIELD_MODEL = "model";
 
@@ -91,7 +89,7 @@ public final class OpenAiCompatibleEmbeddingProvider implements AiEmbeddingProvi
     }
 
     private Mono<AiEmbeddingResult> send(final String text) {
-        ObjectNode payload = MAPPER.createObjectNode();
+        ObjectNode payload = JsonNodeFactory.instance.objectNode();
         payload.put(FIELD_MODEL, properties.getModel());
         payload.put(FIELD_INPUT, text);
         return webClient.post()
@@ -142,7 +140,7 @@ public final class OpenAiCompatibleEmbeddingProvider implements AiEmbeddingProvi
             throw invalid("Embedding response dimension does not match the configured dimension");
         }
         JsonNode model = body.path(FIELD_MODEL);
-        if (!model.isTextual() || !properties.getModel().equals(model.asText())) {
+        if (!model.isString() || !properties.getModel().equals(model.asString())) {
             throw invalid("Embedding response model does not match the configured model");
         }
         float[] vector = new float[dimensions];

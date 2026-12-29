@@ -79,7 +79,7 @@ final class CachedResponse {
         int status = Objects.requireNonNullElse(response.getStatusCode(), HttpStatus.OK).value();
         HttpHeaders headers = response.getHeaders();
         if (status < 200 || status == 206 || status == 304 || !response.getCookies().isEmpty()
-                || headers.containsKey(HttpHeaders.SET_COOKIE) || restrictedCacheControl(headers.getCacheControl())) {
+                || headers.containsHeader(HttpHeaders.SET_COOKIE) || restrictedCacheControl(headers.getCacheControl())) {
             return Optional.empty();
         }
         Map<String, List<String>> selectingValues = selectingValues(headers, request.getHeaders());
@@ -189,8 +189,8 @@ final class CachedResponse {
             }
             HttpHeaders headers = new HttpHeaders();
             headers.putAll(metadata.headers);
-            if (headers.containsKey(HttpHeaders.SET_COOKIE) || restrictedCacheControl(headers.getCacheControl())
-                    || HOP_BY_HOP.stream().anyMatch(headers::containsKey) || !validSelectingValues(headers, metadata.selectingValues)) {
+            if (headers.containsHeader(HttpHeaders.SET_COOKIE) || restrictedCacheControl(headers.getCacheControl())
+                    || HOP_BY_HOP.stream().anyMatch(headers::containsHeader) || !validSelectingValues(headers, metadata.selectingValues)) {
                 return Optional.empty();
             }
             if (Objects.isNull(metadata.selectingValues)) {

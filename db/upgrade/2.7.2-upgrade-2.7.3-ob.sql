@@ -46,7 +46,7 @@ UPDATE `namespace_plugin_rel` SET `sort` = 169
 WHERE `sort` = 198
   AND `plugin_id` IN (SELECT `id` FROM `plugin` WHERE `name` = 'agentGateway');
 
--- Stop all Admin writers and back up instance_info before this one-time migration.
+-- Stop all Admin writers and back up instance_info before migration.
 -- Retain the latest heartbeat, then latest update/create timestamp, then greatest id.
 -- Rows upgraded from 2.7.1 have heartbeat 0 and are ordered by timestamps and id.
 DELETE duplicate_instance FROM instance_info duplicate_instance
@@ -77,15 +77,15 @@ EXECUTE shenyu_upgrade;
 DEALLOCATE PREPARE shenyu_upgrade;
 
 -- Preserve complete API-debug request headers, including long Authorization values.
--- Stop Admin writers and back up mock_request_record before the one-time migration.
+-- Stop Admin writers and back up mock_request_record before migration.
 ALTER TABLE mock_request_record MODIFY COLUMN header TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'the request param in header';
 
 -- Clarify existing instance states; stored numeric values are unchanged.
 ALTER TABLE `instance_info` MODIFY COLUMN `instance_state` tinyint(4) NOT NULL COMMENT '0-deleted 1-online 2-offline';
 
 -- Agent Gateway OpenAPI import ownership: Admin-only provenance, never synchronized to gateways.
--- Stop Admin writers and back up rule before this one-time migration: handle expands to MEDIUMTEXT.
-CREATE TABLE agent_gateway_import  (
+-- Stop Admin writers and back up rule before migration: handle expands to MEDIUMTEXT.
+CREATE TABLE IF NOT EXISTS agent_gateway_import  (
   id varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'primary key id',
   rule_id varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'target agent gateway rule id',
   namespace_id varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'namespace id',
@@ -94,7 +94,15 @@ CREATE TABLE agent_gateway_import  (
   date_updated timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT 'update time',
   PRIMARY KEY (id) USING BTREE
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci ROW_FORMAT = Dynamic COMMENT 'agent gateway openapi import ownership';
-CREATE UNIQUE INDEX uk_agent_gateway_import_rule ON agent_gateway_import (rule_id);
+SET @shenyu_ddl = (
+    SELECT IF(GROUP_CONCAT(column_name ORDER BY seq_in_index) = 'rule_id', 'DO 0',
+              'CREATE UNIQUE INDEX uk_agent_gateway_import_rule ON agent_gateway_import (rule_id)')
+    FROM information_schema.statistics
+    WHERE table_schema = DATABASE() AND table_name = 'agent_gateway_import' AND index_name = 'uk_agent_gateway_import_rule' AND non_unique = 0
+);
+PREPARE shenyu_upgrade FROM @shenyu_ddl;
+EXECUTE shenyu_upgrade;
+DEALLOCATE PREPARE shenyu_upgrade;
 ALTER TABLE `rule` MODIFY COLUMN `handle` MEDIUMTEXT;
 -- Rule update events snapshot the full handle into operation_record_log.context.
 ALTER TABLE `operation_record_log` MODIFY COLUMN `context` MEDIUMTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL COMMENT 'log context';
@@ -142,9 +150,9 @@ DEALLOCATE PREPARE shenyu_upgrade;
 
 -- Add AI Proxy selector fields for vendor-native requests.
 INSERT INTO `plugin_handle` (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`)
-VALUES ('1898454000000000001', '50', 'mode', 'mode', 2, 1, 16, '{"required":"0","defaultValue":"converted","placeholder":"converted / passthrough","rule":""}');
+VALUES ('1898454000000000001', '50', 'mode', 'mode', 2, 1, 16, '{"required":"0","defaultValue":"converted","placeholder":"converted / passthrough","rule":""}') ON DUPLICATE KEY UPDATE id = id;
 INSERT INTO `plugin_handle` (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`)
-VALUES ('1898454000000000002', '50', 'stripPrefix', 'stripPrefix', 2, 1, 17, '{"required":"0","placeholder":"/claude","rule":""}');
+VALUES ('1898454000000000002', '50', 'stripPrefix', 'stripPrefix', 2, 1, 17, '{"required":"0","placeholder":"/claude","rule":""}') ON DUPLICATE KEY UPDATE id = id;
 
 -- Add the opt-in rate limiter backend-failure policy selector.
 INSERT INTO `plugin_handle` (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`, `date_created`, `date_updated`)
@@ -153,13 +161,13 @@ FROM DUAL WHERE NOT EXISTS (
     SELECT 1 FROM plugin_handle WHERE id = '1890000000000000001' AND plugin_id = '4' AND field = 'backendFailurePolicy' AND type = 2
 );
 INSERT INTO `plugin_handle` (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`, `date_created`, `date_updated`)
-VALUES ('1890000000000000041', '10', 'paramFlowEnable', 'Parameter flow enable (0 or 1)', 1, 2, 20, '{"required":"0","defaultValue":"0","rule":"/^[01]$/"}', '2026-11-26 00:00:00', '2026-11-26 00:00:00');
+VALUES ('1890000000000000041', '10', 'paramFlowEnable', 'Parameter flow enable (0 or 1)', 1, 2, 20, '{"required":"0","defaultValue":"0","rule":"/^[01]$/"}', '2026-11-26 00:00:00', '2026-11-26 00:00:00') ON DUPLICATE KEY UPDATE id = id;
 INSERT INTO `plugin_handle` (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`, `date_created`, `date_updated`)
-VALUES ('1890000000000000042', '10', 'paramFlowSource', 'Parameter source', 3, 2, 21, '{"required":"0","defaultValue":"HEADER","rule":""}', '2026-11-26 00:00:00', '2026-11-26 00:00:00');
+VALUES ('1890000000000000042', '10', 'paramFlowSource', 'Parameter source', 3, 2, 21, '{"required":"0","defaultValue":"HEADER","rule":""}', '2026-11-26 00:00:00', '2026-11-26 00:00:00') ON DUPLICATE KEY UPDATE id = id;
 INSERT INTO `plugin_handle` (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`, `date_created`, `date_updated`)
-VALUES ('1890000000000000043', '10', 'paramFlowKey', 'Header or exchange attribute name', 2, 2, 22, '{"required":"0","defaultValue":"","rule":""}', '2026-11-26 00:00:00', '2026-11-26 00:00:00');
+VALUES ('1890000000000000043', '10', 'paramFlowKey', 'Header or exchange attribute name', 2, 2, 22, '{"required":"0","defaultValue":"","rule":""}', '2026-11-26 00:00:00', '2026-11-26 00:00:00') ON DUPLICATE KEY UPDATE id = id;
 INSERT INTO `plugin_handle` (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`, `date_created`, `date_updated`)
-VALUES ('1890000000000000044', '10', 'paramFlowMissingKeyPolicy', 'Missing parameter policy', 3, 2, 23, '{"required":"0","defaultValue":"SHARED_BUCKET","rule":""}', '2026-11-26 00:00:00', '2026-11-26 00:00:00');
+VALUES ('1890000000000000044', '10', 'paramFlowMissingKeyPolicy', 'Missing parameter policy', 3, 2, 23, '{"required":"0","defaultValue":"SHARED_BUCKET","rule":""}', '2026-11-26 00:00:00', '2026-11-26 00:00:00') ON DUPLICATE KEY UPDATE id = id;
 INSERT INTO `shenyu_dict` (`id`, `type`, `dict_code`, `dict_name`, `dict_value`, `desc`, `sort`, `enabled`, `date_created`, `date_updated`)
 SELECT '1890000000000000002', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_ALLOW', 'ALLOW', 'ALLOW', 'Allow requests when the Redis backend fails', 0, 1, '2026-10-30 00:00:00', '2026-10-30 00:00:00'
 FROM DUAL WHERE NOT EXISTS (
@@ -171,38 +179,38 @@ FROM DUAL WHERE NOT EXISTS (
     SELECT 1 FROM shenyu_dict WHERE id = '1890000000000000003' AND type = 'backendFailurePolicy' AND dict_code = 'BACKEND_FAILURE_POLICY_REJECT'
 );
 INSERT INTO `shenyu_dict` (`id`, `type`, `dict_code`, `dict_name`, `dict_value`, `desc`, `sort`, `enabled`, `date_created`, `date_updated`)
-VALUES ('1890000000000000045', 'paramFlowSource', 'PARAM_FLOW_SOURCE_HEADER', 'HEADER', 'HEADER', 'Read the parameter from a request header', 0, 1, '2026-11-26 00:00:00', '2026-11-26 00:00:00');
+VALUES ('1890000000000000045', 'paramFlowSource', 'PARAM_FLOW_SOURCE_HEADER', 'HEADER', 'HEADER', 'Read the parameter from a request header', 0, 1, '2026-11-26 00:00:00', '2026-11-26 00:00:00') ON DUPLICATE KEY UPDATE id = id;
 INSERT INTO `shenyu_dict` (`id`, `type`, `dict_code`, `dict_name`, `dict_value`, `desc`, `sort`, `enabled`, `date_created`, `date_updated`)
-VALUES ('1890000000000000046', 'paramFlowSource', 'PARAM_FLOW_SOURCE_EXCHANGE_ATTRIBUTE', 'EXCHANGE_ATTRIBUTE', 'EXCHANGE_ATTRIBUTE', 'Read the parameter from an exchange attribute', 1, 1, '2026-11-26 00:00:00', '2026-11-26 00:00:00');
+VALUES ('1890000000000000046', 'paramFlowSource', 'PARAM_FLOW_SOURCE_EXCHANGE_ATTRIBUTE', 'EXCHANGE_ATTRIBUTE', 'EXCHANGE_ATTRIBUTE', 'Read the parameter from an exchange attribute', 1, 1, '2026-11-26 00:00:00', '2026-11-26 00:00:00') ON DUPLICATE KEY UPDATE id = id;
 INSERT INTO `shenyu_dict` (`id`, `type`, `dict_code`, `dict_name`, `dict_value`, `desc`, `sort`, `enabled`, `date_created`, `date_updated`)
-VALUES ('1890000000000000047', 'paramFlowMissingKeyPolicy', 'PARAM_FLOW_MISSING_KEY_SHARED_BUCKET', 'SHARED_BUCKET', 'SHARED_BUCKET', 'Apply a shared quota to missing values', 0, 1, '2026-11-26 00:00:00', '2026-11-26 00:00:00');
+VALUES ('1890000000000000047', 'paramFlowMissingKeyPolicy', 'PARAM_FLOW_MISSING_KEY_SHARED_BUCKET', 'SHARED_BUCKET', 'SHARED_BUCKET', 'Apply a shared quota to missing values', 0, 1, '2026-11-26 00:00:00', '2026-11-26 00:00:00') ON DUPLICATE KEY UPDATE id = id;
 INSERT INTO `shenyu_dict` (`id`, `type`, `dict_code`, `dict_name`, `dict_value`, `desc`, `sort`, `enabled`, `date_created`, `date_updated`)
-VALUES ('1890000000000000048', 'paramFlowMissingKeyPolicy', 'PARAM_FLOW_MISSING_KEY_SKIP', 'SKIP', 'SKIP', 'Skip parameter flow control for missing values', 1, 1, '2026-11-26 00:00:00', '2026-11-26 00:00:00');
+VALUES ('1890000000000000048', 'paramFlowMissingKeyPolicy', 'PARAM_FLOW_MISSING_KEY_SKIP', 'SKIP', 'SKIP', 'Skip parameter flow control for missing values', 1, 1, '2026-11-26 00:00:00', '2026-11-26 00:00:00') ON DUPLICATE KEY UPDATE id = id;
 
 -- AI request id plugin: one logical request id shared by AI governance and upstream attempts.
-INSERT INTO `plugin` VALUES ('71', 'aiRequestId', NULL, 'Ai', 168, 0, '2026-11-10 00:00:00', '2026-11-10 00:00:00', NULL);
-INSERT INTO `plugin_handle` VALUES ('1960000000000001070', '71', 'responseHeaderEnabled', 'responseHeaderEnabled', 3, 2, 0, '{"required":"0","defaultValue":"true","rule":""}', '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `namespace_plugin_rel` (`id`,`namespace_id`,`plugin_id`, `config`, `sort`, `enabled`, `date_created`, `date_updated`) VALUES ('1960000000000001071','649330b6-c2d7-4edc-be8e-8a54df9eb385','71', NULL, 168, 0, '2026-11-10 00:00:00.000', '2026-11-10 00:00:00.000');
-INSERT INTO `resource` VALUES ('1960000000000001072', '1346775491550474240', 'aiRequestId', 'aiRequestId', '/plug/aiRequestId', 'aiRequestId', 1, 0, 'pic-center', 0, 0, '', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `resource` VALUES ('1960000000000001073', '1960000000000001072', 'SHENYU.BUTTON.PLUGIN.SELECTOR.ADD', '', '', '', 2, 0, '', 1, 0, 'plugin:aiRequestIdSelector:add', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `resource` VALUES ('1960000000000001074', '1960000000000001072', 'SHENYU.BUTTON.PLUGIN.SELECTOR.QUERY', '', '', '', 2, 0, '', 1, 0, 'plugin:aiRequestIdSelector:query', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `resource` VALUES ('1960000000000001075', '1960000000000001072', 'SHENYU.BUTTON.PLUGIN.SELECTOR.EDIT', '', '', '', 2, 0, '', 1, 0, 'plugin:aiRequestIdSelector:edit', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `resource` VALUES ('1960000000000001076', '1960000000000001072', 'SHENYU.BUTTON.PLUGIN.SELECTOR.DELETE', '', '', '', 2, 0, '', 1, 0, 'plugin:aiRequestIdSelector:delete', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `resource` VALUES ('1960000000000001077', '1960000000000001072', 'SHENYU.BUTTON.PLUGIN.RULE.ADD', '', '', '', 2, 0, '', 1, 0, 'plugin:aiRequestIdRule:add', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `resource` VALUES ('1960000000000001078', '1960000000000001072', 'SHENYU.BUTTON.PLUGIN.RULE.QUERY', '', '', '', 2, 0, '', 1, 0, 'plugin:aiRequestIdRule:query', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `resource` VALUES ('1960000000000001079', '1960000000000001072', 'SHENYU.BUTTON.PLUGIN.RULE.EDIT', '', '', '', 2, 0, '', 1, 0, 'plugin:aiRequestIdRule:edit', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `resource` VALUES ('1960000000000001080', '1960000000000001072', 'SHENYU.BUTTON.PLUGIN.RULE.DELETE', '', '', '', 2, 0, '', 1, 0, 'plugin:aiRequestIdRule:delete', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `resource` VALUES ('1960000000000001081', '1960000000000001072', 'SHENYU.BUTTON.PLUGIN.SYNCHRONIZE', '', '', '', 2, 0, '', 1, 0, 'plugin:aiRequestId:modify', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `permission` VALUES ('1960000000000001082', '1346358560427216896', '1960000000000001072', '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `permission` VALUES ('1960000000000001083', '1346358560427216896', '1960000000000001073', '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `permission` VALUES ('1960000000000001084', '1346358560427216896', '1960000000000001074', '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `permission` VALUES ('1960000000000001085', '1346358560427216896', '1960000000000001075', '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `permission` VALUES ('1960000000000001086', '1346358560427216896', '1960000000000001076', '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `permission` VALUES ('1960000000000001087', '1346358560427216896', '1960000000000001077', '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `permission` VALUES ('1960000000000001088', '1346358560427216896', '1960000000000001078', '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `permission` VALUES ('1960000000000001089', '1346358560427216896', '1960000000000001079', '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `permission` VALUES ('1960000000000001090', '1346358560427216896', '1960000000000001080', '2026-11-10 00:00:00', '2026-11-10 00:00:00');
-INSERT INTO `permission` VALUES ('1960000000000001091', '1346358560427216896', '1960000000000001081', '2026-11-10 00:00:00', '2026-11-10 00:00:00');
+INSERT INTO `plugin` VALUES ('71', 'aiRequestId', NULL, 'Ai', 168, 0, '2026-11-10 00:00:00', '2026-11-10 00:00:00', NULL) ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `plugin_handle` VALUES ('1960000000000001070', '71', 'responseHeaderEnabled', 'responseHeaderEnabled', 3, 2, 0, '{"required":"0","defaultValue":"true","rule":""}', '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `namespace_plugin_rel` (`id`,`namespace_id`,`plugin_id`, `config`, `sort`, `enabled`, `date_created`, `date_updated`) VALUES ('1960000000000001071','649330b6-c2d7-4edc-be8e-8a54df9eb385','71', NULL, 168, 0, '2026-11-10 00:00:00.000', '2026-11-10 00:00:00.000') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `resource` VALUES ('1960000000000001072', '1346775491550474240', 'aiRequestId', 'aiRequestId', '/plug/aiRequestId', 'aiRequestId', 1, 0, 'pic-center', 0, 0, '', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `resource` VALUES ('1960000000000001073', '1960000000000001072', 'SHENYU.BUTTON.PLUGIN.SELECTOR.ADD', '', '', '', 2, 0, '', 1, 0, 'plugin:aiRequestIdSelector:add', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `resource` VALUES ('1960000000000001074', '1960000000000001072', 'SHENYU.BUTTON.PLUGIN.SELECTOR.QUERY', '', '', '', 2, 0, '', 1, 0, 'plugin:aiRequestIdSelector:query', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `resource` VALUES ('1960000000000001075', '1960000000000001072', 'SHENYU.BUTTON.PLUGIN.SELECTOR.EDIT', '', '', '', 2, 0, '', 1, 0, 'plugin:aiRequestIdSelector:edit', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `resource` VALUES ('1960000000000001076', '1960000000000001072', 'SHENYU.BUTTON.PLUGIN.SELECTOR.DELETE', '', '', '', 2, 0, '', 1, 0, 'plugin:aiRequestIdSelector:delete', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `resource` VALUES ('1960000000000001077', '1960000000000001072', 'SHENYU.BUTTON.PLUGIN.RULE.ADD', '', '', '', 2, 0, '', 1, 0, 'plugin:aiRequestIdRule:add', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `resource` VALUES ('1960000000000001078', '1960000000000001072', 'SHENYU.BUTTON.PLUGIN.RULE.QUERY', '', '', '', 2, 0, '', 1, 0, 'plugin:aiRequestIdRule:query', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `resource` VALUES ('1960000000000001079', '1960000000000001072', 'SHENYU.BUTTON.PLUGIN.RULE.EDIT', '', '', '', 2, 0, '', 1, 0, 'plugin:aiRequestIdRule:edit', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `resource` VALUES ('1960000000000001080', '1960000000000001072', 'SHENYU.BUTTON.PLUGIN.RULE.DELETE', '', '', '', 2, 0, '', 1, 0, 'plugin:aiRequestIdRule:delete', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `resource` VALUES ('1960000000000001081', '1960000000000001072', 'SHENYU.BUTTON.PLUGIN.SYNCHRONIZE', '', '', '', 2, 0, '', 1, 0, 'plugin:aiRequestId:modify', 1, '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `permission` VALUES ('1960000000000001082', '1346358560427216896', '1960000000000001072', '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `permission` VALUES ('1960000000000001083', '1346358560427216896', '1960000000000001073', '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `permission` VALUES ('1960000000000001084', '1346358560427216896', '1960000000000001074', '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `permission` VALUES ('1960000000000001085', '1346358560427216896', '1960000000000001075', '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `permission` VALUES ('1960000000000001086', '1346358560427216896', '1960000000000001076', '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `permission` VALUES ('1960000000000001087', '1346358560427216896', '1960000000000001077', '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `permission` VALUES ('1960000000000001088', '1346358560427216896', '1960000000000001078', '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `permission` VALUES ('1960000000000001089', '1346358560427216896', '1960000000000001079', '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `permission` VALUES ('1960000000000001090', '1346358560427216896', '1960000000000001080', '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
+INSERT INTO `permission` VALUES ('1960000000000001091', '1346358560427216896', '1960000000000001081', '2026-11-10 00:00:00', '2026-11-10 00:00:00') ON DUPLICATE KEY UPDATE id = id;
 
 -- Namespace-scoped role bindings. user_role keeps the global bindings.
 CREATE TABLE IF NOT EXISTS `namespace_user_role` (
@@ -214,12 +222,28 @@ CREATE TABLE IF NOT EXISTS `namespace_user_role` (
   `date_updated` timestamp(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) COMMENT 'update time',
   PRIMARY KEY (`id`) USING BTREE
 ) ENGINE = InnoDB CHARACTER SET = utf8mb4 COLLATE = utf8mb4_unicode_ci COMMENT = 'namespace user and role bind table' ROW_FORMAT = Dynamic;
-CREATE UNIQUE INDEX uk_namespace_user_role_ns_user_role ON `namespace_user_role` (namespace_id, user_id, role_id);
-CREATE INDEX idx_namespace_user_role_user_ns ON `namespace_user_role` (user_id, namespace_id);
+SET @shenyu_ddl = (
+    SELECT IF(GROUP_CONCAT(column_name ORDER BY seq_in_index) = 'namespace_id,user_id,role_id', 'DO 0',
+              'CREATE UNIQUE INDEX uk_namespace_user_role_ns_user_role ON `namespace_user_role` (namespace_id, user_id, role_id)')
+    FROM information_schema.statistics
+    WHERE table_schema = DATABASE() AND table_name = 'namespace_user_role' AND index_name = 'uk_namespace_user_role_ns_user_role' AND non_unique = 0
+);
+PREPARE shenyu_upgrade FROM @shenyu_ddl;
+EXECUTE shenyu_upgrade;
+DEALLOCATE PREPARE shenyu_upgrade;
+SET @shenyu_ddl = (
+    SELECT IF(GROUP_CONCAT(column_name ORDER BY seq_in_index) = 'user_id,namespace_id', 'DO 0',
+              'CREATE INDEX idx_namespace_user_role_user_ns ON `namespace_user_role` (user_id, namespace_id)')
+    FROM information_schema.statistics
+    WHERE table_schema = DATABASE() AND table_name = 'namespace_user_role' AND index_name = 'idx_namespace_user_role_user_ns' AND non_unique = 1
+);
+PREPARE shenyu_upgrade FROM @shenyu_ddl;
+EXECUTE shenyu_upgrade;
+DEALLOCATE PREPARE shenyu_upgrade;
 
 -- Optional Divide response-body idle interval in milliseconds.
 INSERT INTO `plugin_handle` (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`, `date_created`, `date_updated`)
-VALUES ('1890000000000000004', '5', 'streamIdleTimeout', 'streamIdleTimeout (ms)', 1, 2, 5, '{"required":"0","rule":""}', '2026-11-24 00:00:00', '2026-11-24 00:00:00');
+VALUES ('1890000000000000004', '5', 'streamIdleTimeout', 'streamIdleTimeout (ms)', 1, 2, 5, '{"required":"0","rule":""}', '2026-11-24 00:00:00', '2026-11-24 00:00:00') ON DUPLICATE KEY UPDATE id = id;
 
 -- Explicit publication of namespace-scoped Rewrite configuration.
 CREATE TABLE IF NOT EXISTS rewrite_revision_scope (
@@ -243,3 +267,17 @@ CREATE TABLE IF NOT EXISTS rewrite_revision_target (
     revision BIGINT NOT NULL,
     PRIMARY KEY (namespace_id, target_id)
 ) ENGINE=InnoDB;
+
+-- Stop all Admin instances before upgrading. Spring Integration 7 stores the expiry in UTC.
+-- Only backfill missing deadlines. A retry must preserve existing leases.
+SET @shenyu_ddl = (
+    SELECT IF(COUNT(*) = 1, 'DO 0',
+              'ALTER TABLE SHENYU_LOCK ADD COLUMN EXPIRED_AFTER DATETIME(6)')
+    FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'SHENYU_LOCK' AND column_name = 'EXPIRED_AFTER'
+);
+PREPARE shenyu_upgrade FROM @shenyu_ddl;
+EXECUTE shenyu_upgrade;
+DEALLOCATE PREPARE shenyu_upgrade;
+UPDATE SHENYU_LOCK SET EXPIRED_AFTER = TIMESTAMP '1970-01-01 00:00:00' WHERE EXPIRED_AFTER IS NULL;
+ALTER TABLE SHENYU_LOCK MODIFY COLUMN EXPIRED_AFTER DATETIME(6) NOT NULL;

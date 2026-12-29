@@ -26,8 +26,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * This is a convenience annotation that is equivalent to
- * declaring {@code @PutMapping} and {@code @ShenyuRequestMapping}.
+ * Maps HTTP PUT requests and registers their paths through {@link ShenyuRequestMapping}.
  */
 @Target({ElementType.TYPE, ElementType.METHOD})
 @Retention(RetentionPolicy.RUNTIME)
@@ -39,7 +38,7 @@ public @interface ShenyuPutMapping {
      *
      * @return the string
      */
-    @AliasFor(attribute = "path")
+    @AliasFor(annotation = ShenyuRequestMapping.class)
     String[] value() default "";
 
     /**
@@ -47,7 +46,7 @@ public @interface ShenyuPutMapping {
      *
      * @return the string
      */
-    @AliasFor(attribute = "value")
+    @AliasFor(annotation = ShenyuRequestMapping.class)
     String[] path() default "";
 
     /**

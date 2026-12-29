@@ -36,7 +36,7 @@ import org.apache.shenyu.common.utils.JsonUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.event.ApplicationEvents;
 import org.springframework.test.context.event.RecordApplicationEvents;
@@ -75,7 +75,7 @@ public class ConfigsImportPreviewIntegrationTest extends AbstractSpringIntegrati
     @Resource
     private ApplicationEvents applicationEvents;
 
-    @SpyBean
+    @MockitoSpyBean
     private SyncDataService syncDataService;
 
     @BeforeEach

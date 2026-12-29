@@ -44,6 +44,8 @@ public class StreamableHttpProviderBuilder {
 
     private String allowedHeaders;
 
+    private McpOriginPolicy originPolicy = McpOriginPolicy.NO_BROWSER_ORIGINS;
+
     private McpSessionPolicy sessionPolicy = McpSessionPolicy.unlimited();
 
     /**
@@ -95,6 +97,17 @@ public class StreamableHttpProviderBuilder {
     }
 
     /**
+     * Set the shared policy for browser clients.
+     *
+     * @param originPolicy MCP origin policy
+     * @return this builder
+     */
+    public StreamableHttpProviderBuilder originPolicy(final McpOriginPolicy originPolicy) {
+        this.originPolicy = originPolicy;
+        return this;
+    }
+
+    /**
      * Builds a new ShenyuStreamableHttpServerTransportProvider instance.
      *
      * @return the configured transport provider
@@ -102,6 +115,6 @@ public class StreamableHttpProviderBuilder {
      */
     public ShenyuStreamableHttpServerTransportProvider build() {
         Assert.notNull(objectMapper, "ObjectMapper must be configured");
-        return new ShenyuStreamableHttpServerTransportProvider(objectMapper, endpoint, allowedHeaders, sessionPolicy);
+        return new ShenyuStreamableHttpServerTransportProvider(objectMapper, endpoint, allowedHeaders, sessionPolicy, originPolicy);
     }
 }

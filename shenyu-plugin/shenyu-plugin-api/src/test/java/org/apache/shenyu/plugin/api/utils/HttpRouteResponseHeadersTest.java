@@ -67,7 +67,7 @@ class HttpRouteResponseHeadersTest {
 
         assertEquals(List.of("Origin", "Accept"), headers.get(HttpHeaders.VARY));
         assertEquals("no-store", headers.getFirst(HttpHeaders.CACHE_CONTROL));
-        assertFalse(headers.containsKey(HttpHeaders.SET_COOKIE));
+        assertFalse(headers.containsHeader(HttpHeaders.SET_COOKIE));
     }
 
     @Test

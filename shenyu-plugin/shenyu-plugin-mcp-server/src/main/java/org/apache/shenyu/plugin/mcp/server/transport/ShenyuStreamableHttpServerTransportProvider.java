@@ -20,7 +20,7 @@ package org.apache.shenyu.plugin.mcp.server.transport;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.modelcontextprotocol.json.McpJsonMapper;
 import io.modelcontextprotocol.json.TypeRef;
-import io.modelcontextprotocol.json.jackson.JacksonMcpJsonMapper;
+import io.modelcontextprotocol.json.jackson2.JacksonMcpJsonMapper;
 import io.modelcontextprotocol.spec.McpError;
 import io.modelcontextprotocol.spec.McpSchema;
 import io.modelcontextprotocol.spec.McpServerSession;
@@ -139,6 +139,8 @@ public class ShenyuStreamableHttpServerTransportProvider implements McpServerTra
 
     private final McpSessionLifecycle lifecycle;
 
+    private final McpOriginPolicy originPolicy;
+
     /**
      * Constructs a new Streamable HTTP server transport provider instance.
      *
@@ -174,6 +176,13 @@ public class ShenyuStreamableHttpServerTransportProvider implements McpServerTra
      */
     public ShenyuStreamableHttpServerTransportProvider(final ObjectMapper objectMapper, final String endpoint,
                                                        final String configuredCorsAllowHeaders, final McpSessionPolicy sessionPolicy) {
+        this(objectMapper, endpoint, configuredCorsAllowHeaders, sessionPolicy, McpOriginPolicy.NO_BROWSER_ORIGINS);
+    }
+
+    ShenyuStreamableHttpServerTransportProvider(final ObjectMapper objectMapper, final String endpoint,
+                                               final String configuredCorsAllowHeaders, final McpSessionPolicy sessionPolicy,
+                                               final McpOriginPolicy originPolicy) {
+        this.originPolicy = Objects.requireNonNull(originPolicy);
         Assert.notNull(objectMapper, "ObjectMapper must not be null");
         Assert.notNull(endpoint, "Endpoint must not be null");
         this.objectMapper = objectMapper;
@@ -239,10 +248,13 @@ public class ShenyuStreamableHttpServerTransportProvider implements McpServerTra
      * @return a Mono containing the server response
      */
     public Mono<ServerResponse> handleUnifiedEndpoint(final ServerRequest request) {
+        if (originPolicy.rejects(request.headers().asHttpHeaders())) {
+            return ServerResponse.status(HttpStatus.FORBIDDEN).varyBy(HttpHeaders.ORIGIN).build();
+        }
         if (isClosing) {
             return ServerResponse.status(HttpStatus.SERVICE_UNAVAILABLE).bodyValue("Server is shutting down");
         }
-        if ("OPTIONS".equalsIgnoreCase(request.methodName())) {
+        if ("OPTIONS".equalsIgnoreCase(request.method().name())) {
             // Handle CORS preflight requests
             return applyCorsHeaders(request, ServerResponse.ok(), CORS_ALLOW_METHODS)
                     .header("Access-Control-Max-Age", "3600")
@@ -252,7 +264,7 @@ public class ShenyuStreamableHttpServerTransportProvider implements McpServerTra
             LOGGER.error("SessionFactory is null - MCP server not properly initialized");
             return ServerResponse.status(HttpStatus.INTERNAL_SERVER_ERROR).bodyValue("MCP server not properly initialized");
         }
-        if ("GET".equalsIgnoreCase(request.methodName())) {
+        if ("GET".equalsIgnoreCase(request.method().name())) {
             // Streamable HTTP protocol does not support GET requests, return 405 error
             return applyCorsHeaders(request, ServerResponse.status(HttpStatus.METHOD_NOT_ALLOWED), CORS_ALLOW_METHODS)
                     .header("Allow", "POST, OPTIONS")
@@ -264,7 +276,7 @@ public class ShenyuStreamableHttpServerTransportProvider implements McpServerTra
                                 }});
                         }});
         }
-        if ("POST".equalsIgnoreCase(request.methodName())) {
+        if ("POST".equalsIgnoreCase(request.method().name())) {
             // Extract ServerWebExchange from ServerRequest
             final ServerWebExchange exchange = request.exchange();
             return handleMessageEndpoint(exchange, request).flatMap(result -> {
@@ -282,7 +294,7 @@ public class ShenyuStreamableHttpServerTransportProvider implements McpServerTra
                 return builder.bodyValue(result.getResponseBodyAsJson());
             });
         }
-        return ServerResponse.badRequest().bodyValue(new McpError("Unsupported HTTP method"));
+        return ServerResponse.badRequest().bodyValue(McpError.builder(McpSchema.ErrorCodes.INVALID_REQUEST).message("Unsupported HTTP method").build());
     }
 
     /**
@@ -708,16 +720,14 @@ public class ShenyuStreamableHttpServerTransportProvider implements McpServerTra
                                                         final ServerResponse.BodyBuilder builder,
                                                         final String allowMethods) {
         return builder.headers(headers -> {
-            headers.set("Access-Control-Allow-Origin", resolveAllowOrigin(request));
+            String origin = request.headers().firstHeader(HttpHeaders.ORIGIN);
+            if (Objects.nonNull(origin)) {
+                headers.setAccessControlAllowOrigin(origin);
+            }
             headers.set("Access-Control-Allow-Headers", resolveAllowHeaders(request));
             headers.set("Access-Control-Allow-Methods", allowMethods);
             mergeVaryHeaders(headers);
         });
-    }
-
-    private String resolveAllowOrigin(final ServerRequest request) {
-        final String origin = request.headers().firstHeader("Origin");
-        return Objects.nonNull(origin) && !origin.isBlank() ? origin : "*";
     }
 
     private String resolveAllowHeaders(final ServerRequest request) {

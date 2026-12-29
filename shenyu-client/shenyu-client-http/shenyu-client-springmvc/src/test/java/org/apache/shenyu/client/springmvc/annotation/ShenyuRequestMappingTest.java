@@ -26,6 +26,8 @@ import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -35,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  * Test for {@link ShenyuRequestMapping}.
  */
 @ExtendWith(MockitoExtension.class)
-@TestMethodOrder(MethodOrderer.Alphanumeric.class)
+@TestMethodOrder(MethodOrderer.MethodName.class)
 public class ShenyuRequestMappingTest {
 
     private final SpringMvcClientTestBean springMvcClientTestBean = new SpringMvcClientTestBean();
@@ -45,13 +47,12 @@ public class ShenyuRequestMappingTest {
         Class<?> clazz = springMvcClientTestBean.getClass();
         final ShenyuSpringMvcClient shenyuSpringMvcClient = AnnotatedElementUtils.findMergedAnnotation(clazz, ShenyuSpringMvcClient.class);
         assertNotNull(shenyuSpringMvcClient);
-        assertEquals(shenyuSpringMvcClient.value()[0], "/order");
-        assertEquals(shenyuSpringMvcClient.path()[0], "/order");
         assertEquals(shenyuSpringMvcClient.ruleName(), "divide");
         assertFalse(shenyuSpringMvcClient.enabled());
         assertEquals(shenyuSpringMvcClient.desc(), "it`s test.");
         final RequestMapping requestMapping = AnnotatedElementUtils.findMergedAnnotation(clazz, RequestMapping.class);
         assertNotNull(requestMapping);
+        assertEquals(List.of("/order"), SpringMvcPaths.resolve(shenyuSpringMvcClient, requestMapping));
         assertEquals(requestMapping.value()[0], "/order");
         assertEquals(requestMapping.path()[0], "/order");
     }

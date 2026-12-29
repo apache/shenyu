@@ -260,9 +260,7 @@ public class NonCommittingMcpResponseDecorator extends ServerHttpResponseDecorat
      * @return the HTTP status code value or null
      * @deprecated in favor of {@link #getStatusCode()}
      */
-    @Override
     @Deprecated
-    @SuppressWarnings("deprecation")
     public Integer getRawStatusCode() {
         return Objects.nonNull(statusCode) ? statusCode.value() : null;
     }

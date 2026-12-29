@@ -25,7 +25,7 @@ import org.springframework.test.context.ActiveProfiles;
  */
 @ActiveProfiles("h2")
 @SpringBootTest(classes = ShenyuAdminBootstrap.class, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "spring.autoconfigure.exclude=org.springframework.boot.actuate.autoconfigure.jdbc.DataSourceHealthContributorAutoConfiguration")
+        properties = "spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.health.DataSourceHealthContributorAutoConfiguration")
 public abstract class AbstractSpringIntegrationTest {
 
 }

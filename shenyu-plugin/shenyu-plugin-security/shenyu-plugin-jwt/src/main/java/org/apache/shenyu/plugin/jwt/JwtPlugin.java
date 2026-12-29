@@ -67,7 +67,7 @@ public class JwtPlugin extends AbstractShenyuPlugin {
         Map<String, Object> jwtBody = parseJwtPayload(finalAuthorization, jwtConfig);
         if (Objects.isNull(jwtBody)) {
             exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
-            if (!exchange.getResponse().getHeaders().containsKey(HttpHeaders.WWW_AUTHENTICATE)) {
+            if (!exchange.getResponse().getHeaders().containsHeader(HttpHeaders.WWW_AUTHENTICATE)) {
                 String challenge = AUTH2_TOKEN;
                 if (Objects.nonNull(jwtConfig.getResourceMetadataUrl())) {
                     challenge += " resource_metadata=\"" + jwtConfig.getResourceMetadataUrl() + "\"";

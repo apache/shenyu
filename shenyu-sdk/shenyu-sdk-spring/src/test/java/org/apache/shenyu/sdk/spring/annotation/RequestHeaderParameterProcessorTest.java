@@ -154,6 +154,8 @@ public class RequestHeaderParameterProcessorTest {
         headers.add("header1", "value2");
 
         processor.processArgument(request, header, headers);
+        headers.add("header1", "later");
+        assertEquals(2, request.getHeaders().get("header1").size());
 
         assertTrue(request.getHeaders().get("header1").contains("value1"));
         assertTrue(request.getHeaders().get("header1").contains("value2"));

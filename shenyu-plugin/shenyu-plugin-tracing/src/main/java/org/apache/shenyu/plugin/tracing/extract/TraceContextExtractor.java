@@ -82,7 +82,7 @@ public class TraceContextExtractor {
 
         @Override
         public Iterable<String> keys(final HttpHeaders carrier) {
-            return carrier.keySet();
+            return carrier.headerNames();
         }
 
         @Override

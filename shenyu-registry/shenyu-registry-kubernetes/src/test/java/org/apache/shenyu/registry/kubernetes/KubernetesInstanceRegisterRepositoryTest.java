@@ -178,7 +178,7 @@ public final class KubernetesInstanceRegisterRepositoryTest {
     public void testSelectInstancesWithNullResponse() {
         String serviceId = "test-service";
 
-        ResponseEntity<KubernetesInstance[]> responseEntity = new ResponseEntity<>(null, HttpStatus.OK);
+        ResponseEntity<KubernetesInstance[]> responseEntity = new ResponseEntity<>(HttpStatus.OK);
         when(restTemplate.getForEntity(anyString(), eq(KubernetesInstance[].class), any(Object[].class)))
                 .thenReturn(responseEntity);
 

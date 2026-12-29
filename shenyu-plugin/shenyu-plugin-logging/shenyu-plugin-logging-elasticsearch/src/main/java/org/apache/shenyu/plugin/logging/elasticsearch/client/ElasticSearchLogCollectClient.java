@@ -25,20 +25,19 @@ import co.elastic.clients.elasticsearch.core.bulk.BulkResponseItem;
 import co.elastic.clients.json.jackson.JacksonJsonpMapper;
 import co.elastic.clients.transport.ElasticsearchTransport;
 import co.elastic.clients.transport.endpoints.BooleanResponse;
-import co.elastic.clients.transport.rest_client.RestClientTransport;
+import co.elastic.clients.transport.rest5_client.Rest5ClientTransport;
+import co.elastic.clients.transport.rest5_client.low_level.Rest5Client;
+import co.elastic.clients.transport.rest5_client.low_level.Rest5ClientBuilder;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.http.HttpHost;
-import org.apache.http.auth.AuthScope;
-import org.apache.http.auth.UsernamePasswordCredentials;
-import org.apache.http.client.CredentialsProvider;
-import org.apache.http.impl.client.BasicCredentialsProvider;
+import org.apache.hc.client5.http.auth.AuthScope;
+import org.apache.hc.client5.http.auth.UsernamePasswordCredentials;
+import org.apache.hc.client5.http.impl.auth.BasicCredentialsProvider;
+import org.apache.hc.core5.http.HttpHost;
 import org.apache.shenyu.common.utils.LogUtils;
 import org.apache.shenyu.plugin.logging.common.client.AbstractLogConsumeClient;
 import org.apache.shenyu.plugin.logging.common.constant.GenericLoggingConstant;
 import org.apache.shenyu.plugin.logging.common.entity.ShenyuRequestLog;
 import org.apache.shenyu.plugin.logging.elasticsearch.config.ElasticSearchLogCollectConfig;
-import org.elasticsearch.client.RestClient;
-import org.elasticsearch.client.RestClientBuilder;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.lang.NonNull;
@@ -63,8 +62,6 @@ public class ElasticSearchLogCollectClient extends AbstractLogConsumeClient<Elas
     
     private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
 
-    private RestClient restClient;
-
     private ElasticsearchTransport transport;
 
     private ElasticsearchClient client;
@@ -79,24 +76,21 @@ public class ElasticSearchLogCollectClient extends AbstractLogConsumeClient<Elas
      */
     @Override
     public boolean initClient0(@NonNull final ElasticSearchLogCollectConfig.ElasticSearchLogConfig config) {
-        RestClientBuilder builder = RestClient
-                .builder(new HttpHost(config.getHost(), Integer.parseInt(config.getPort())));
-
-        // authentication and config auth cathe.
+        HttpHost host = new HttpHost(config.getHost(), Integer.parseInt(config.getPort()));
+        Rest5ClientBuilder builder = Rest5Client.builder(host);
         if (StringUtils.isNoneBlank(config.getUsername()) && StringUtils.isNoneBlank(config.getPassword())) {
-            final CredentialsProvider credentialsProvider = new BasicCredentialsProvider();
-            credentialsProvider.setCredentials(AuthScope.ANY,
-                    new UsernamePasswordCredentials(config.getUsername(), config.getPassword()));
+            final BasicCredentialsProvider credentialsProvider = new BasicCredentialsProvider();
+            credentialsProvider.setCredentials(new AuthScope(host),
+                    new UsernamePasswordCredentials(config.getUsername(), config.getPassword().toCharArray()));
             builder.setHttpClientConfigCallback(asyncClientBuilder -> {
                 if (Boolean.FALSE.equals(config.getAuthCache())) {
                     asyncClientBuilder.disableAuthCaching();
                 }
-                return asyncClientBuilder.setDefaultCredentialsProvider(credentialsProvider);
+                asyncClientBuilder.setDefaultCredentialsProvider(credentialsProvider);
             });
         }
 
-        restClient = builder.build();
-        transport = new RestClientTransport(restClient, new JacksonJsonpMapper());
+        transport = new Rest5ClientTransport(builder.build(), new JacksonJsonpMapper());
         client = new ElasticsearchClient(transport);
         indexName = StringUtils.isNoneBlank(config.getIndexName()) ? config.getIndexName() : GenericLoggingConstant.INDEX;
         LogUtils.info(LOG, "init ElasticSearchLogCollectClient success");
@@ -226,16 +220,11 @@ public class ElasticSearchLogCollectClient extends AbstractLogConsumeClient<Elas
      */
     @Override
     public void close0() {
-        if (Objects.nonNull(restClient)) {
+        if (Objects.nonNull(transport)) {
             try {
                 transport.close();
             } catch (IOException e) {
                 LogUtils.error(LOG, "transport close has IOException : ", e);
-            }
-            try {
-                restClient.close();
-            } catch (IOException e) {
-                LogUtils.error(LOG, "restClient close has IOException : ", e);
             }
         }
     }

@@ -75,7 +75,7 @@ class KeyAuthMcpHttpTest {
     void rejectsDenialsRuleExclusionsAndCrossTenantToolsWithoutExecution(final String mode) {
         try (KeyAuthMcpTestFixture fixture = new KeyAuthMcpTestFixture(mode, false)) {
             for (String tool : List.of("read-b", "blocked", "outside", "unknown")) {
-                fixture.request("/a", "key-a", "tools/call", tool).expectStatus().isForbidden();
+                fixture.request("/a", "key-a", "tools/call", tool).expectStatus().isForbidden().expectBody(Void.class);
             }
             assertEquals(0, fixture.calls());
             fixture.success("/b", "key-b", "tools/call", "read-b");
@@ -90,8 +90,8 @@ class KeyAuthMcpHttpTest {
             fixture.request("/a", "wrong", "tools/call", "read-a").expectBody(String.class)
                     .value(body -> assertFalse(body.contains("\"isError\":false")));
             fixture.request("/a", "", "tools/call", "read-a").expectBody();
-            fixture.request("/unbound", "key-unbound", "tools/call", "read-a").expectStatus().isUnauthorized();
-            fixture.request("/unmatched", "key-a", "tools/call", "read-a").expectStatus().isUnauthorized();
+            fixture.request("/unbound", "key-unbound", "tools/call", "read-a").expectStatus().isUnauthorized().expectBody(Void.class);
+            fixture.request("/unmatched", "key-a", "tools/call", "read-a").expectStatus().isUnauthorized().expectBody(Void.class);
             assertEquals(0, fixture.calls());
         }
     }
@@ -121,8 +121,8 @@ class KeyAuthMcpHttpTest {
     @ValueSource(strings = {"json", "sse"})
     void principalConflictIsRejectedInsteadOfOverridden(final String mode) {
         try (KeyAuthMcpTestFixture fixture = new KeyAuthMcpTestFixture(mode, true)) {
-            fixture.request("/a", "key-a", "tools/list", "").expectStatus().isUnauthorized();
-            fixture.request("/a", "key-a", "tools/call", "read-a").expectStatus().isUnauthorized();
+            fixture.request("/a", "key-a", "tools/list", "").expectStatus().isUnauthorized().expectBody(Void.class);
+            fixture.request("/a", "key-a", "tools/call", "read-a").expectStatus().isUnauthorized().expectBody(Void.class);
             assertEquals(0, fixture.calls());
         }
     }
@@ -136,7 +136,7 @@ class KeyAuthMcpHttpTest {
             assertEquals(0, fixture.calls());
             fixture.success("/a", "rotated", "tools/call", "read-a");
             fixture.disableAuthentication();
-            fixture.request("/a", "rotated", "tools/call", "read-a").expectStatus().isUnauthorized();
+            fixture.request("/a", "rotated", "tools/call", "read-a").expectStatus().isUnauthorized().expectBody(Void.class);
             assertEquals(1, fixture.calls());
         }
     }
@@ -150,7 +150,7 @@ class KeyAuthMcpHttpTest {
                     .getAsJsonObject("result").getAsJsonObject("structuredContent");
             assertEquals("tenant-a", result.get("tenant").getAsString());
             fixture.revokeTools();
-            fixture.request("/a", "key-a", "tools/call", "read-a").expectStatus().isForbidden();
+            fixture.request("/a", "key-a", "tools/call", "read-a").expectStatus().isForbidden().expectBody(Void.class);
             assertEquals(0, fixture.success("/a", "key-a", "tools/list", "")
                     .getAsJsonObject("result").getAsJsonArray("tools").size());
             assertEquals(1, fixture.calls());
@@ -175,7 +175,7 @@ class KeyAuthMcpHttpTest {
             }).thenCancel().verify(Duration.ofSeconds(10));
             assertTrue(fixture.cancelled());
             fixture.pending(null);
-            fixture.request("/unmatched", "key-a", "tools/call", "read-a").expectStatus().isUnauthorized();
+            fixture.request("/unmatched", "key-a", "tools/call", "read-a").expectStatus().isUnauthorized().expectBody(Void.class);
             fixture.success("/b", "key-b", "tools/call", "read-b");
             assertEquals(2, fixture.calls());
         }
@@ -186,9 +186,9 @@ class KeyAuthMcpHttpTest {
     void namespaceMustMatchTheExplicitBinding(final String mode) {
         try (KeyAuthMcpTestFixture fixture = new KeyAuthMcpTestFixture(mode, false)) {
             fixture.changeNamespace("another-namespace");
-            fixture.request("/a", "key-a", "tools/call", "read-a").expectStatus().isUnauthorized();
+            fixture.request("/a", "key-a", "tools/call", "read-a").expectStatus().isUnauthorized().expectBody(Void.class);
             fixture.changeNamespace(null);
-            fixture.request("/a", "key-a", "tools/list", "").expectStatus().isUnauthorized();
+            fixture.request("/a", "key-a", "tools/list", "").expectStatus().isUnauthorized().expectBody(Void.class);
             assertEquals(0, fixture.calls());
         }
     }
@@ -207,7 +207,7 @@ class KeyAuthMcpHttpTest {
                 final AgentMcpExecutionContext original = fixture.captured();
                 fixture.revokeTools();
                 fixture.mutateBinding();
-                fixture.request("/a", "key-a", "tools/call", "read-a").expectStatus().isForbidden();
+                fixture.request("/a", "key-a", "tools/call", "read-a").expectStatus().isForbidden().expectBody(Void.class);
                 assertEquals(Set.of("read-a"), original.getAllowedTools());
                 assertEquals("tenant-a", original.getTenant().orElseThrow());
                 assertEquals(Sinks.EmitResult.OK, pending.tryEmitValue(new JsonObject()));

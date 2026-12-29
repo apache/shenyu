@@ -20,12 +20,14 @@ package org.apache.shenyu.admin.config;
 import org.apache.shenyu.admin.AbstractConfigurationTest;
 import org.apache.shenyu.common.utils.JsonUtils;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockFilterChain;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
-import org.springframework.web.servlet.config.annotation.PathMatchConfigurer;
+import jakarta.servlet.http.HttpServletRequest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Test cases for WebConfig.
@@ -41,10 +43,11 @@ public final class WebConfigurationTest extends AbstractConfigurationTest {
     }
 
     @Test
-    public void testConfigurePathMatchKeepsTrailingSlashCompatibility() {
-        final PathMatchConfigurer configurer = new PathMatchConfigurer();
-        new WebConfiguration().configurePathMatch(configurer);
-        assertTrue(configurer.getPatternParser().isMatchOptionalTrailingSeparator());
+    public void testConfigurePathMatchKeepsTrailingSlashCompatibility() throws Exception {
+        final MockFilterChain chain = new MockFilterChain();
+        final MockHttpServletRequest request = new MockHttpServletRequest("POST", "/plugin/");
+        new WebConfiguration().trailingSlashFilter().doFilter(request, new MockHttpServletResponse(), chain);
+        assertEquals("/plugin", ((HttpServletRequest) chain.getRequest()).getRequestURI());
     }
 
     private CorsRegistry corsRegistryJSONStringExtendBuild() {

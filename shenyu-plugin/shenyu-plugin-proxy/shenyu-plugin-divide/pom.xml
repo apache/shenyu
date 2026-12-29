@@ -30,7 +30,6 @@
         <dependency>
             <groupId>org.springframework.security</groupId>
             <artifactId>spring-security-core</artifactId>
-            <version>${spring-security.version}</version>
             <optional>true</optional>
         </dependency>
         <!-- Canary failover regressions exercise the shared HTTP client's real retry strategy. -->

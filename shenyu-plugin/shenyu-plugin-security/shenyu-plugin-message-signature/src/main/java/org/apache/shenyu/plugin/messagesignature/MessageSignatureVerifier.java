@@ -103,7 +103,7 @@ public final class MessageSignatureVerifier {
         }
         SignatureMetadata metadata = inputs.get(LABEL);
         validateParameters(metadata.getParameters(), now);
-        boolean signedBody = body.length > 0 || headers.containsKey(DIGEST) || headers.containsKey(HttpHeaders.CONTENT_TYPE);
+        boolean signedBody = body.length > 0 || headers.containsHeader(DIGEST) || headers.containsHeader(HttpHeaders.CONTENT_TYPE);
         validateCoverage(metadata, signedBody);
         if (signedBody) {
             String digest = "sha-256=:" + Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(body)) + ":";
@@ -120,7 +120,7 @@ public final class MessageSignatureVerifier {
 
     static boolean verifySignature(final ServerHttpRequest request, final SignatureMetadata metadata, final byte[] signature, final PublicKey key) throws GeneralSecurityException {
         ComponentValueProvider context = new ComponentValueProvider().setMethod(request.getMethod().name())
-                .setTargetUri(request.getURI()).setHeaders(request.getHeaders());
+                .setTargetUri(request.getURI()).setHeaders(request.getHeaders().asMultiValueMap());
         String base = new SignatureBaseBuilder(context).build(metadata).serialize();
         Signature verifier = Signature.getInstance("Ed25519");
         verifier.initVerify(key);

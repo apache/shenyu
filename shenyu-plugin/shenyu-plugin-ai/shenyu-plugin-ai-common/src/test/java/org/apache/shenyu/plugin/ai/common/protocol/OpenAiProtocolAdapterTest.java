@@ -17,10 +17,11 @@
 
 package org.apache.shenyu.plugin.ai.common.protocol;
 
+import com.openai.core.ObjectMappers;
+import com.openai.models.chat.completions.ChatCompletionCreateParams;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.junit.jupiter.api.Test;
-import org.springframework.ai.openai.api.OpenAiApi.ChatCompletionRequest;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -46,9 +47,9 @@ public final class OpenAiProtocolAdapterTest {
 
     @Test
     void testStreamFlagSet() {
-        final ChatCompletionRequest req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, true);
+        final ChatCompletionCreateParams.Body req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, true);
         assertNotNull(req);
-        assertTrue(req.stream());
+        assertEquals(Boolean.TRUE, req._additionalProperties().get("stream").asBoolean().orElseThrow());
     }
 
     @Test
@@ -82,17 +83,17 @@ public final class OpenAiProtocolAdapterTest {
 
     @Test
     void testStreamFlagUnset() {
-        final ChatCompletionRequest req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, false);
+        final ChatCompletionCreateParams.Body req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, false);
         assertNotNull(req);
-        assertFalse(req.stream());
+        assertEquals(Boolean.FALSE, req._additionalProperties().get("stream").asBoolean().orElseThrow());
     }
 
     @Test
     void testMaxCompletionTokensPreservedAsIs() {
         final String body = "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_completion_tokens\":100}";
-        final ChatCompletionRequest req = OpenAiProtocolAdapter.toChatCompletionRequest(body, false);
+        final ChatCompletionCreateParams.Body req = OpenAiProtocolAdapter.toChatCompletionRequest(body, false);
         assertNotNull(req);
-        assertEquals(100, req.maxCompletionTokens());
+        assertEquals(100, req.maxCompletionTokens().orElseThrow().intValue());
     }
 
     @Test
@@ -101,8 +102,8 @@ public final class OpenAiProtocolAdapterTest {
         final AiCommonConfig config = new AiCommonConfig();
         config.setModel("fallback-model");
 
-        final ChatCompletionRequest req = OpenAiProtocolAdapter.toChatCompletionRequest(body, false, config);
-        assertEquals("fallback-model", req.model());
+        final ChatCompletionCreateParams.Body req = OpenAiProtocolAdapter.toChatCompletionRequest(body, false, config);
+        assertEquals("fallback-model", req.model().asString());
     }
 
     @Test
@@ -110,13 +111,13 @@ public final class OpenAiProtocolAdapterTest {
         final AiCommonConfig config = new AiCommonConfig();
         config.setModel("admin-model");
 
-        final ChatCompletionRequest req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, false, config);
-        assertEquals("admin-model", req.model());
+        final ChatCompletionCreateParams.Body req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, false, config);
+        assertEquals("admin-model", req.model().asString());
     }
 
     @Test
     void testNoFallbackModelWhenConfigIsNull() {
-        final ChatCompletionRequest req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, false, null);
+        final ChatCompletionCreateParams.Body req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, false, null);
         assertNotNull(req);
     }
 
@@ -125,7 +126,7 @@ public final class OpenAiProtocolAdapterTest {
         final AiCommonConfig config = new AiCommonConfig();
         config.setModel(null);
 
-        final ChatCompletionRequest req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, false, config);
+        final ChatCompletionCreateParams.Body req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, false, config);
         assertNotNull(req);
     }
 
@@ -134,7 +135,7 @@ public final class OpenAiProtocolAdapterTest {
         final AiCommonConfig config = new AiCommonConfig();
         config.setModel("");
 
-        final ChatCompletionRequest req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, false, config);
+        final ChatCompletionCreateParams.Body req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, false, config);
         assertNotNull(req);
     }
 
@@ -144,8 +145,8 @@ public final class OpenAiProtocolAdapterTest {
         final AiCommonConfig config = new AiCommonConfig();
         config.setTemperature(0.9);
 
-        final ChatCompletionRequest req = OpenAiProtocolAdapter.toChatCompletionRequest(body, false, config);
-        assertEquals(0.9, req.temperature(), 0.001);
+        final ChatCompletionCreateParams.Body req = OpenAiProtocolAdapter.toChatCompletionRequest(body, false, config);
+        assertEquals(0.9, req.temperature().orElseThrow(), 0.001);
     }
 
     @Test
@@ -153,8 +154,8 @@ public final class OpenAiProtocolAdapterTest {
         final AiCommonConfig config = new AiCommonConfig();
         config.setTemperature(0.7);
 
-        final ChatCompletionRequest req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, false, config);
-        assertEquals(0.7, req.temperature(), 0.001);
+        final ChatCompletionCreateParams.Body req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, false, config);
+        assertEquals(0.7, req.temperature().orElseThrow(), 0.001);
     }
 
     @Test
@@ -162,7 +163,7 @@ public final class OpenAiProtocolAdapterTest {
         final AiCommonConfig config = new AiCommonConfig();
         config.setTemperature(null);
 
-        final ChatCompletionRequest req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, false, config);
+        final ChatCompletionCreateParams.Body req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, false, config);
         assertNotNull(req);
     }
 
@@ -172,8 +173,8 @@ public final class OpenAiProtocolAdapterTest {
         final AiCommonConfig config = new AiCommonConfig();
         config.setMaxTokens(500);
 
-        final ChatCompletionRequest req = OpenAiProtocolAdapter.toChatCompletionRequest(body, false, config);
-        assertEquals(500, req.maxTokens());
+        final ChatCompletionCreateParams.Body req = OpenAiProtocolAdapter.toChatCompletionRequest(body, false, config);
+        assertEquals(500, req.maxTokens().orElseThrow().intValue());
     }
 
     @Test
@@ -181,8 +182,8 @@ public final class OpenAiProtocolAdapterTest {
         final AiCommonConfig config = new AiCommonConfig();
         config.setMaxTokens(500);
 
-        final ChatCompletionRequest req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, false, config);
-        assertEquals(500, req.maxTokens());
+        final ChatCompletionCreateParams.Body req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, false, config);
+        assertEquals(500, req.maxTokens().orElseThrow().intValue());
     }
 
     @Test
@@ -190,7 +191,7 @@ public final class OpenAiProtocolAdapterTest {
         final AiCommonConfig config = new AiCommonConfig();
         config.setMaxTokens(null);
 
-        final ChatCompletionRequest req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, false, config);
+        final ChatCompletionCreateParams.Body req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, false, config);
         assertNotNull(req);
     }
 
@@ -201,11 +202,11 @@ public final class OpenAiProtocolAdapterTest {
         config.setTemperature(0.3);
         config.setMaxTokens(1024);
 
-        final ChatCompletionRequest req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, true, config);
-        assertEquals("admin-model", req.model());
-        assertEquals(0.3, req.temperature(), 0.001);
-        assertEquals(1024, req.maxTokens());
-        assertTrue(req.stream());
+        final ChatCompletionCreateParams.Body req = OpenAiProtocolAdapter.toChatCompletionRequest(BASE_BODY, true, config);
+        assertEquals("admin-model", req.model().asString());
+        assertEquals(0.3, req.temperature().orElseThrow(), 0.001);
+        assertEquals(1024, req.maxTokens().orElseThrow().intValue());
+        assertEquals(Boolean.TRUE, req._additionalProperties().get("stream").asBoolean().orElseThrow());
     }
 
     @Test
@@ -217,10 +218,10 @@ public final class OpenAiProtocolAdapterTest {
         config.setTemperature(0.9);
         config.setMaxTokens(9999);
 
-        final ChatCompletionRequest req = OpenAiProtocolAdapter.toChatCompletionRequest(body, false, config);
-        assertEquals("fallback-model", req.model());
-        assertEquals(0.9, req.temperature(), 0.001);
-        assertEquals(9999, req.maxTokens());
+        final ChatCompletionCreateParams.Body req = OpenAiProtocolAdapter.toChatCompletionRequest(body, false, config);
+        assertEquals("fallback-model", req.model().asString());
+        assertEquals(0.9, req.temperature().orElseThrow(), 0.001);
+        assertEquals(9999, req.maxTokens().orElseThrow().intValue());
     }
 
     @Test
@@ -231,10 +232,10 @@ public final class OpenAiProtocolAdapterTest {
         config.setTemperature(0.9);
         config.setMaxTokens(2048);
 
-        final ChatCompletionRequest req = OpenAiProtocolAdapter.toChatCompletionRequest(body, false, config);
-        assertEquals("fallback-model", req.model());
-        assertEquals(0.9, req.temperature(), 0.001);
-        assertEquals(2048, req.maxTokens());
+        final ChatCompletionCreateParams.Body req = OpenAiProtocolAdapter.toChatCompletionRequest(body, false, config);
+        assertEquals("fallback-model", req.model().asString());
+        assertEquals(0.9, req.temperature().orElseThrow(), 0.001);
+        assertEquals(2048, req.maxTokens().orElseThrow().intValue());
     }
 
     @Test
@@ -258,14 +259,14 @@ public final class OpenAiProtocolAdapterTest {
 
     @Test
     void testAnnotationsRoundTrip() throws Exception {
-        final com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        final com.fasterxml.jackson.databind.ObjectMapper mapper = ObjectMappers.jsonMapper();
         final String body = "{\"messages\":["
                 + "{\"role\":\"user\",\"content\":\"hello\"},"
                 + "{\"role\":\"assistant\",\"content\":\"see link\","
                 + "\"annotations\":[{\"type\":\"url_citation\","
                 + "\"url_citation\":{\"url\":\"https://example.com\",\"title\":\"Example\",\"start_index\":0,\"end_index\":8}}]}"
                 + "]}";
-        final ChatCompletionRequest req = OpenAiProtocolAdapter.toChatCompletionRequest(body, false);
+        final ChatCompletionCreateParams.Body req = OpenAiProtocolAdapter.toChatCompletionRequest(body, false);
         assertNotNull(req);
 
         final String serialized = mapper.writeValueAsString(req);

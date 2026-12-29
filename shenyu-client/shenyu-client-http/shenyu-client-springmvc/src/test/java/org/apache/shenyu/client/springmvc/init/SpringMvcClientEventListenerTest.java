@@ -23,6 +23,8 @@ import org.apache.shenyu.client.core.constant.ShenyuClientConstants;
 import org.apache.shenyu.client.core.disruptor.ShenyuClientRegisterEventPublisher;
 import org.apache.shenyu.client.core.exception.ShenyuClientIllegalArgumentException;
 import org.apache.shenyu.client.core.register.ShenyuClientRegisterRepositoryFactory;
+import org.apache.shenyu.client.springmvc.annotation.ShenyuGetMapping;
+import org.apache.shenyu.client.springmvc.annotation.ShenyuRequestMapping;
 import org.apache.shenyu.client.springmvc.annotation.ShenyuSpringMvcClient;
 import org.apache.shenyu.common.enums.ApiHttpMethodEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
@@ -262,6 +264,23 @@ public class SpringMvcClientEventListenerTest {
         Assertions.assertEquals("/servlet-context-path/servlet-path/order", springMvcClientEventListener.buildApiSuperPath(
                 SpringMvcClientTestBean.class, AnnotatedElementUtils.findMergedAnnotation(SpringMvcClientTestBean.class, ShenyuSpringMvcClient.class)), "super-path");
         registerUtilsMockedStatic.close();
+    }
+
+    @Test
+    void composedPathsReachListener() throws NoSuchMethodException {
+        try {
+            SpringMvcClientEventListener listener = buildSpringMvcClientEventListener(false, false);
+            Class<?> type = ComposedController.class;
+            List<String> roots = listener.buildApiSuperPaths(type, AnnotatedElementUtils.findMergedAnnotation(type, ShenyuSpringMvcClient.class));
+            Assertions.assertEquals(2, roots.size());
+            Method method = type.getDeclaredMethod("get");
+            ShenyuSpringMvcClient client = AnnotatedElementUtils.findMergedAnnotation(method, ShenyuSpringMvcClient.class);
+            List<String> paths = roots.stream().flatMap(root -> listener.buildApiPaths(method, root, client).stream())
+                    .collect(Collectors.toList());
+            Assertions.assertEquals(List.of("/mvc/v1/a", "/mvc/v1/b", "/mvc/v2/a", "/mvc/v2/b"), paths);
+        } finally {
+            registerUtilsMockedStatic.close();
+        }
     }
 
     @Test
@@ -505,6 +524,19 @@ public class SpringMvcClientEventListenerTest {
     }
 
     @Test
+    public void testUnconstrainedApiDocMethods() throws NoSuchMethodException {
+        try {
+            SpringMvcClientEventListener listener = buildSpringMvcClientEventListener(false, false);
+            Method method = ApiDocTestBean.class.getDeclaredMethod("unconstrained");
+            Assertions.assertArrayEquals(new ApiHttpMethodEnum[]{ApiHttpMethodEnum.GET, ApiHttpMethodEnum.HEAD, ApiHttpMethodEnum.POST,
+                ApiHttpMethodEnum.PUT, ApiHttpMethodEnum.PATCH, ApiHttpMethodEnum.DELETE, ApiHttpMethodEnum.OPTIONS, ApiHttpMethodEnum.TRACE},
+                    listener.buildApiDocSextet(method, null, Collections.emptyMap()).getValue3());
+        } finally {
+            registerUtilsMockedStatic.close();
+        }
+    }
+
+    @Test
     public void testBuildApiDocSextetDefaultProducesConsumes() throws NoSuchMethodException {
         try {
             SpringMvcClientEventListener listener = buildSpringMvcClientEventListener(false, false);
@@ -693,6 +725,11 @@ public class SpringMvcClientEventListenerTest {
     @RestController
     static class ApiDocTestBean {
 
+        @RequestMapping("/unconstrained")
+        public void unconstrained() {
+        }
+
+
         @GetMapping(value = "/get-default")
         public String getDefault() {
             return "ok";
@@ -715,4 +752,12 @@ public class SpringMvcClientEventListenerTest {
         }
     }
 
+    @ShenyuRequestMapping(path = {"/v1", "/v2"})
+    static class ComposedController {
+
+        @ShenyuGetMapping({"/a", "/b"})
+        public String get() {
+            return "";
+        }
+    }
 }

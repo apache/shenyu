@@ -20,12 +20,17 @@ package org.apache.shenyu.springboot.starter.sync.data.websocket;
 import org.apache.shenyu.common.enums.ReadinessStatusEnum;
 import org.apache.shenyu.plugin.sync.data.websocket.WebsocketSyncDataService;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.actuate.health.HealthEndpointGroup;
-import org.springframework.boot.actuate.health.HealthEndpointGroups;
-import org.springframework.boot.actuate.health.HealthEndpointGroupsPostProcessor;
-import org.springframework.boot.actuate.health.HealthIndicator;
-import org.springframework.boot.actuate.health.Status;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.health.actuate.endpoint.HealthEndpoint;
+import org.springframework.boot.health.actuate.endpoint.HealthEndpointGroup;
+import org.springframework.boot.health.actuate.endpoint.HealthEndpointGroups;
+import org.springframework.boot.health.actuate.endpoint.HealthEndpointGroupsPostProcessor;
+import org.springframework.boot.health.contributor.HealthIndicator;
+import org.springframework.boot.health.contributor.Status;
+import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.util.Map;
 
@@ -35,12 +40,24 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-class WebsocketSyncHealthConfigurationTest {
+/**
+ * Verify readiness with Boot's default probe membership.
+ */
+@SpringBootTest(classes = WebsocketSyncHealthConfiguration.class,
+        properties = "shenyu.sync.websocket.initial-sync-readiness=true")
+@EnableAutoConfiguration
+public final class WebsocketSyncHealthConfigurationTest {
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withUserConfiguration(WebsocketSyncHealthConfiguration.class);
 
     private final HealthEndpointGroupsPostProcessor processor = new WebsocketSyncHealthConfiguration().websocketSyncHealthGroups();
+
+    @MockitoBean
+    private WebsocketSyncDataService probeService;
+
+    @Autowired
+    private HealthEndpoint healthEndpoint;
 
     @Test
     void testDisabledByDefaultWithoutSyncService() {
@@ -92,5 +109,16 @@ class WebsocketSyncHealthConfigurationTest {
         assertTrue(groups.get("readiness").isMember("websocketSync"));
         assertFalse(groups.get("custom").isMember("websocketSync"));
         assertTrue(groups.get("custom").isMember("cache"));
+    }
+
+    @Test
+    void testDefaultReadinessRequiresInitialSync() {
+        when(probeService.getReadinessStatus()).thenReturn(ReadinessStatusEnum.INITIALIZING.getName());
+        assertEquals(Status.OUT_OF_SERVICE, healthEndpoint.healthForPath("readiness").getStatus());
+        assertEquals(Status.UP, healthEndpoint.healthForPath("liveness").getStatus());
+        assertEquals(Status.UP, healthEndpoint.health().getStatus());
+        when(probeService.isInitialSyncReady()).thenReturn(true);
+        when(probeService.getReadinessStatus()).thenReturn(ReadinessStatusEnum.READY.getName());
+        assertEquals(Status.UP, healthEndpoint.healthForPath("readiness").getStatus());
     }
 }

@@ -64,8 +64,8 @@ class JwtAgentMcpHttpTest {
     void missingBearerRetainsCsrfProtectionAndRequiresAuthentication(final String mode) {
         try (Fixture fixture = new Fixture(mode, "explicit-default")) {
             fixture.request(null, "tools/call").header("X-Tenant-Id", "forged").header("X-Agent-Subject", "agent")
-                    .exchange().expectStatus().isForbidden();
-            fixture.client.get().uri("/").exchange().expectStatus().isUnauthorized();
+                    .exchange().expectStatus().isForbidden().expectBody(Void.class);
+            fixture.client.get().uri("/").exchange().expectStatus().isUnauthorized().expectBody(Void.class);
             assertEquals(0, fixture.calls.get());
         }
     }
@@ -80,7 +80,7 @@ class JwtAgentMcpHttpTest {
                     .value(body -> assertTrue(body.contains("\"name\":\"read\"")));
             fixture.request(denied, "tools/list").exchange().expectStatus().isOk().expectBody(String.class)
                     .value(body -> assertTrue(body.contains("\"tools\":[]")));
-            fixture.request(denied, "tools/call").exchange().expectStatus().isForbidden();
+            fixture.request(denied, "tools/call").exchange().expectStatus().isForbidden().expectBody(Void.class);
             assertEquals(0, fixture.calls.get());
             fixture.request(allowed, "tools/call").exchange().expectStatus().isOk().expectBody(String.class)
                     .value(body -> assertTrue(body.contains("\"tenant\":\"tenant-a\"")));
@@ -104,15 +104,15 @@ class JwtAgentMcpHttpTest {
     void forgedExpiredWrongIssuerAndWrongAudienceNeverReachTool(final String mode) {
         try (Fixture fixture = new Fixture(mode, "explicit-default")) {
             fixture.request(token(Map.of("tool_grants", List.of("read")), "another-untrusted-test-key-at-least-32-bytes".getBytes(StandardCharsets.UTF_8), ISSUER),
-                    "tools/call").exchange().expectStatus().isUnauthorized();
+                    "tools/call").exchange().expectStatus().isUnauthorized().expectBody(Void.class);
             fixture.request(token(Map.of("tool_grants", List.of("read")), KEY, "https://untrusted.example"), "tools/call")
-                    .exchange().expectStatus().isUnauthorized();
+                    .exchange().expectStatus().isUnauthorized().expectBody(Void.class);
             fixture.request(token(Map.of("aud", List.of("other"), "tool_grants", List.of("read")), KEY, ISSUER), "tools/call")
-                    .exchange().expectStatus().isUnauthorized();
+                    .exchange().expectStatus().isUnauthorized().expectBody(Void.class);
             fixture.request(token(Map.of("exp", Instant.now().minusSeconds(120), "tool_grants", List.of("read")), KEY, ISSUER), "tools/call")
-                    .exchange().expectStatus().isUnauthorized();
+                    .exchange().expectStatus().isUnauthorized().expectBody(Void.class);
             fixture.request(token(Map.of("tenant_id", "", "tool_grants", List.of("read")), KEY, ISSUER), "tools/call")
-                    .exchange().expectStatus().isUnauthorized();
+                    .exchange().expectStatus().isUnauthorized().expectBody(Void.class);
             assertEquals(0, fixture.calls.get());
             fixture.request(token(Map.of("tool_grants", List.of("read")), KEY, ISSUER), "tools/call")
                     .exchange().expectStatus().isOk().expectBody(String.class)
@@ -125,14 +125,14 @@ class JwtAgentMcpHttpTest {
     void ruleIntersectionAndMissingTenantCannotBeBypassed(final String mode) {
         try (Fixture fixture = new Fixture(mode, null)) {
             fixture.request(token(Map.of("tool_grants", List.of("read")), KEY, ISSUER), "tools/call")
-                    .exchange().expectStatus().isUnauthorized();
+                    .exchange().expectStatus().isUnauthorized().expectBody(Void.class);
             assertEquals(0, fixture.calls.get());
         }
         try (Fixture fixture = new Fixture(mode, null, "[]")) {
             String allowed = token(Map.of("tenant_id", "tenant-a", "tool_grants", List.of("read")), KEY, ISSUER);
             fixture.request(allowed, "tools/list").exchange().expectStatus().isOk().expectBody(String.class)
                     .value(body -> assertTrue(body.contains("\"tools\":[]")));
-            fixture.request(allowed, "tools/call").exchange().expectStatus().isForbidden();
+            fixture.request(allowed, "tools/call").exchange().expectStatus().isForbidden().expectBody(Void.class);
             assertEquals(0, fixture.calls.get());
         }
     }
@@ -171,7 +171,7 @@ class JwtAgentMcpHttpTest {
             String missing = token(Map.of("tool_grants", List.of("local_status")), KEY, ISSUER);
             ResourceMcpTestFixture.assertResources((method, uri) -> fixture.resourceRequest(missing, method, uri).exchange(), false);
             String malformed = token(Map.of("resource_grants", "local_status"), KEY, ISSUER);
-            fixture.resourceRequest(malformed, "resources/list", "").exchange().expectStatus().isUnauthorized();
+            fixture.resourceRequest(malformed, "resources/list", "").exchange().expectStatus().isUnauthorized().expectBody(Void.class);
         }
     }
 

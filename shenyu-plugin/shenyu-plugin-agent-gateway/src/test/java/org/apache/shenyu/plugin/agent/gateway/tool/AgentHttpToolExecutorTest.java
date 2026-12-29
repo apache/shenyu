@@ -162,9 +162,9 @@ class AgentHttpToolExecutorTest {
             assertFalse(child.getAttributes().containsKey("private"));
             assertTrue(Boolean.TRUE.equals(child.getAttribute(AgentGatewayConstants.HTTP_TOOL_CALL_ATTRIBUTE)));
             assertTrue(child.getRequest().getCookies().isEmpty());
-            assertFalse(child.getRequest().getHeaders().containsKey("Authorization"));
-            assertFalse(child.getRequest().getHeaders().containsKey("Cookie"));
-            assertFalse(child.getRequest().getHeaders().containsKey("Mcp-Name"));
+            assertFalse(child.getRequest().getHeaders().containsHeader("Authorization"));
+            assertFalse(child.getRequest().getHeaders().containsHeader("Cookie"));
+            assertFalse(child.getRequest().getHeaders().containsHeader("Mcp-Name"));
             assertEquals("/orders/status?id=A%26B", child.getRequest().getURI().getRawPath() + "?" + child.getRequest().getURI().getRawQuery());
             child.getAttributes().put("private", "child");
             return write(child, "{\"value\":\"ok\"}");

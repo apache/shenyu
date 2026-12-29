@@ -19,14 +19,14 @@ package org.apache.shenyu.admin.service;
 
 import jakarta.annotation.Resource;
 import org.apache.shenyu.admin.AbstractSpringIntegrationTest;
-import org.apache.shenyu.admin.listener.websocket.WebsocketDataChangedListener;
+import org.apache.shenyu.admin.listener.DataChangedListener;
 import org.apache.shenyu.admin.model.dto.DiscoveryUpstreamDTO;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -56,8 +56,8 @@ class DiscoveryUpstreamPublicationTest extends AbstractSpringIntegrationTest {
     @Resource
     private JdbcTemplate jdbc;
 
-    @SpyBean
-    private WebsocketDataChangedListener websocket;
+    @MockitoSpyBean("websocketDataChangedListener")
+    private DataChangedListener websocket;
 
     private final List<DiscoverySyncData> deliveries = new ArrayList<>();
 

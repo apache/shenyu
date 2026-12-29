@@ -27,8 +27,9 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * This is a convenience annotation that is equivalent to
- * declaring {@code @RequestMapping} and {@code @ShenyuSpringMvcClient}.
+ * Declares a Spring MVC mapping with ShenYu registration settings.
+ * The path aliases target {@link RequestMapping}. {@link SpringMvcPaths} uses
+ * the MVC paths for registration unless {@link ShenyuSpringMvcClient} supplies an explicit override.
  */
 @Target({ElementType.TYPE, ElementType.METHOD})
 @Retention(RetentionPolicy.RUNTIME)
@@ -37,19 +38,19 @@ import java.lang.annotation.Target;
 public @interface ShenyuRequestMapping {
 
     /**
-     * Alias for {@link RequestMapping#value}, {@link ShenyuSpringMvcClient#value}.
+     * Alias for {@link RequestMapping#value}.
      *
      * @return the string
      */
-    @AliasFor(attribute = "path")
+    @AliasFor(annotation = RequestMapping.class)
     String[] value() default "";
 
     /**
-     * Alias for {@link RequestMapping#path}, {@link ShenyuSpringMvcClient#path}.
+     * Alias for {@link RequestMapping#path}.
      *
      * @return the string
      */
-    @AliasFor(attribute = "value")
+    @AliasFor(annotation = RequestMapping.class)
     String[] path() default "";
 
     /**

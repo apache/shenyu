@@ -119,7 +119,7 @@ public final class WafPluginTest {
         WafPluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), handle);
         Mono<Void> execute = wafPluginUnderTest.doExecute(exchange, chain, selectorData, ruleData);
         StepVerifier.create(execute).expectSubscription().verifyComplete();
-        assertEquals(403, exchange.getResponse().getRawStatusCode());
+        assertEquals(403, exchange.getResponse().getStatusCode().value());
     }
 
     @Test
@@ -130,7 +130,7 @@ public final class WafPluginTest {
         WafPluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), handle);
         Mono<Void> execute = wafPluginUnderTest.doExecute(exchange, chain, selectorData, ruleData);
         StepVerifier.create(execute).expectSubscription().verifyComplete();
-        assertEquals(404, exchange.getResponse().getRawStatusCode());
+        assertEquals(404, exchange.getResponse().getStatusCode().value());
     }
 
     @Test
@@ -143,7 +143,7 @@ public final class WafPluginTest {
         WafPluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), handle);
         Mono<Void> execute = wafPluginUnderTest.doExecute(exchange, chain, selectorData, ruleData);
         StepVerifier.create(execute).expectSubscription().verifyComplete();
-        assertEquals(403, exchange.getResponse().getRawStatusCode());
+        assertEquals(403, exchange.getResponse().getStatusCode().value());
     }
 
     @Test
@@ -156,7 +156,7 @@ public final class WafPluginTest {
         WafPluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), handle);
         Mono<Void> execute = wafPluginUnderTest.doExecute(exchange, chain, selectorData, ruleData);
         StepVerifier.create(execute).expectSubscription().verifyComplete();
-        assertEquals(403, exchange.getResponse().getRawStatusCode());
+        assertEquals(403, exchange.getResponse().getStatusCode().value());
     }
 
     @Test

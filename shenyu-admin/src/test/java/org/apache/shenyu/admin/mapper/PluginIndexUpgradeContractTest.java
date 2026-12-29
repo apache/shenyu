@@ -52,8 +52,9 @@ class PluginIndexUpgradeContractTest {
         Path script = root.resolve("db/upgrade/2.7.1-upgrade-2.7.2-" + dialect + ".sql");
         String sql = new String(Files.readAllBytes(script), StandardCharsets.UTF_8)
                 .replaceAll("(?m)^\\s*--[^\\r\\n]*", "").replace("`", "").replace("\"", "").toLowerCase(Locale.ROOT);
-        List<String> statements = Arrays.stream(sql.split(";"))
+        List<String> statements = Arrays.stream(sql.replaceAll("'((?:create index |alter table )[^']+)'", ";$1;").split(";"))
                 .map(value -> value.trim().replaceAll("\\s+", " "))
+                .filter(value -> value.startsWith("alter table ") || value.startsWith("create index "))
                 .collect(Collectors.toList());
         Map<String, String> expected = expectedIndexes(dialect);
         for (Map.Entry<String, String> index : expected.entrySet()) {

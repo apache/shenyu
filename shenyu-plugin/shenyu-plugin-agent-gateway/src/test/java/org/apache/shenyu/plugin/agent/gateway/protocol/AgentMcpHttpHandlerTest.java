@@ -97,7 +97,7 @@ class AgentMcpHttpHandlerTest {
         assertTrue(invocation.get().getDeadline().isAfter(started));
         assertTrue(invocation.get().getDeadline().isBefore(started.plusSeconds(31)));
         assertEquals("no-store", exchange.getResponse().getHeaders().getCacheControl());
-        assertFalse(exchange.getResponse().getHeaders().containsKey("Mcp-Session-Id"));
+        assertFalse(exchange.getResponse().getHeaders().containsHeader("Mcp-Session-Id"));
         String result = exchange.getResponse().getBodyAsString().block();
         assertTrue(result.contains("\"id\":\"client-id\""));
         assertTrue(result.contains("\"isError\":false"));
@@ -347,7 +347,7 @@ class AgentMcpHttpHandlerTest {
         execute(handler(tool), exchange, "{\"responseMode\":\"" + mode + "\"}");
         assertEquals(status, exchange.getResponse().getStatusCode().value());
         assertEquals(MediaType.APPLICATION_JSON, exchange.getResponse().getHeaders().getContentType());
-        assertFalse(exchange.getResponse().getHeaders().containsKey("Mcp-Session-Id"));
+        assertFalse(exchange.getResponse().getHeaders().containsHeader("Mcp-Session-Id"));
         JsonObject response = JsonParser.parseString(exchange.getResponse().getBodyAsString().block()).getAsJsonObject();
         assertEquals(code, response.getAsJsonObject("error").get("code").getAsInt());
         if ("notification".equals(scenario) || "batch".equals(scenario)) {
@@ -439,7 +439,7 @@ class AgentMcpHttpHandlerTest {
         execute(handler(tool), exchange, "{\"maxResponseBytes\":1024,\"responseMode\":\"sse\"}");
         assertEquals(500, exchange.getResponse().getStatusCode().value());
         assertEquals(MediaType.APPLICATION_JSON, exchange.getResponse().getHeaders().getContentType());
-        assertFalse(exchange.getResponse().getHeaders().containsKey("X-Accel-Buffering"));
+        assertFalse(exchange.getResponse().getHeaders().containsHeader("X-Accel-Buffering"));
         assertTrue(exchange.getResponse().getBodyAsString().block().getBytes(StandardCharsets.UTF_8).length <= 1024);
         assertEquals(1, calls.get());
     }

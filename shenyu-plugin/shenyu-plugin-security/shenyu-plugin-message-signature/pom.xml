@@ -41,7 +41,6 @@
         <dependency>
             <groupId>io.lettuce</groupId>
             <artifactId>lettuce-core</artifactId>
-            <version>${lettuce.version}</version>
             <scope>test</scope>
         </dependency>
         <dependency>

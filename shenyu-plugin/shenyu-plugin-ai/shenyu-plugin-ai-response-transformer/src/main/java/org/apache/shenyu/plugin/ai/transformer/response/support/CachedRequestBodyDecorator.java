@@ -100,7 +100,7 @@ public final class CachedRequestBodyDecorator extends ServerHttpRequestDecorator
     }
 
     private static boolean isCapturable(final HttpHeaders headers, final int maxBytes) {
-        if (headers.containsKey(HttpHeaders.CONTENT_ENCODING)) {
+        if (headers.containsHeader(HttpHeaders.CONTENT_ENCODING)) {
             return false;
         }
         long contentLength = headers.getContentLength();

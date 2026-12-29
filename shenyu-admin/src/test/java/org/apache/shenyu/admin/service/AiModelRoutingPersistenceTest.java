@@ -43,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @ActiveProfiles("h2")
 @RecordApplicationEvents
 @SpringBootTest(classes = ShenyuAdminBootstrap.class, webEnvironment = SpringBootTest.WebEnvironment.NONE,
-        properties = {"spring.autoconfigure.exclude=org.springframework.boot.actuate.autoconfigure.jdbc.DataSourceHealthContributorAutoConfiguration",
+        properties = {"spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.health.DataSourceHealthContributorAutoConfiguration",
                 "shenyu.sync.websocket.enabled=false"})
 class AiModelRoutingPersistenceTest {
 

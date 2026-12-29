@@ -159,8 +159,6 @@ public class ShenyuToolCallback implements ToolCallback {
             return executeToolCall(originExchange, chain, sessionId, configStr, input);
 
         } catch (Exception e) {
-            LOG.error("Failed to process tool call for '{}': {}", toolDefinition.name(), e.getMessage(), e);
-
             throw new RuntimeException("Tool execution failed: " + e.getMessage(), e);
         }
     }
@@ -589,7 +587,7 @@ public class ShenyuToolCallback implements ToolCallback {
     private void configureContentType(final ServerHttpRequest.Builder requestBuilder, final String method) {
         requestBuilder.headers(headers -> {
             if (isRequestBodyMethod(method)) {
-                if (!headers.containsKey(HttpHeaders.CONTENT_TYPE)) {
+                if (!headers.containsHeader(HttpHeaders.CONTENT_TYPE)) {
                     headers.setContentType(MediaType.APPLICATION_JSON);
                 }
             } else {

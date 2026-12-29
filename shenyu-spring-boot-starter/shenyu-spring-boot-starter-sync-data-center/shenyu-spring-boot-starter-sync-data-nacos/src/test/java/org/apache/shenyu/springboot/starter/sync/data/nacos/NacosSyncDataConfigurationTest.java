@@ -31,7 +31,8 @@ import org.mockito.MockedStatic;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.test.context.bean.override.convention.TestBean;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.junit.jupiter.SpringExtension;
 
 import java.util.Properties;
@@ -53,15 +54,21 @@ import static org.mockito.Mockito.mockStatic;
                 "shenyu.sync.nacos.namespace=1c10d748-af86-43b9-8265-75f487d20c6c"
         })
 @EnableAutoConfiguration
-@MockBean(name = "nacosConfigService", value = NacosMockConfigService.class, answer = CALLS_REAL_METHODS)
-@MockBean(name = "shenyuConfig", value = ShenyuConfig.class, answer = CALLS_REAL_METHODS)
+@MockitoBean(name = "shenyuConfig", types = ShenyuConfig.class, answers = CALLS_REAL_METHODS)
 public final class NacosSyncDataConfigurationTest {
+
+    @TestBean
+    private ConfigService nacosConfigService;
 
     @Autowired
     private SyncDataService syncDataService;
 
     @Autowired
     private NacosConfig nacosConfig;
+
+    private static ConfigService nacosConfigService() {
+        return new NacosMockConfigService();
+    }
 
     @Test
     public void nacosSyncDataServiceTest() {

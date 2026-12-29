@@ -182,7 +182,7 @@ public class LoggingConsolePlugin extends AbstractShenyuPlugin {
     private String getHeaders(final HttpHeaders headers, final Boolean desensitized,
                               final KeyWordMatch keyWordMatch, final String dataDesensitizeAlg, final Set<String> maskedHeaders) {
         StringBuilder logInfo = new StringBuilder();
-        Set<Map.Entry<String, List<String>>> entrySet = headers.entrySet();
+        Set<Map.Entry<String, List<String>>> entrySet = headers.headerSet();
         entrySet.forEach(entry -> {
             String key = entry.getKey();
             List<String> value = entry.getValue();
@@ -306,7 +306,7 @@ public class LoggingConsolePlugin extends AbstractShenyuPlugin {
             }
             BodyWriter writer = new BodyWriter();
             final ByteArrayOutputStream gzipBuffer = new ByteArrayOutputStream();
-            final boolean gzipEncoded = serverHttpResponse.getHeaders().containsKey(Constants.CONTENT_ENCODING)
+            final boolean gzipEncoded = serverHttpResponse.getHeaders().containsHeader(Constants.CONTENT_ENCODING)
                     && serverHttpResponse.getHeaders().getFirst(Constants.CONTENT_ENCODING).contains("gzip");
             return Flux.from(body).doOnNext(buffer -> {
                 try (DataBuffer.ByteBufferIterator bufferIterator = buffer.readableByteBuffers()) {

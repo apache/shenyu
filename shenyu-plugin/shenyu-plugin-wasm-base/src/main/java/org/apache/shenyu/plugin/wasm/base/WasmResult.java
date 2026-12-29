@@ -168,7 +168,7 @@ final class WasmResult {
         if (reject) {
             exchange.getResponse().setRawStatusCode(status);
             exchange.getResponse().getHeaders().setContentLength(body.length);
-            if (!exchange.getResponse().getHeaders().containsKey(HttpHeaders.CONTENT_TYPE)) {
+            if (!exchange.getResponse().getHeaders().containsHeader(HttpHeaders.CONTENT_TYPE)) {
                 exchange.getResponse().getHeaders().setContentType(new MediaType("text", "plain", StandardCharsets.UTF_8));
             }
             return exchange.getResponse().writeWith(Mono.just(exchange.getResponse().bufferFactory().wrap(body)));

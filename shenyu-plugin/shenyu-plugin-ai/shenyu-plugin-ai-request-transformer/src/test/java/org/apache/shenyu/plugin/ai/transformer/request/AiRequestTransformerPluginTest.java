@@ -268,7 +268,7 @@ class AiRequestTransformerPluginTest {
             assertEquals(List.of("one", "two"), headers.get("X-Tag"));
             assertEquals("old", headers.getFirst("X-Obsolete"));
             assertEquals(MediaType.parseMediaType(expectedType), headers.getContentType());
-            assertFalse(headers.containsKey(HttpHeaders.CONTENT_LENGTH));
+            assertFalse(headers.containsHeader(HttpHeaders.CONTENT_LENGTH));
             assertEquals("chunked", headers.getFirst(HttpHeaders.TRANSFER_ENCODING));
             return ServerRequest.create(current, HandlerStrategies.withDefaults().messageReaders()).bodyToMono(String.class)
                     .doOnSuccess(body -> assertEquals("{\"city\":\"東京\"}", body)).then();
@@ -313,7 +313,7 @@ class AiRequestTransformerPluginTest {
             assertEquals("new", headers.getFirst("X-Tag"));
             assertEquals(expectedType, headers.getFirst(HttpHeaders.CONTENT_TYPE));
             assertEquals(5, headers.getContentLength());
-            assertFalse(headers.containsKey(HttpHeaders.TRANSFER_ENCODING));
+            assertFalse(headers.containsHeader(HttpHeaders.TRANSFER_ENCODING));
             return ServerRequest.create(current, HandlerStrategies.withDefaults().messageReaders()).bodyToMono(String.class)
                     .doOnSuccess(body -> assertEquals("hello", body)).then();
         };
@@ -768,7 +768,7 @@ class AiRequestTransformerPluginTest {
         HttpHeaders forwarded = downstreamHeaders.get();
         assertEquals("Bearer secret-token", forwarded.getFirst(HttpHeaders.AUTHORIZATION));
         assertEquals("SESSION=secret-cookie", forwarded.getFirst(HttpHeaders.COOKIE));
-        assertFalse(forwarded.containsKey(HttpHeaders.SET_COOKIE));
+        assertFalse(forwarded.containsHeader(HttpHeaders.SET_COOKIE));
     }
 
     @Test

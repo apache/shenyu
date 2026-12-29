@@ -73,7 +73,7 @@ class RequestDecoratorTest {
 
         HttpHeaders headers = decorator.getHeaders();
 
-        assertFalse(headers.containsKey(HttpHeaders.CONTENT_LENGTH));
+        assertFalse(headers.containsHeader(HttpHeaders.CONTENT_LENGTH));
         assertEquals(List.of("chunked"), headers.get(HttpHeaders.TRANSFER_ENCODING));
         assertEquals(MediaType.TEXT_PLAIN, headers.getContentType());
         assertEquals(List.of("one", "two"), headers.get("X-Gateway-Label"));

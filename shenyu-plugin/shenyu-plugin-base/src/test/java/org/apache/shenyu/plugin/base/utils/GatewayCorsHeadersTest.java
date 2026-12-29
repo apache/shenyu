@@ -65,7 +65,7 @@ public final class GatewayCorsHeadersTest {
         GatewayCorsHeaders.replaceAnyOrigin(exchange, exchange.getResponse(), upstream);
 
         assertEquals(ORIGIN, upstream.getAccessControlAllowOrigin());
-        assertFalse(upstream.containsKey(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS));
+        assertFalse(upstream.containsHeader(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS));
     }
 
     @Test

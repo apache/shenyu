@@ -127,7 +127,7 @@ public class WebClientMessageWriter implements MessageWriter {
         // has to see the cors headers that crossfilter put before they are removed
         GatewayCorsHeaders.replaceAnyOrigin(exchange, response, upstreamHeaders);
         // if the client response has cors header remove cors header from response that crossfilter put
-        if (CORS_HEADERS.stream().anyMatch(sourceHeaders::containsKey)) {
+        if (CORS_HEADERS.stream().anyMatch(sourceHeaders::containsHeader)) {
             CORS_HEADERS.forEach(header -> response.getHeaders().remove(header));
         }
         // shenyu transfer the cookies so the withCredentials from request is the true,

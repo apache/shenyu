@@ -21,8 +21,9 @@ import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import co.elastic.clients.elasticsearch.core.SearchResponse;
 import co.elastic.clients.json.jackson.JacksonJsonpMapper;
 import co.elastic.clients.transport.ElasticsearchTransport;
-import co.elastic.clients.transport.rest_client.RestClientTransport;
-import org.apache.http.HttpHost;
+import co.elastic.clients.transport.rest5_client.Rest5ClientTransport;
+import co.elastic.clients.transport.rest5_client.low_level.Rest5Client;
+import org.apache.hc.core5.http.HttpHost;
 import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.enums.OperatorEnum;
 import org.apache.shenyu.common.enums.ParamTypeEnum;
@@ -31,7 +32,6 @@ import org.apache.shenyu.integratedtest.common.AbstractPluginDataInit;
 import org.apache.shenyu.integratedtest.common.helper.HttpHelper;
 import org.apache.shenyu.plugin.logging.common.entity.ShenyuRequestLog;
 import org.apache.shenyu.web.controller.LocalPluginController.RuleLocalData;
-import org.elasticsearch.client.RestClient;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -71,8 +71,8 @@ public class LoggingElasticSearchPluginTest extends AbstractPluginDataInit {
 
     @Test
     public void testElasticSearchPlugin() throws Exception {
-        try (ElasticsearchTransport transport = new RestClientTransport(
-                RestClient.builder(new HttpHost("localhost", ELASTICSEARCH_PORT)).build(), new JacksonJsonpMapper())) {
+        try (ElasticsearchTransport transport = new Rest5ClientTransport(
+                Rest5Client.builder(new HttpHost("localhost", ELASTICSEARCH_PORT)).build(), new JacksonJsonpMapper())) {
             ElasticsearchClient client = new ElasticsearchClient(transport);
             await().atMost(ELASTICSEARCH_TIMEOUT).ignoreExceptionsInstanceOf(IOException.class).until(() -> client.ping().value());
 

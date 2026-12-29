@@ -29,6 +29,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 
 import java.lang.reflect.Method;
+import java.util.List;
 import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -40,7 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
  * Test for {@link ShenyuPutMapping}.
  */
 @ExtendWith(MockitoExtension.class)
-@TestMethodOrder(MethodOrderer.Alphanumeric.class)
+@TestMethodOrder(MethodOrderer.MethodName.class)
 public class ShenyuPutMappingTest {
 
     private final SpringMvcClientTestBean springMvcClientTestBean = new SpringMvcClientTestBean();
@@ -60,8 +61,7 @@ public class ShenyuPutMappingTest {
             assertEquals(requestMapping.path()[0], "/put");
             ShenyuSpringMvcClient shenyuSpringCloudClient = AnnotatedElementUtils.findMergedAnnotation(method, ShenyuSpringMvcClient.class);
             assertNotNull(shenyuSpringCloudClient);
-            assertEquals(shenyuSpringCloudClient.value()[0], "/put");
-            assertEquals(shenyuSpringCloudClient.path()[0], "/put");
+            assertEquals(List.of("/put"), SpringMvcPaths.resolve(shenyuSpringCloudClient, requestMapping));
             assertEquals(shenyuSpringCloudClient.ruleName(), "divide");
             assertFalse(shenyuSpringCloudClient.enabled());
             assertEquals(shenyuSpringCloudClient.desc(), "it`s test.");

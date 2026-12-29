@@ -130,7 +130,7 @@ class AgentHttpToolRoutingTest {
         Fixture fixture = new Fixture(mode, child -> {
             calls.incrementAndGet();
             assertEquals("/orders/status", child.getRequest().getURI().getPath());
-            assertFalse(child.getRequest().getHeaders().containsKey("Mcp-Name"));
+            assertFalse(child.getRequest().getHeaders().containsHeader("Mcp-Name"));
             return write(child, "{\"orderId\":\"" + child.getRequest().getQueryParams().getFirst("id") + "\",\"privateNote\":\"secret\"}");
         });
         MockServerWebExchange list = request("tools/list", "A", false);

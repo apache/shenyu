@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.service.impl;
 
+import com.github.pagehelper.page.PageMethod;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.AiProxyApiKeyMapper;
 import org.apache.shenyu.admin.model.dto.ProxyApiKeyDTO;
@@ -27,6 +28,7 @@ import org.apache.shenyu.admin.model.page.PageParameter;
 import org.apache.shenyu.admin.model.page.CommonPager;
 import org.apache.shenyu.common.dto.ProxyApiKeyData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -69,6 +71,12 @@ class AiProxyApiKeyServiceImplTest {
     void setUp() {
         MockitoAnnotations.openMocks(this);
         service = new AiProxyApiKeyServiceImpl(mapper, publisher, realKeyResolver);
+    }
+
+    @AfterEach
+    void clearPage() {
+        // The mocked mapper bypasses the MyBatis interceptor that normally clears the page.
+        PageMethod.clearPage();
     }
 
     @Test
