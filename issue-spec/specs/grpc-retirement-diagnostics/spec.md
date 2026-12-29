@@ -2,7 +2,10 @@
 
 ## Purpose
 
-Explain which gRPC client generations still hold calls and how cleanup progresses in the gateway diagnostic bundle. Related to #8066.
+Define the long-lived behavior contract for this capability.
+
+Proposal Issues:
+- https://github.com/apache/shenyu/issues/9522
 
 ## Requirements
 
@@ -44,3 +47,6 @@ When gateway diagnostics are enabled, the existing bundle MUST expose a bounded,
 
 - **WHEN** diagnostics are disabled, the registry is busy, observation storage fills, history expires or the bundle runs out of time or space
 - **THEN** keep disabled mode free of diagnostic history. Do not wait for the registry lock, trigger cleanup or change admission. Bound live, pending and historical evidence, disclose loss and honor cancellation and final ZIP limits. New fields omit raw IDs, credentials, addresses, payloads and exception text. Disappearance alone cannot establish termination.
+
+Source SPEC comments:
+- https://github.com/apache/shenyu/issues/9522#issuecomment-8153068361
