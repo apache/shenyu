@@ -77,9 +77,25 @@ public final class ShenyuCacheRepositoryTest {
 
     private static final String HTTP_PROTOCOL = "http://";
 
+    private static final String HTTPS_PROTOCOL = "https://";
+
     private static final int DEFAULT_WEIGHT = 100;
 
+    private static final int MERGED_DEFAULT_WEIGHT = 200;
+
     private static final int REDUCED_WEIGHT = 50;
+
+    private static final int WEIGHT_NINE = 9;
+
+    private static final int WEIGHT_TEN = 10;
+
+    private static final int WEIGHT_ELEVEN = 11;
+
+    private static final int SATURATION_DELTA = 5;
+
+    private static final int SORT_THREE = 3;
+
+    private static final int SORT_FOUR = 4;
 
     private static final int CONCURRENCY_ROUNDS = 10;
 
@@ -427,7 +443,11 @@ public final class ShenyuCacheRepositoryTest {
         ArgumentCaptor<DiscoverySyncData> initialCaptor = ArgumentCaptor.forClass(DiscoverySyncData.class);
         order.verify(harness.discoverySubscriber).onSubscribe(initialCaptor.capture());
         order.verify(harness.pluginSubscriber).onSelectorSubscribe(Mockito.any());
-        Assertions.assertEquals(3, initialCaptor.getValue().getUpstreamDataList().size());
+        List<DiscoveryUpstreamData> initialUpstreams = initialCaptor.getValue().getUpstreamDataList();
+        Assertions.assertEquals(2, initialUpstreams.size());
+        Assertions.assertEquals(MERGED_DEFAULT_WEIGHT, findPublishedUpstream(initialUpstreams, UPSTREAM_A).getWeight());
+        Assertions.assertEquals(DEFAULT_WEIGHT, findPublishedUpstream(initialUpstreams, UPSTREAM_B).getWeight());
+        Assertions.assertEquals(MERGED_DEFAULT_WEIGHT, findCachedUpstream(SELECTOR_ID, UPSTREAM_A).getWeight());
 
         Mockito.clearInvocations(harness.pluginSubscriber, harness.discoverySubscriber);
         harness.repository.saveOrUpdateSelectorData(selectorData, List.of(second, first, first));
@@ -438,7 +458,58 @@ public final class ShenyuCacheRepositoryTest {
         ArgumentCaptor<DiscoverySyncData> reducedCaptor = ArgumentCaptor.forClass(DiscoverySyncData.class);
         Mockito.verify(harness.discoverySubscriber, Mockito.times(1)).onSubscribe(reducedCaptor.capture());
         Mockito.verify(harness.pluginSubscriber, Mockito.never()).onSelectorSubscribe(Mockito.any());
-        Assertions.assertEquals(2, reducedCaptor.getValue().getUpstreamDataList().size());
+        List<DiscoveryUpstreamData> reducedUpstreams = reducedCaptor.getValue().getUpstreamDataList();
+        Assertions.assertEquals(2, reducedUpstreams.size());
+        Assertions.assertEquals(DEFAULT_WEIGHT, findPublishedUpstream(reducedUpstreams, UPSTREAM_A).getWeight());
+        Assertions.assertEquals(DEFAULT_WEIGHT, findCachedUpstream(SELECTOR_ID, UPSTREAM_A).getWeight());
+    }
+
+    @Test
+    public void testDuplicateUpstreamWeightsStayConsistentAcrossColdStartAndUpdate() {
+        TestHarness harness = newHarness();
+        SelectorData selectorData = selector(SELECTOR_ID, "[]", 1);
+        PublishedUpstream duplicateLow = PublishedUpstream.of(UPSTREAM_A, HTTP_PROTOCOL, 1);
+        PublishedUpstream duplicateHigh = PublishedUpstream.of(UPSTREAM_A, HTTP_PROTOCOL, WEIGHT_NINE);
+        PublishedUpstream sameUrlHttps = PublishedUpstream.of(UPSTREAM_A, HTTPS_PROTOCOL, WEIGHT_TEN);
+        PublishedUpstream siblingInitial = PublishedUpstream.of(UPSTREAM_B, HTTP_PROTOCOL, WEIGHT_TEN);
+
+        harness.repository.saveOrUpdateSelectorData(selectorData, List.of(duplicateLow, duplicateHigh, sameUrlHttps, siblingInitial));
+        ArgumentCaptor<DiscoverySyncData> initialCaptor = ArgumentCaptor.forClass(DiscoverySyncData.class);
+        Mockito.verify(harness.discoverySubscriber, Mockito.times(1)).onSubscribe(initialCaptor.capture());
+        List<DiscoveryUpstreamData> initialUpstreams = initialCaptor.getValue().getUpstreamDataList();
+        Assertions.assertEquals(SORT_THREE, initialUpstreams.size());
+        Assertions.assertEquals(WEIGHT_TEN, findPublishedUpstream(initialUpstreams, HTTP_PROTOCOL, UPSTREAM_A).getWeight());
+        Assertions.assertEquals(WEIGHT_TEN, findPublishedUpstream(initialUpstreams, HTTPS_PROTOCOL, UPSTREAM_A).getWeight());
+        Assertions.assertEquals(WEIGHT_TEN, findPublishedUpstream(initialUpstreams, HTTP_PROTOCOL, UPSTREAM_B).getWeight());
+        Assertions.assertEquals(WEIGHT_TEN, findCachedUpstream(SELECTOR_ID, HTTP_PROTOCOL, UPSTREAM_A).getWeight());
+        Assertions.assertEquals(WEIGHT_TEN, findCachedUpstream(SELECTOR_ID, HTTPS_PROTOCOL, UPSTREAM_A).getWeight());
+        Assertions.assertEquals(WEIGHT_TEN, findCachedUpstream(SELECTOR_ID, HTTP_PROTOCOL, UPSTREAM_B).getWeight());
+
+        // Equivalent aggregated weight must not republish.
+        Mockito.clearInvocations(harness.pluginSubscriber, harness.discoverySubscriber);
+        PublishedUpstream equivalentCombined = PublishedUpstream.of(UPSTREAM_A, HTTP_PROTOCOL, WEIGHT_TEN);
+        harness.repository.saveOrUpdateSelectorData(selectorData, List.of(equivalentCombined, sameUrlHttps, siblingInitial));
+        Mockito.verify(harness.discoverySubscriber, Mockito.never()).onSubscribe(Mockito.any());
+        Mockito.verify(harness.pluginSubscriber, Mockito.never()).onSelectorSubscribe(Mockito.any());
+
+        Mockito.clearInvocations(harness.pluginSubscriber, harness.discoverySubscriber);
+        PublishedUpstream siblingUpdated = PublishedUpstream.of(UPSTREAM_B, HTTP_PROTOCOL, WEIGHT_ELEVEN);
+        harness.repository.saveOrUpdateSelectorData(selectorData, List.of(duplicateHigh, duplicateLow, sameUrlHttps, siblingUpdated));
+        Mockito.verify(harness.discoverySubscriber, Mockito.times(1)).onSubscribe(Mockito.any());
+        Mockito.verify(harness.pluginSubscriber, Mockito.never()).onSelectorSubscribe(Mockito.any());
+        Assertions.assertEquals(WEIGHT_TEN, findCachedUpstream(SELECTOR_ID, HTTP_PROTOCOL, UPSTREAM_A).getWeight());
+        Assertions.assertEquals(WEIGHT_TEN, findCachedUpstream(SELECTOR_ID, HTTPS_PROTOCOL, UPSTREAM_A).getWeight());
+        Assertions.assertEquals(WEIGHT_ELEVEN, findCachedUpstream(SELECTOR_ID, HTTP_PROTOCOL, UPSTREAM_B).getWeight());
+
+        Mockito.clearInvocations(harness.pluginSubscriber, harness.discoverySubscriber);
+        PublishedUpstream maxWeight = PublishedUpstream.of(UPSTREAM_A, HTTP_PROTOCOL, Integer.MAX_VALUE);
+        PublishedUpstream deltaWeight = PublishedUpstream.of(UPSTREAM_A, HTTP_PROTOCOL, SATURATION_DELTA);
+        harness.repository.saveOrUpdateSelectorData(selectorData, List.of(maxWeight, deltaWeight));
+        ArgumentCaptor<DiscoverySyncData> saturatedCaptor = ArgumentCaptor.forClass(DiscoverySyncData.class);
+        Mockito.verify(harness.discoverySubscriber, Mockito.times(1)).onSubscribe(saturatedCaptor.capture());
+        Assertions.assertEquals(1, saturatedCaptor.getValue().getUpstreamDataList().size());
+        Assertions.assertEquals(Integer.MAX_VALUE, saturatedCaptor.getValue().getUpstreamDataList().get(0).getWeight());
+        Assertions.assertEquals(Integer.MAX_VALUE, findCachedUpstream(SELECTOR_ID, HTTP_PROTOCOL, UPSTREAM_A).getWeight());
     }
 
     @Test
@@ -587,6 +658,103 @@ public final class ShenyuCacheRepositoryTest {
         SelectorData afterEmptyLegacy = harness.repository.findSelectorData(PluginEnum.DIVIDE.getName(), SELECTOR_ID);
         Assertions.assertEquals(3, afterEmptyLegacy.getSort());
         Assertions.assertEquals("[]", afterEmptyLegacy.getHandle());
+    }
+
+    @Test
+    public void testManagedSelectorRemainsProtectedAfterSnapshotInvalidation() {
+        TestHarness harness = newHarness();
+        PublishedUpstream first = PublishedUpstream.of(UPSTREAM_A, HTTP_PROTOCOL, DEFAULT_WEIGHT);
+        PublishedUpstream second = PublishedUpstream.of(UPSTREAM_B, HTTP_PROTOCOL, DEFAULT_WEIGHT);
+
+        harness.repository.saveOrUpdateSelectorData(selector(SELECTOR_ID, "[]", 1), List.of(first));
+
+        // 1. Failed discovery write invalidates snapshot but keeps managed ownership.
+        Mockito.doThrow(new IllegalStateException("discovery write failed"))
+                .when(harness.discoverySubscriber).onSubscribe(Mockito.any());
+        Assertions.assertThrows(IllegalStateException.class,
+                () -> harness.repository.saveOrUpdateSelectorData(selector(SELECTOR_ID, "[]", 1), List.of(second)));
+        Mockito.doCallRealMethod().when(harness.discoverySubscriber).onSubscribe(Mockito.any());
+        Mockito.clearInvocations(harness.pluginSubscriber, harness.discoverySubscriber);
+
+        harness.repository.saveOrUpdateSelectorData(selector(SELECTOR_ID, "[]", 2));
+        Mockito.verify(harness.discoverySubscriber, Mockito.never()).onSubscribe(Mockito.any());
+        Mockito.verify(harness.pluginSubscriber, Mockito.times(1)).onSelectorSubscribe(Mockito.any());
+        SelectorData afterFailedWriteLegacy = harness.repository.findSelectorData(PluginEnum.DIVIDE.getName(), SELECTOR_ID);
+        Assertions.assertEquals(2, afterFailedWriteLegacy.getSort());
+        Assertions.assertEquals("[]", afterFailedWriteLegacy.getHandle());
+        Assertions.assertEquals(UPSTREAM_A, findCachedUpstream(SELECTOR_ID, UPSTREAM_A).getUrl());
+
+        Mockito.clearInvocations(harness.pluginSubscriber, harness.discoverySubscriber);
+        harness.repository.saveOrUpdateSelectorData(selector(SELECTOR_ID, "[]", 2), List.of(first));
+        Mockito.verify(harness.discoverySubscriber, Mockito.times(1)).onSubscribe(Mockito.any());
+        Mockito.verify(harness.pluginSubscriber, Mockito.never()).onSelectorSubscribe(Mockito.any());
+
+        // 2. Public discovery write invalidates snapshot but keeps managed ownership.
+        DiscoverySyncData externalSync = new DiscoverySyncData();
+        externalSync.setSelectorId(SELECTOR_ID);
+        externalSync.setSelectorName("demo-route");
+        externalSync.setPluginName(PluginEnum.DIVIDE.getName());
+        externalSync.setUpstreamDataList(Collections.emptyList());
+        harness.repository.saveOrUpdateDiscoveryUpstreamData(externalSync);
+        Mockito.clearInvocations(harness.pluginSubscriber, harness.discoverySubscriber);
+
+        harness.repository.saveOrUpdateSelectorData(selector(SELECTOR_ID, "[]", SORT_THREE));
+        Mockito.verify(harness.discoverySubscriber, Mockito.never()).onSubscribe(Mockito.any());
+        Mockito.verify(harness.pluginSubscriber, Mockito.times(1)).onSelectorSubscribe(Mockito.any());
+        SelectorData afterExternalWriteLegacy = harness.repository.findSelectorData(PluginEnum.DIVIDE.getName(), SELECTOR_ID);
+        Assertions.assertEquals(SORT_THREE, afterExternalWriteLegacy.getSort());
+        Assertions.assertEquals("[]", afterExternalWriteLegacy.getHandle());
+
+        Mockito.clearInvocations(harness.pluginSubscriber, harness.discoverySubscriber);
+        harness.repository.saveOrUpdateSelectorData(selector(SELECTOR_ID, "[]", SORT_THREE), List.of(first));
+        Mockito.verify(harness.discoverySubscriber, Mockito.times(1)).onSubscribe(Mockito.any());
+        Mockito.verify(harness.pluginSubscriber, Mockito.never()).onSelectorSubscribe(Mockito.any());
+
+        // 3. Evicting the selector outside the repository and recreating it via legacy save invalidates the snapshot.
+        BaseDataCache.getInstance().removeSelectDataByPluginName(PluginEnum.DIVIDE.getName());
+        Mockito.clearInvocations(harness.pluginSubscriber, harness.discoverySubscriber);
+
+        harness.repository.saveOrUpdateSelectorData(selector(SELECTOR_ID, "[]", SORT_THREE));
+        Mockito.verify(harness.discoverySubscriber, Mockito.never()).onSubscribe(Mockito.any());
+        Mockito.verify(harness.pluginSubscriber, Mockito.times(1)).onSelectorSubscribe(Mockito.any());
+
+        Mockito.clearInvocations(harness.pluginSubscriber, harness.discoverySubscriber);
+        harness.repository.saveOrUpdateSelectorData(selector(SELECTOR_ID, "[]", SORT_THREE), List.of(first));
+        Mockito.verify(harness.discoverySubscriber, Mockito.times(1)).onSubscribe(Mockito.any());
+        Mockito.verify(harness.pluginSubscriber, Mockito.never()).onSelectorSubscribe(Mockito.any());
+
+        // 4. Deleting the selector releases both snapshot and managed ownership.
+        harness.repository.deleteSelectorData(PluginEnum.DIVIDE.getName(), SELECTOR_ID);
+        Mockito.clearInvocations(harness.pluginSubscriber, harness.discoverySubscriber);
+
+        String legacyHandle = handleOf(UPSTREAM_B);
+        harness.repository.saveOrUpdateSelectorData(selector(SELECTOR_ID, legacyHandle, SORT_FOUR));
+        Mockito.verify(harness.discoverySubscriber, Mockito.times(1)).onSubscribe(Mockito.any());
+        Mockito.verify(harness.pluginSubscriber, Mockito.times(1)).onSelectorSubscribe(Mockito.any());
+        SelectorData afterDeleteLegacy = harness.repository.findSelectorData(PluginEnum.DIVIDE.getName(), SELECTOR_ID);
+        Assertions.assertEquals(SORT_FOUR, afterDeleteLegacy.getSort());
+        Assertions.assertEquals(legacyHandle, afterDeleteLegacy.getHandle());
+        Assertions.assertEquals(UPSTREAM_B, findCachedUpstream(SELECTOR_ID, UPSTREAM_B).getUrl());
+    }
+
+    private DiscoveryUpstreamData findPublishedUpstream(final List<DiscoveryUpstreamData> upstreams, final String url) {
+        return findPublishedUpstream(upstreams, HTTP_PROTOCOL, url);
+    }
+
+    private DiscoveryUpstreamData findPublishedUpstream(final List<DiscoveryUpstreamData> upstreams,
+                                                        final String protocol, final String url) {
+        return upstreams.stream()
+                .filter(upstream -> protocol.equals(upstream.getProtocol()) && url.equals(upstream.getUrl()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Missing published upstream: " + protocol + url));
+    }
+
+    private Upstream findCachedUpstream(final String selectorId, final String protocol, final String url) {
+        List<Upstream> upstreams = upstreamCacheManager.findUpstreamListBySelectorId(selectorId);
+        return upstreams.stream()
+                .filter(upstream -> protocol.equals(upstream.getProtocol()) && url.equals(upstream.getUrl()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Missing cached upstream: " + protocol + url));
     }
 
     @Test

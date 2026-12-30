@@ -42,12 +42,13 @@ import org.slf4j.LoggerFactory;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
@@ -80,6 +81,8 @@ public class ShenyuCacheRepository {
     private final Object[] selectorLocks = createSelectorLocks();
 
     private final ConcurrentHashMap<String, List<PublishedUpstream>> publishedUpstreamSnapshots = new ConcurrentHashMap<>();
+
+    private final Set<String> managedSelectors = ConcurrentHashMap.newKeySet();
 
     private final CommonPluginDataSubscriber subscriber;
 
@@ -157,10 +160,14 @@ public class ShenyuCacheRepository {
             return;
         }
         synchronized (lockFor(selectorId)) {
-            if (publishedUpstreamSnapshots.containsKey(selectorId)) {
+            if (managedSelectors.contains(selectorId)) {
                 SelectorData normalizedSelector = normalizeSelectorHandle(selectorData);
                 SelectorData cachedSelector = findSelectorData(normalizedSelector.getPluginName(), selectorId);
-                if (!Objects.equals(cachedSelector, normalizedSelector)) {
+                if (Objects.isNull(cachedSelector)) {
+                    // Recreating a missing cached selector must not mask lost upstreams behind a stale snapshot.
+                    publishedUpstreamSnapshots.remove(selectorId);
+                    subscriber.onSelectorSubscribe(normalizedSelector);
+                } else if (!Objects.equals(cachedSelector, normalizedSelector)) {
                     subscriber.onSelectorSubscribe(normalizedSelector);
                 }
                 return;
@@ -172,7 +179,7 @@ public class ShenyuCacheRepository {
     /**
      * Save or update SelectorData together with its authoritative structured upstream list.
      * The stored selector handle is always normalized to {@code []}. Upstreams are diffed against
-     * the last published snapshot (order-insensitive, duplicate-preserving, weight-sensitive)
+     * the last published snapshot (order-insensitive, weight-aggregating per protocol and url, weight-sensitive)
      * rather than the data plane's health view, and no offline markers are emitted.
      *
      * @param selectorData selector data whose handle will be normalized to {@code []}
@@ -196,6 +203,7 @@ public class ShenyuCacheRepository {
 
     private void publishSnapshotUnderLock(final SelectorData selectorData, final List<PublishedUpstream> snapshot) {
         String selectorId = selectorData.getId();
+        managedSelectors.add(selectorId);
         SelectorData cachedSelector = findSelectorData(selectorData.getPluginName(), selectorId);
         boolean selectorMissing = Objects.isNull(cachedSelector);
         boolean selectorChanged = selectorMissing || !Objects.equals(cachedSelector, selectorData);
@@ -327,11 +335,23 @@ public class ShenyuCacheRepository {
         if (CollectionUtils.isEmpty(upstreams)) {
             return Collections.emptyList();
         }
-        List<PublishedUpstream> normalized = upstreams.stream()
-                .filter(Objects::nonNull)
-                .map(upstream -> PublishedUpstream.of(upstream.url(), upstream.protocol(), upstream.weight()))
-                .sorted(Comparator.naturalOrder())
-                .collect(Collectors.toList());
+        Map<UpstreamKey, Long> mergedWeights = new TreeMap<>();
+        for (PublishedUpstream upstream : upstreams) {
+            if (Objects.isNull(upstream)) {
+                continue;
+            }
+            PublishedUpstream normalized = PublishedUpstream.of(upstream.url(), upstream.protocol(), upstream.weight());
+            mergedWeights.merge(new UpstreamKey(normalized.protocol(), normalized.url()), (long) normalized.weight(), Long::sum);
+        }
+        if (mergedWeights.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<PublishedUpstream> normalized = new ArrayList<>(mergedWeights.size());
+        for (Map.Entry<UpstreamKey, Long> entry : mergedWeights.entrySet()) {
+            UpstreamKey key = entry.getKey();
+            int weight = (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, entry.getValue()));
+            normalized.add(PublishedUpstream.of(key.url(), key.protocol(), weight));
+        }
         return Collections.unmodifiableList(normalized);
     }
 
@@ -488,6 +508,7 @@ public class ShenyuCacheRepository {
                 subscriber.unSelectorSubscribe(SelectorData.builder().pluginName(pluginName).id(selectorId).build());
             } finally {
                 publishedUpstreamSnapshots.remove(selectorId);
+                managedSelectors.remove(selectorId);
             }
         }
     }
@@ -571,5 +592,52 @@ public class ShenyuCacheRepository {
     public void deleteMetaData(final MetaData metaData) {
         metaDataSubscriber.unSubscribe(metaData);
         metaDataCacheSubscriber.unSubscribe(metaData);
+    }
+
+    /** Canonical merge key matching {@link UpstreamCacheManager}'s per-(protocol, url) identity. */
+    private static final class UpstreamKey implements Comparable<UpstreamKey> {
+
+        private final String protocol;
+
+        private final String url;
+
+        private UpstreamKey(final String protocol, final String url) {
+            this.protocol = protocol;
+            this.url = url;
+        }
+
+        private String protocol() {
+            return protocol;
+        }
+
+        private String url() {
+            return url;
+        }
+
+        @Override
+        public int compareTo(final UpstreamKey other) {
+            int protocolOrder = protocol.compareTo(other.protocol);
+            if (protocolOrder != 0) {
+                return protocolOrder;
+            }
+            return url.compareTo(other.url);
+        }
+
+        @Override
+        public boolean equals(final Object o) {
+            if (this == o) {
+                return true;
+            }
+            if (Objects.isNull(o) || getClass() != o.getClass()) {
+                return false;
+            }
+            UpstreamKey that = (UpstreamKey) o;
+            return protocol.equals(that.protocol) && url.equals(that.url);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(protocol, url);
+        }
     }
 }
