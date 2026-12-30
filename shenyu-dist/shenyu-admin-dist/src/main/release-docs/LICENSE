@@ -410,9 +410,9 @@ The text of each license is the standard Apache 2.0 license.
     thymeleaf 3.1.5.RELEASE: http://www.thymeleaf.org, Apache 2.0
     thymeleaf-extras-java8time-3.0.4.RELEASE: http://www.thymeleaf.org, Apache 2.0
     thymeleaf-spring6 3.1.5.RELEASE: http://www.thymeleaf.org, Apache 2.0
-    tomcat-embed-core 10.1.61: https://tomcat.apache.org, Apache 2.0
-    tomcat-embed-el 10.1.61: https://tomcat.apache.org, Apache 2.0
-    tomcat-embed-websocket 10.1.61: https://tomcat.apache.org, Apache 2.0
+    tomcat-embed-core 10.1.62: https://tomcat.apache.org, Apache 2.0
+    tomcat-embed-el 10.1.62: https://tomcat.apache.org, Apache 2.0
+    tomcat-embed-websocket 10.1.62: https://tomcat.apache.org, Apache 2.0
     unbescape 1.1.6.RELEASE: http://www.unbescape.org, Apache 2.0
     vertx-core 4.5.27: https://vertx.io/, Apache 2.0
     vertx-grpc 4.5.27: https://vertx.io/, Apache 2.0
