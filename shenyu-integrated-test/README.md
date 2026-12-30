@@ -58,22 +58,32 @@ and adjust the case's gateway configuration if needed.
 
 1. Register the new module in the [integration test POM](pom.xml). Use the
    [HTTP case](shenyu-integrated-test-http) as a reference for the module POM
-   and gateway Dockerfile.
-2. Define the gateway and required backend services in `docker-compose.yml`.
-   Match the image names to the images built for the case. Provide a
-   [health check script](shenyu-integrated-test-http/script/healthcheck.sh)
-   at `script/healthcheck.sh` so CI can wait for the services before testing.
-3. Add tests under `src/test`. For tests that configure the gateway,
+   and gateway Dockerfile. The gateway Dockerfile must build the image name
+   expected by CI: `apache/<case>:latest`.
+2. Add the backend example module under `shenyu-examples` with an `example`
+   Maven profile and Dockerfile that builds each backend image referenced by
+   the case's Compose file. CI discovers these modules from the image names and
+   builds them with `-Pexample`; see
+   [shenyu-examples-http](../shenyu-examples/shenyu-examples-http/pom.xml)
+   for the profile and image configuration.
+3. Define the gateway and required backend services in `docker-compose.yml`.
+   Provide `script/healthcheck.sh` and its required `script/services.list`.
+   The health check must exit non-zero if a required service does not become
+   ready before the timeout; otherwise CI can proceed with unavailable services.
+   See the [HTTP health check](shenyu-integrated-test-http/script/healthcheck.sh)
+   and its [service list](shenyu-integrated-test-http/script/services.list).
+4. Add tests under `src/test`. For tests that configure the gateway,
    [AbstractPluginDataInit](shenyu-integrated-test-common/src/main/java/org/apache/shenyu/integratedtest/common/AbstractPluginDataInit.java)
    provides `initPlugin` and `initSelectorAndRules`. Clean up the configuration
    after the tests.
-4. Follow the quick start above with the new module and its backend images.
+5. Follow the quick start above with the new module and its backend images.
 
 ### Check CI coverage
 
 The [shared workflow](../.github/workflows/integrated-test.yml) runs cases
 selected by the [matrix resolver](../.github/scripts/resolve-test-case-matrix.sh).
-Check whether the resolver selects the new case and the workflow builds its
-backend images. If CI changes are needed, follow the
+Add the case to `add_integration_all` and `map_direct_case_path` in the resolver,
+then verify that the workflow selects the case and builds its backend images.
+If CI changes are needed, follow the
 [contribution policy](../docs/ai-assisted-contributions.md) and agree on them
 with maintainers before opening a separate infrastructure PR.
