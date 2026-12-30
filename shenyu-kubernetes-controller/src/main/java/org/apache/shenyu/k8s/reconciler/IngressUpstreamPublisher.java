@@ -40,8 +40,6 @@ final class IngressUpstreamPublisher {
 
     private static final int DEFAULT_WEIGHT = 100;
 
-    private static final String EMPTY_HANDLE = "[]";
-
     private static final String DEFAULT_HTTP_PROTOCOL = "http://";
 
     private static final String DEFAULT_WS_PROTOCOL = "ws://";
@@ -74,11 +72,11 @@ final class IngressUpstreamPublisher {
         String namespace = Objects.requireNonNull(applied.getMetadata()).getNamespace();
         List<String> addresses = resolver.resolve(namespace, binding);
         if (addresses.isEmpty()) {
-            repository.saveSelectorWithoutUpstreams(selectorWithEmptyHandle(selector));
+            repository.saveSelectorWithoutUpstreams(selector);
             return;
         }
         List<PublishedUpstream> upstreams = buildUpstreams(addresses, selector.getPluginName(), applied);
-        repository.saveOrUpdateSelectorData(selectorWithEmptyHandle(selector), upstreams);
+        repository.saveOrUpdateSelectorData(selector, upstreams);
     }
 
     /**
@@ -113,12 +111,6 @@ final class IngressUpstreamPublisher {
             }
             publish(current, binding, applied);
         }
-    }
-
-    private static SelectorData selectorWithEmptyHandle(final SelectorData selector) {
-        return EMPTY_HANDLE.equals(selector.getHandle())
-                ? selector
-                : ShenyuCacheRepository.copySelectorWithHandle(selector, EMPTY_HANDLE);
     }
 
     private static List<PublishedUpstream> buildUpstreams(final List<String> addresses,

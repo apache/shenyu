@@ -1041,6 +1041,25 @@ public final class HttpRouteParserTest {
                 upstreams.stream().map(PublishedUpstream::url).toList());
     }
 
+    /** An endpoint that two slices of one Service list at the same time, as happens while slices are updated, is resolved once. */
+    @Test
+    public void testEndpointSliceDuplicateEndpointAcrossSlicesIsResolvedOnce() {
+        V1EndpointSlice first = buildEndpointSlice("test-service-a", SERVICE_NAME, "web", 8081,
+                List.of("10.0.0.2", "10.0.0.3"), Boolean.TRUE);
+        V1EndpointSlice second = buildEndpointSlice("test-service-b", SERVICE_NAME, "web", 8081,
+                List.of("10.0.0.2"), Boolean.TRUE);
+        HttpRouteParser parser = sliceParser(List.of(first, second), NAMESPACE, new Lister<>(mock(Indexer.class)),
+                serviceListerWithTargetPort("web", 80, "web"));
+
+        DynamicKubernetesObject httpRoute = buildHTTPRoute(NAMESPACE, "test-route", NAMESPACE, "shenyu-gateway",
+                SERVICE_NAME, 80, "/api", "PathPrefix", null, null);
+        ShenyuMemoryConfig config = parser.parse(httpRoute, List.of());
+
+        Assertions.assertTrue(config.isAllBackendsResolved());
+        Assertions.assertEquals(List.of(PublishedUpstream.of("10.0.0.2:8081", "http://", 1),
+                PublishedUpstream.of("10.0.0.3:8081", "http://", 1)), extractUpstreams(config));
+    }
+
     /** Existing slices are authoritative: an unready slice does not fall back to a stale ready Endpoints object. */
     @Test
     public void testEndpointSliceIsAuthoritativeOverEndpoints() {

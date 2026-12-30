@@ -167,8 +167,6 @@ public class HttpRouteParser {
 
     private static final String ADDRESS_TYPE_IPV6 = "IPv6";
 
-    private static final String EMPTY_HANDLE = "[]";
-
     private static final String HTTP_PROTOCOL = "http://";
 
     private final Lister<V1Endpoints> endpointsLister;
@@ -783,7 +781,7 @@ public class HttpRouteParser {
                 .logged(false)
                 .continued(true)
                 .conditionList(conditions)
-                .handle(EMPTY_HANDLE)
+                .handle(IngressParserSupport.EMPTY_HANDLE)
                 .build();
     }
 
@@ -1509,7 +1507,7 @@ public class HttpRouteParser {
     /** Ready addresses and exposed ports resolved from EndpointSlices or the legacy Endpoints fallback. */
     private static final class ResolvedEndpoints {
 
-        private final List<String> readyIps = new ArrayList<>();
+        private final Set<String> readyIps = new LinkedHashSet<>();
 
         private final Set<Long> endpointPorts = new LinkedHashSet<>();
 

@@ -26,7 +26,7 @@ import java.util.Objects;
  * @param protocol upstream protocol prefix, such as {@code http://} or {@code ws://}
  * @param weight upstream load-balancing weight
  */
-public record PublishedUpstream(String url, String protocol, int weight) implements Comparable<PublishedUpstream> {
+public record PublishedUpstream(String url, String protocol, int weight) {
 
     /**
      * Create a normalized upstream entry with non-null URL and protocol strings.
@@ -41,20 +41,5 @@ public record PublishedUpstream(String url, String protocol, int weight) impleme
                 Objects.requireNonNullElse(url, ""),
                 Objects.requireNonNullElse(protocol, ""),
                 weight);
-    }
-
-    @Override
-    public int compareTo(final PublishedUpstream other) {
-        int protocolOrder = Objects.requireNonNullElse(protocol, "")
-                .compareTo(Objects.requireNonNullElse(other.protocol, ""));
-        if (protocolOrder != 0) {
-            return protocolOrder;
-        }
-        int urlOrder = Objects.requireNonNullElse(url, "")
-                .compareTo(Objects.requireNonNullElse(other.url, ""));
-        if (urlOrder != 0) {
-            return urlOrder;
-        }
-        return Integer.compare(weight, other.weight);
     }
 }
