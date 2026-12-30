@@ -32,6 +32,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.evaluation.AiEvaluationSampleM
 import org.apache.shenyu.plugin.ai.common.spring.ai.registry.AiModelFactoryRegistry;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiStreamRetirement;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProvider;
@@ -101,6 +102,22 @@ class AiProxyPluginConfigurationTest {
             .withConfiguration(AutoConfigurations.of(
                     ConfigurationPropertiesAutoConfiguration.class,
                     AiProxyPluginConfiguration.class));
+
+    @Test
+    void streamRetirementIsOptInAndUsesTheGatewayRegistry() {
+        contextRunner.run(context -> org.assertj.core.api.Assertions.assertThat(context).doesNotHaveBean(AiStreamRetirement.class));
+        String prefix = "shenyu.plugins.ai.proxy.stream-retirement.";
+        ApplicationContextRunner enabled = contextRunner.withPropertyValues(prefix + "enabled=true");
+        enabled.run(context -> {
+            org.assertj.core.api.Assertions.assertThat(context).hasSingleBean(AiStreamRetirement.class);
+            assertSame(context.getBean(AiStreamRetirement.class), context.getBean(AiProxyPluginHandler.class).getStreamRetirement());
+        });
+        enabled.withPropertyValues(prefix + "grace=0s", prefix + "max-sessions=1")
+                .run(context -> org.assertj.core.api.Assertions.assertThat(context).hasSingleBean(AiStreamRetirement.class));
+        for (String invalid : List.of("grace=-1ms", "grace=10000000000s", "max-sessions=0")) {
+            enabled.withPropertyValues(prefix + invalid).run(context -> org.assertj.core.api.Assertions.assertThat(context).hasFailed());
+        }
+    }
 
     @Test
     void createsOnlyOptedInManagedCredentialResources(final @TempDir Path directory) {

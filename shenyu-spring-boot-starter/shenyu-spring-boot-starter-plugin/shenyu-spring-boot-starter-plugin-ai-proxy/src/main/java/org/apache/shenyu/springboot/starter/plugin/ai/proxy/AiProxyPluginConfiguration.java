@@ -46,6 +46,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.evaluation.AiEvaluationPropert
 import org.apache.shenyu.plugin.ai.proxy.enhanced.evaluation.AiEvaluationSampleManager;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiSelectorCredentials;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiStreamRetirement;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocol;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiStreamCompletionProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
@@ -81,6 +82,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.convert.DurationStyle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
@@ -117,6 +119,21 @@ public class AiProxyPluginConfiguration {
     }
 
     /**
+     * Track pending and streaming calls across configuration changes for this gateway.
+     *
+     * @param grace maximum time for a replaced stream to finish
+     * @param maxSessions maximum number of tracked calls
+     * @return the gateway's stream registry
+     */
+    @Bean(destroyMethod = "close")
+    @ConditionalOnProperty(name = "shenyu.plugins.ai.proxy.stream-retirement.enabled", havingValue = "true")
+    public AiStreamRetirement aiStreamRetirement(
+            @Value("${shenyu.plugins.ai.proxy.stream-retirement.grace:30s}") final String grace,
+            @Value("${shenyu.plugins.ai.proxy.stream-retirement.max-sessions:1024}") final int maxSessions) {
+        return new AiStreamRetirement(DurationStyle.detectAndParse(grace), maxSessions);
+    }
+
+    /**
      * Ai proxy plugin.
      *
      * @param aiProxyConfigService the aiProxyConfigService
@@ -150,12 +167,14 @@ public class AiProxyPluginConfiguration {
      * @param providerFactory registered providers
      * @param protocolFactory registered protocols
      * @param credentials optional generation owner
+     * @param retirement optional stream registry
      * @return the shenyu plugin handler
      */
     @Bean("aiProxyPluginHandler")
     public AiProxyPluginHandler configuredAiProxyPluginHandler(final AiProxyProviderFactory providerFactory, final AiProxyProtocolFactory protocolFactory,
-                                                    final ObjectProvider<AiSelectorCredentials> credentials) {
-        return new AiProxyPluginHandler(providerFactory, protocolFactory, credentials.getIfAvailable());
+                                                               final ObjectProvider<AiSelectorCredentials> credentials,
+                                                               final ObjectProvider<AiStreamRetirement> retirement) {
+        return new AiProxyPluginHandler(providerFactory, protocolFactory, credentials.getIfAvailable(), retirement.getIfAvailable());
     }
 
     /**
@@ -200,11 +219,12 @@ public class AiProxyPluginConfiguration {
     /**
      * Ai proxy api key data subscriber.
      *
+     * @param retirement optional stream registry
      * @return the subscriber
      */
     @Bean
-    public AiProxyApiKeyDataSubscriber aiProxyApiKeyDataSubscriber() {
-        return new CommonAiProxyApiKeyDataSubscriber();
+    public AiProxyApiKeyDataSubscriber aiProxyApiKeyDataSubscriber(final ObjectProvider<AiStreamRetirement> retirement) {
+        return new CommonAiProxyApiKeyDataSubscriber(retirement.getIfAvailable());
     }
 
     /**
