@@ -122,7 +122,7 @@ public class HttpRouteParser {
 
     private static final String SLASH = "/";
 
-    /** Base of the packed precedence sort (hostname 3b, path 11b, method 1b, headers 4b, query 4b, rule index 4b); lower sort wins. */
+    /** Base of the packed precedence sort (hostname 3b, path 11b, method 1b, headers 4b, query 4b, rule index 4b); lower sort wins. IngressSelectorSort.BASE relies on these 27 bits. */
     private static final int SORT_PRECEDENCE_BASE = 1 << 28;
 
     /** Condition-list length selectors are padded to, defeating the data plane's count-first tie-breaking. */

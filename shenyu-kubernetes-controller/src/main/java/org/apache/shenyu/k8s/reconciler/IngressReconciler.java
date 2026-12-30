@@ -666,7 +666,7 @@ public class IngressReconciler implements Reconciler {
 
     private void processSelectorData(final IngressConfiguration routeConfig, final SelectorData selectorData, final V1Ingress v1Ingress, final String pluginName) {
         selectorData.setId(IngressSelectorCache.getInstance().generateSelectorId());
-        selectorData.setSort(100);
+        selectorData.setSort(IngressSelectorSort.of(selectorData));
         IngressSelectorCache.SelectorBinding binding = toSelectorBinding(routeConfig, selectorData.getPluginName());
         publisher.publish(selectorData, binding, v1Ingress);
 
