@@ -34,6 +34,7 @@ import java.lang.reflect.Type;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * DiscoveryUpstreamParser.
@@ -84,7 +85,15 @@ public class CustomDiscoveryUpstreamParser implements JsonDeserializer<Discovery
         }
         GsonBuilder gsonBuilder = new GsonBuilder().registerTypeAdapter(DiscoveryUpstreamData.class, this);
         Gson gson = gsonBuilder.create();
-        return Collections.singletonList(gson.fromJson(jsonString, DiscoveryUpstreamData.class));
+        final DiscoveryUpstreamData upstream = gson.fromJson(jsonString, DiscoveryUpstreamData.class);
+        if (Objects.nonNull(upstream) && StringUtils.isBlank(upstream.getUrl())) {
+            // A registry that stores the instance itself has no url in its value.
+            final JsonObject instance = GsonUtils.getInstance().fromJson(jsonString, JsonObject.class);
+            if (Objects.nonNull(instance) && instance.has("host") && instance.has("port")) {
+                upstream.setUrl(instance.get("host").getAsString() + ":" + instance.get("port").getAsInt());
+            }
+        }
+        return Collections.singletonList(upstream);
     }
 
 }

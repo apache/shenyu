@@ -21,13 +21,13 @@ import org.apache.commons.lang3.NotImplementedException;
 
 public class DiscoveryProcessorHolder {
 
-    private final DiscoveryProcessor defaultDiscoveryProcessor;
+    private final AbstractDiscoveryProcessor defaultDiscoveryProcessor;
 
     private final DiscoveryProcessor localDiscoveryProcessor;
 
     private final APDiscoveryProcessor apDiscoveryProcessor;
 
-    public DiscoveryProcessorHolder(final DiscoveryProcessor defaultDiscoveryProcessor,
+    public DiscoveryProcessorHolder(final AbstractDiscoveryProcessor defaultDiscoveryProcessor,
                                     final DiscoveryProcessor localDiscoveryProcessor,
                                     final APDiscoveryProcessor apDiscoveryProcessor
     ) {
@@ -43,6 +43,28 @@ public class DiscoveryProcessorHolder {
      */
     public APDiscoveryProcessor getEurekaProcessor() {
         return apDiscoveryProcessor;
+    }
+
+    /**
+     * Get the processor that owns the watchers of the registry modes other than Eureka.
+     *
+     * <p>Nacos, ZooKeeper and etcd share one processor, because they share one registry
+     * client per type and one cache of the watched services.</p>
+     *
+     * @return the processor of the other registry modes
+     */
+    public AbstractDiscoveryProcessor getDefaultProcessor() {
+        return defaultDiscoveryProcessor;
+    }
+
+    /**
+     * Whether the mode keeps its subscriptions in a registry that this Admin owns.
+     *
+     * @param mode discovery mode
+     * @return whether the mode can be restored after a restart
+     */
+    public static boolean isRestorable(final String mode) {
+        return !DiscoveryMode.LOCAL.name().equalsIgnoreCase(mode);
     }
 
     /**
