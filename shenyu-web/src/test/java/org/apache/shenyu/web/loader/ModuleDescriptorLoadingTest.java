@@ -33,6 +33,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Opcodes;
@@ -47,6 +48,7 @@ import java.lang.reflect.Constructor;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -56,6 +58,7 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static net.bytebuddy.matcher.ElementMatchers.isAbstract;
 import static net.bytebuddy.matcher.ElementMatchers.named;
@@ -191,6 +194,39 @@ class ModuleDescriptorLoadingTest {
     }
 
     @ParameterizedTest
+    @ValueSource(classes = {ShenyuPlugin.class, PluginDataHandler.class})
+    void jarWithItsOwnCopyOfThePluginTypeShouldBeRejected(final Class<?> pluginType) throws IOException {
+        byte[] plugin = createClassWithMissingParent("fixture.modular.OtherPlugin", pluginType.getName().replace('.', '/'));
+        PluginJarParser.PluginJar pluginJar = PluginJarParser.parseJar(createJar("1.0",
+                Map.of("fixture.modular.OtherPlugin", plugin, pluginType.getName(), readClassFile(pluginType))));
+        try (ShenyuPluginClassLoader loader = new ShenyuPluginClassLoader(pluginJar)) {
+            RuntimeException exception = assertThrows(RuntimeException.class, loader::loadUploadedJarPlugins);
+            assertEquals("The class fixture.modular.OtherPlugin of the plugin jar cannot be loaded", exception.getMessage());
+        }
+    }
+
+    @Test
+    void jarShouldLoadPluginNextToClassesThatExtendEachOther() throws IOException {
+        PluginJarParser.PluginJar pluginJar = PluginJarParser.parseJar(createJar("1.0", Map.of(PLUGIN_CLASS, createPlugin(),
+                "fixture.modular.First", createClass("fixture.modular.First", "fixture/modular/Second"),
+                "fixture.modular.Second", createClass("fixture.modular.Second", "fixture/modular/First"))));
+        try (ShenyuPluginClassLoader loader = new ShenyuPluginClassLoader(pluginJar)) {
+            assertPluginLoaded(loader.loadUploadedJarPlugins(), loader);
+            assertThrows(ClassCircularityError.class, () -> loader.loadClass("fixture.modular.First"));
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("damagedClassFiles")
+    void jarShouldLoadPluginNextToADamagedClassFile(final byte[] classFile) throws IOException {
+        PluginJarParser.PluginJar pluginJar = PluginJarParser.parseJar(createJar("fixture/modular/OptionalSupport.class", classFile));
+        try (ShenyuPluginClassLoader loader = new ShenyuPluginClassLoader(pluginJar)) {
+            assertPluginLoaded(loader.loadUploadedJarPlugins(), loader);
+            assertThrows(ClassFormatError.class, () -> loader.loadClass(OPTIONAL_CLASS));
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"org/apache/shenyu/plugin/api/ShenyuPlugin", "missing/PluginInterface"})
     void uploadShouldKeepThePluginIfItsNewVersionCannotBeLoaded(final String pluginInterface) throws IOException {
         ShenyuConfig config = new ShenyuConfig();
@@ -212,6 +248,26 @@ class ModuleDescriptorLoadingTest {
             assertTrue(ShenyuPluginClassLoaderHolder.getSingleton().hasPluginClassLoader("fixture:modular-plugin", "1.0"));
         } finally {
             ShenyuPluginClassLoaderHolder.getSingleton().removePluginClassLoader("fixture:modular-plugin");
+        }
+    }
+
+    private static Stream<byte[]> damagedClassFiles() {
+        byte[] classFile = createClass(OPTIONAL_CLASS, "java/lang/Object");
+        byte[] newerRelease = classFile.clone();
+        newerRelease[6] = 1;
+        return Stream.of(new byte[0], Arrays.copyOf(classFile, 12), Arrays.copyOf(classFile, classFile.length - 8), newerRelease);
+    }
+
+    private static byte[] createClass(final String className, final String parent, final String... interfaces) {
+        ClassWriter writer = new ClassWriter(0);
+        writer.visit(Opcodes.V17, Opcodes.ACC_PUBLIC, className.replace('.', '/'), null, parent, interfaces);
+        writer.visitEnd();
+        return writer.toByteArray();
+    }
+
+    private byte[] readClassFile(final Class<?> type) throws IOException {
+        try (InputStream classFile = type.getClassLoader().getResourceAsStream(type.getName().replace('.', '/') + ".class")) {
+            return classFile.readAllBytes();
         }
     }
 
@@ -272,10 +328,7 @@ class ModuleDescriptorLoadingTest {
     }
 
     private byte[] createClassWithMissingParent(final String className, final String... interfaces) {
-        ClassWriter writer = new ClassWriter(0);
-        writer.visit(Opcodes.V17, Opcodes.ACC_PUBLIC, className.replace('.', '/'), null, "missing/OptionalLibrary", interfaces);
-        writer.visitEnd();
-        return writer.toByteArray();
+        return createClass(className, "missing/OptionalLibrary", interfaces);
     }
 
     private byte[] createDescriptor() {

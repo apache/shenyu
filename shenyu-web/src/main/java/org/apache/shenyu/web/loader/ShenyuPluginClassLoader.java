@@ -42,6 +42,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -51,6 +52,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 /**
@@ -145,7 +147,7 @@ public final class ShenyuPluginClassLoader extends ClassLoader implements Closea
             } catch (ClassNotFoundException | IllegalAccessException | InstantiationException e) {
                 LOG.warn("Registering upload-Jar-plugins succeeds spring bean fails:{}", className, e);
             } catch (LinkageError e) {
-                if (requiredClasses.contains(className) || isPluginClass(className)) {
+                if (requiredClasses.contains(className) || isPluginClass(className, new HashSet<>())) {
                     throw new ShenyuException("The class " + className + " of the plugin jar cannot be loaded", e);
                 }
                 // A bundled library can have classes for an optional dependency that is not in the jar.
@@ -373,24 +375,44 @@ public final class ShenyuPluginClassLoader extends ClassLoader implements Closea
     }
 
     /**
-     * Read from the class file whether a class that cannot be loaded is a plugin or a plugin data handler.
+     * Find out whether a class that cannot be loaded is a plugin or a plugin data handler.
      *
      * @param className name of a class, or of a parent class or interface
+     * @param visited names that were already checked, because the class can be its own parent
      * @return whether the class has one of these types
      */
-    private boolean isPluginClass(final String className) {
+    private boolean isPluginClass(final String className, final Set<String> visited) {
+        if (!visited.add(className)) {
+            return false;
+        }
+        try {
+            // the parent loader comes first, as it does when a class is loaded
+            Class<?> clazz = Class.forName(className, false, getParent());
+            return ShenyuPlugin.class.isAssignableFrom(clazz) || PluginDataHandler.class.isAssignableFrom(clazz);
+        } catch (ClassNotFoundException | LinkageError e) {
+            return readParentNames(className).stream().anyMatch(name -> isPluginClass(name, visited));
+        }
+    }
+
+    /**
+     * Read the names of the parent class and the interfaces from a class file of the plugin jar.
+     *
+     * @param className class name
+     * @return the names, empty if the jar does not have the class or its class file is damaged
+     */
+    private List<String> readParentNames(final String className) {
         byte[] bytes = pluginJar.getClazzMap().get(className);
         if (Objects.isNull(bytes)) {
-            try {
-                Class<?> clazz = Class.forName(className, false, getParent());
-                return ShenyuPlugin.class.isAssignableFrom(clazz) || PluginDataHandler.class.isAssignableFrom(clazz);
-            } catch (ClassNotFoundException | LinkageError e) {
-                return false;
-            }
+            return Collections.emptyList();
         }
-        ClassReader reader = new ClassReader(bytes);
-        return Stream.concat(Stream.ofNullable(reader.getSuperName()), Arrays.stream(reader.getInterfaces()))
-                .anyMatch(name -> isPluginClass(name.replace('/', '.')));
+        try {
+            ClassReader reader = new ClassReader(bytes);
+            return Stream.concat(Stream.ofNullable(reader.getSuperName()), Arrays.stream(reader.getInterfaces()))
+                    .map(name -> name.replace('/', '.'))
+                    .collect(Collectors.toList());
+        } catch (IllegalArgumentException | IndexOutOfBoundsException e) {
+            return Collections.emptyList();
+        }
     }
 
     private ShenyuLoaderResult buildResult(final Object instance) {

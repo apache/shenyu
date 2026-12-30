@@ -155,7 +155,7 @@ public final class ShenyuPluginLoader extends ClassLoader implements Closeable {
                     }
                 }
             } catch (ClassNotFoundException | IllegalAccessException | InstantiationException | LinkageError e) {
-                LOG.warn("Registering ext-plugins succeeds spring bean fails:{}", className);
+                LOG.warn("Registering ext-plugins succeeds spring bean fails:{}", className, e);
             }
         });
         return results;
@@ -194,7 +194,7 @@ public final class ShenyuPluginLoader extends ClassLoader implements Closeable {
                     LOG.info("The class successfully loaded into a upload-Jar-plugin {} is registered as a spring bean", className);
                 }
             } catch (ClassNotFoundException | IllegalAccessException | InstantiationException | LinkageError e) {
-                LOG.warn("Registering upload-Jar-plugins succeeds spring bean fails:{}", className);
+                LOG.warn("Registering upload-Jar-plugins succeeds spring bean fails:{}", className, e);
             }
         });
         return results;
