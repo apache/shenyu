@@ -244,6 +244,28 @@ public final class EtcdInstanceRegisterRepositoryTest {
         verify(listener).onEvent(node, value, ChangedEventListener.Event.ADDED);
     }
 
+    @Test
+    public void testDeleteForwardsPreviousInstanceInsteadOfEmptyTombstone() {
+        String prefix = InstancePathConstants.buildInstanceParentPath("orders") + "/";
+        ChangedEventListener listener = mock(ChangedEventListener.class);
+        when(etcdClient.watchKeyChanges(eq(prefix), any(Watch.Listener.class))).thenReturn(mock(Watch.Watcher.class));
+        repository.watchInstances("orders", listener);
+        ArgumentCaptor<Watch.Listener> captor = ArgumentCaptor.forClass(Watch.Listener.class);
+        verify(etcdClient).watchKeyChanges(eq(prefix), captor.capture());
+
+        String node = prefix + "localhost:9195";
+        KeyValue tombstone = mock(KeyValue.class);
+        when(tombstone.getKey()).thenReturn(ByteSequence.from(node, UTF_8));
+        when(tombstone.getValue()).thenReturn(ByteSequence.from("", UTF_8));
+        KeyValue previous = mock(KeyValue.class);
+        when(previous.getValue()).thenReturn(ByteSequence.from("orders-data", UTF_8));
+        WatchResponse response = mock(WatchResponse.class);
+        when(response.getEvents()).thenReturn(Collections.singletonList(new WatchEvent(tombstone, previous, WatchEvent.EventType.DELETE)));
+
+        captor.getValue().onNext(response);
+        verify(listener).onEvent(node, "orders-data", ChangedEventListener.Event.DELETED);
+    }
+
     /**
      * Test selecting instances ignores a sibling service whose name starts with the requested name.
      */

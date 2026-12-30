@@ -120,6 +120,10 @@ public class EtcdInstanceRegisterRepository implements ShenyuInstanceRegisterRep
                             LOGGER.info("watch key {} updated, value is {}", watchKey, value);
                             continue;
                         case DELETE:
+                            // A delete tombstone has the key but not the instance payload.
+                            if (Objects.nonNull(event.getPrevKV())) {
+                                value = event.getPrevKV().getValue().toString(UTF_8);
+                            }
                             listener.onEvent(path, value, ChangedEventListener.Event.DELETED);
                             LOGGER.info("watch key {} deleted, key is {}", watchKey, path);
                             continue;

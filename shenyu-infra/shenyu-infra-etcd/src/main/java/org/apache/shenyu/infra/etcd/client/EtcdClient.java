@@ -376,7 +376,7 @@ public class EtcdClient {
      * @return {@link Watch.Watcher}
      */
     public Watch.Watcher watchKeyChanges(final String key, final Watch.Listener listener) {
-        WatchOption option = WatchOption.newBuilder().isPrefix(true).build();
+        WatchOption option = WatchOption.newBuilder().isPrefix(true).withPrevKV(true).build();
 
         return client.getWatchClient().watch(bytesOf(key), option, listener);
     }
