@@ -44,10 +44,13 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -138,6 +141,29 @@ class LogCollectorMetricsTest {
         collector.collect(log("fifth"));
         assertEquals(4, metrics.getAccepted());
         assertEquals(1, metrics.getQueuedRecords());
+    }
+
+    @Test
+    void firstSelectorLogWakesTheIdleConsumer() throws Exception {
+        collector.multi = true;
+        collector.start();
+        ShenyuRequestLog first = log("orders");
+        // A long flush interval distinguishes a wake-up from waiting for the next poll.
+        Thread consumer = new Thread(() -> collector.processMultiClientBufferQueues(1, 30_000));
+        consumer.start();
+        try {
+            await().atMost(3, TimeUnit.SECONDS).until(() -> consumer.getState() == Thread.State.TIMED_WAITING);
+            assertEquals(0, metrics(true).getCapacity());
+            collector.collect(first);
+            consumer.join(3000);
+            assertFalse(consumer.isAlive());
+            verify(collector.client).consume(List.of(first));
+            assertEquals(1, metrics(true).getAccepted());
+            assertEquals(0, metrics(true).getQueuedRecords());
+        } finally {
+            consumer.interrupt();
+            consumer.join(3000);
+        }
     }
 
     @Test
