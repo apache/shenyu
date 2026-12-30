@@ -30,6 +30,7 @@ import io.kubernetes.client.openapi.models.V1EndpointAddress;
 import io.kubernetes.client.openapi.models.V1EndpointSubsetBuilder;
 import io.kubernetes.client.openapi.models.V1Endpoints;
 import io.kubernetes.client.openapi.models.V1EndpointsBuilder;
+import io.kubernetes.client.openapi.models.V1HTTPIngressPath;
 import io.kubernetes.client.openapi.models.V1HTTPIngressPathBuilder;
 import io.kubernetes.client.openapi.models.V1Ingress;
 import io.kubernetes.client.openapi.models.V1IngressBackendBuilder;
@@ -44,9 +45,11 @@ import io.kubernetes.client.openapi.models.V1ServicePort;
 import io.netty.util.concurrent.ImmediateEventExecutor;
 import org.apache.shenyu.common.config.ssl.ShenyuSniAsyncMapping;
 import org.apache.shenyu.common.config.ssl.SslCrtAndKeyStream;
+import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.enums.ParamTypeEnum;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.PluginRoleEnum;
 import org.apache.shenyu.k8s.cache.IngressCache;
@@ -63,8 +66,11 @@ import org.apache.shenyu.k8s.parser.IngressPluginDefinition;
 import org.apache.shenyu.k8s.reconciler.EndpointsReconciler;
 import org.apache.shenyu.k8s.reconciler.IngressReconciler;
 import org.apache.shenyu.k8s.repository.ShenyuCacheRepository;
+import org.apache.shenyu.plugin.base.condition.judge.PredicateJudgeFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.io.ByteArrayInputStream;
@@ -78,6 +84,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -659,23 +666,79 @@ public final class IngressReconcilerTest {
     /**
      * The gateway takes the lowest sort, so the order of the paths in the Ingress must not decide.
      */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testMostSpecificPathGetsTheRequest(final boolean reversed) {
+        List<V1HTTPIngressPath> paths = new ArrayList<>(List.of(
+                pathWithBackend("Exact", "/orders/latest", 1),
+                pathWithBackend("ImplementationSpecific", "/orders/latest/**", 2),
+                pathWithBackend("ImplementationSpecific", "/orders/*", 3),
+                pathWithBackend("ImplementationSpecific", "/orders/**", 4),
+                pathWithBackend("Prefix", "/orders", 5),
+                pathWithBackend("ImplementationSpecific", "/**", 6),
+                pathWithBackend("Prefix", "/", 7)));
+        if (reversed) {
+            Collections.reverse(paths);
+        }
+
+        reconcileRules(new V1IngressRuleBuilder().withNewHttp().withPaths(paths).endHttp().build());
+
+        assertEquals(List.of("/orders/latest", "/orders/latest/**", "/orders/*", "/orders/**", "/orders", "/**", "/"),
+                selectorsBySort().map(selector -> pathCondition(selector).getParamValue()).distinct().toList());
+        assertThat(routedHandle("/orders/latest"), containsString("10.0.1.1:"));
+        assertThat(routedHandle("/orders/latest/7"), containsString("10.0.1.2:"));
+        assertThat(routedHandle("/orders/7"), containsString("10.0.1.3:"));
+        assertThat(routedHandle("/orders/7/items"), containsString("10.0.1.4:"));
+        assertThat(routedHandle("/customers"), containsString("10.0.1.6:"));
+    }
+
+    /**
+     * With shenyu.matchSortFirst the sort decides before the number of conditions, and a host still comes first.
+     */
     @Test
-    public void testMostSpecificPathComesFirst() {
-        List<List<String>> paths = List.of(List.of("/", "Prefix"), List.of("/**", "ImplementationSpecific"), List.of("/orders", "Prefix"),
-                List.of("/orders/latest/**", "ImplementationSpecific"), List.of("/orders/latest", "Prefix"), List.of("/orders/latest", "Exact"));
-        V1IngressRule rule = new V1IngressRuleBuilder().withNewHttp().withPaths(paths.stream().map(path -> new V1HTTPIngressPathBuilder()
-                .withPath(path.get(0)).withPathType(path.get(1))
-                .withNewBackend().withNewService().withName(SERVICE_NAME).withNewPort().withNumber(BACKEND_PORT).endPort().endService().endBackend()
-                .build()).toList()).endHttp().build();
+    public void testHostComesBeforeALongerPath() {
+        reconcileRules(new V1IngressRuleBuilder().withNewHttp().withPaths(pathWithBackend("Exact", "/orders/latest", 1)).endHttp().build(),
+                new V1IngressRuleBuilder().withHost("shop.example.com").withNewHttp().withPaths(pathWithBackend("Prefix", "/", 2)).endHttp().build());
+
+        assertEquals(List.of("/", "/orders/latest"), selectorsBySort().map(selector -> pathCondition(selector).getParamValue()).distinct().toList());
+    }
+
+    private V1HTTPIngressPath pathWithBackend(final String pathType, final String path, final int backend) {
+        final String service = "backend-" + backend;
+        when(serviceIndexer.getByKey(NAMESPACE + "/" + service)).thenReturn(new V1ServiceBuilder()
+                .withNewMetadata().withNamespace(NAMESPACE).withName(service).endMetadata()
+                .withNewSpec().withPorts(new V1ServicePort().name("http").port(BACKEND_PORT)
+                        .targetPort(new IntOrString(ENDPOINT_PORT)).protocol("TCP")).endSpec()
+                .build());
+        when(endpointsIndexer.getByKey(NAMESPACE + "/" + service)).thenReturn(new V1EndpointsBuilder()
+                .withNewMetadata().withNamespace(NAMESPACE).withName(service).endMetadata()
+                .withSubsets(new V1EndpointSubsetBuilder()
+                        .withAddresses(new V1EndpointAddress().ip("10.0.1." + backend))
+                        .withPorts(new CoreV1EndpointPort().name("http").port(ENDPOINT_PORT).protocol("TCP"))
+                        .build())
+                .build());
+        return new V1HTTPIngressPathBuilder().withPath(path).withPathType(pathType)
+                .withNewBackend().withNewService().withName(service).withNewPort().withNumber(BACKEND_PORT).endPort().endService().endBackend()
+                .build();
+    }
+
+    private void reconcileRules(final V1IngressRule... rules) {
         when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(new V1IngressBuilder().withKind("Ingress")
                 .withNewMetadata().withName(INGRESS_NAME).withNamespace(NAMESPACE).withAnnotations(shenyuAnnotations(new HashMap<>())).endMetadata()
-                .withNewSpec().withRules(rule).endSpec().build());
-
+                .withNewSpec().withRules(rules).endSpec().build());
         ingressReconciler.reconcile(new Request(NAMESPACE, INGRESS_NAME));
+    }
 
-        List<String> sorted = savedSelectorData.stream().sorted(Comparator.comparing(SelectorData::getSort))
-                .map(selector -> selector.getConditionList().get(0)).map(condition -> condition.getOperator() + " " + condition.getParamValue()).distinct().toList();
-        assertEquals(List.of("= /orders/latest", "match /orders/latest/**", "startsWith /orders/latest", "startsWith /orders", "startsWith /", "match /**"), sorted);
+    private Stream<SelectorData> selectorsBySort() {
+        return savedSelectorData.stream().sorted(Comparator.comparing(SelectorData::getSort));
+    }
+
+    private String routedHandle(final String requestPath) {
+        return selectorsBySort().filter(selector -> PredicateJudgeFactory.judge(pathCondition(selector), requestPath)).findFirst().orElseThrow().getHandle();
+    }
+
+    private static ConditionData pathCondition(final SelectorData selector) {
+        return selector.getConditionList().stream().filter(condition -> ParamTypeEnum.URI.getName().equals(condition.getParamType())).findFirst().orElseThrow();
     }
 
     private Map<String, String> shenyuAnnotations(final Map<String, String> annotations) {

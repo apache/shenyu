@@ -106,8 +106,14 @@ public class IngressReconciler implements Reconciler {
 
     private static final String KEY_SEPARATOR = "/";
 
-    /** Lower than the sort of any HTTPRoute selector, as the fixed value was before. */
-    private static final int SELECTOR_SORT_BASE = 1 << 20;
+    /**
+     * Keeps every Ingress selector below every HTTPRoute selector, as the fixed value did before. The score that is taken from it
+     * needs 25 bits. The lowest sort of an HTTPRoute is HttpRouteParser.SORT_PRECEDENCE_BASE minus its 27 bit score, (1 << 27) + 1.
+     */
+    private static final int SELECTOR_SORT_BASE = 1 << 26;
+
+    /** Longest path length that still counts, 11 bits. */
+    private static final int MAX_SCORED_LENGTH = 2047;
 
     // ingressName serviceName selectorData ruleData
     private static Pair<Pair<String, String>, IngressConfiguration> globalDefaultBackend;
@@ -694,21 +700,39 @@ public class IngressReconciler implements Reconciler {
 
     /**
      * The Ingress API sends a request to the longest matching path, and to an exact path before an equally long prefix.
-     * The gateway takes the lowest sort among selectors with the same number of conditions.
+     * The gateway takes the lowest sort among the selectors with the most conditions, so a selector with a host comes first. With
+     * shenyu.matchSortFirst it takes the lowest sort of all, therefore the host also counts more than any path here.
      */
     private static int selectorSort(final SelectorData selectorData) {
-        return SELECTOR_SORT_BASE - CollectionUtils.emptyIfNull(selectorData.getConditionList()).stream()
-                .filter(condition -> ParamTypeEnum.URI.getName().equals(condition.getParamType()))
-                .mapToInt(IngressReconciler::pathScore)
-                .max().orElse(0);
+        int score = 0;
+        for (ConditionData condition : CollectionUtils.emptyIfNull(selectorData.getConditionList())) {
+            if (ParamTypeEnum.DOMAIN.getName().equals(condition.getParamType())) {
+                score |= 1 << 24;
+            } else if (ParamTypeEnum.URI.getName().equals(condition.getParamType())) {
+                score |= pathScore(condition);
+            }
+        }
+        return SELECTOR_SORT_BASE - score;
     }
 
+    /**
+     * The path up to its first wildcard counts first (11 bits), then how much the operator lets through (2 bits), then the declared
+     * path (11 bits). So "/api/*" comes before "/api/**", and both come before the prefix "/api", which also matches "/apis".
+     */
     private static int pathScore(final ConditionData condition) {
+        final String path = condition.getParamValue();
+        String literal = path;
+        int strictness = OperatorEnum.EQ.getAlias().equals(condition.getOperator()) ? 3 : 0;
         if (OperatorEnum.MATCH.getAlias().equals(condition.getOperator())) {
-            // "/api/**" also matches "/api", so neither the wildcards nor the slash before them make it more specific
-            return 2 * StringUtils.removeEnd(StringUtils.substringBefore(condition.getParamValue(), "*"), "/").length();
+            literal = StringUtils.substringBefore(path, "*");
+            strictness = StringUtils.contains(path, "**") ? 1 : 2;
         }
-        return 2 * condition.getParamValue().length() + (OperatorEnum.EQ.getAlias().equals(condition.getOperator()) ? 1 : 0);
+        // "/api/**" also matches "/api", so the slash does not make it more specific
+        return scoredLength(StringUtils.removeEnd(literal, "/")) << 13 | strictness << 11 | scoredLength(path);
+    }
+
+    private static int scoredLength(final String path) {
+        return Math.min(StringUtils.length(path), MAX_SCORED_LENGTH);
     }
 
     private void processRuleDataList(final List<RuleData> ruleDataList, final SelectorData selectorData) {
