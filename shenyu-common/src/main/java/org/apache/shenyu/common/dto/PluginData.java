@@ -17,7 +17,10 @@
 
 package org.apache.shenyu.common.dto;
 
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * PluginData.
@@ -31,6 +34,10 @@ public class PluginData extends BaseData {
     private String role;
 
     private String pluginJar;
+
+    private Set<String> sortAfter;
+
+    private Set<String> sortBefore;
 
     /**
      * no args constructor.
@@ -108,6 +115,12 @@ public class PluginData extends BaseData {
         this.config = source.config;
         this.role = source.role;
         this.pluginJar = source.pluginJar;
+        this.sortAfter = freezeNames(source.sortAfter);
+        this.sortBefore = freezeNames(source.sortBefore);
+    }
+
+    private static Set<String> freezeNames(final Set<String> names) {
+        return Objects.isNull(names) ? null : Collections.unmodifiableSet(new LinkedHashSet<>(names));
     }
 
     /**
@@ -176,6 +189,44 @@ public class PluginData extends BaseData {
         this.pluginJar = pluginJar;
     }
 
+    /**
+     * get sortAfter.
+     *
+     * @return target plugin names this plugin should be ordered after
+     */
+    public Set<String> getSortAfter() {
+        return sortAfter;
+    }
+
+    /**
+     * set sortAfter.
+     *
+     * @param sortAfter target plugin names this plugin should be ordered after
+     */
+    public void setSortAfter(final Set<String> sortAfter) {
+        checkMutable();
+        this.sortAfter = sortAfter;
+    }
+
+    /**
+     * get sortBefore.
+     *
+     * @return target plugin names this plugin should be ordered before
+     */
+    public Set<String> getSortBefore() {
+        return sortBefore;
+    }
+
+    /**
+     * set sortBefore.
+     *
+     * @param sortBefore target plugin names this plugin should be ordered before
+     */
+    public void setSortBefore(final Set<String> sortBefore) {
+        checkMutable();
+        this.sortBefore = sortBefore;
+    }
+
     @Override
     public boolean equals(final Object o) {
         if (this == o) {
@@ -187,12 +238,13 @@ public class PluginData extends BaseData {
         PluginData that = (PluginData) o;
         return Objects.equals(getId(), that.getId()) && Objects.equals(getName(), that.getName()) && Objects.equals(config, that.config)
                 && Objects.equals(role, that.role) && Objects.equals(getEnabled(), that.getEnabled()) && Objects.equals(getSort(), that.getSort())
-                && Objects.equals(pluginJar, that.pluginJar) && Objects.equals(getNamespaceId(), that.getNamespaceId());
+                && Objects.equals(pluginJar, that.pluginJar) && Objects.equals(getNamespaceId(), that.getNamespaceId())
+                && Objects.equals(getSortAfter(), that.getSortAfter()) && Objects.equals(getSortBefore(), that.getSortBefore());
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(getId(), getName(), config, role, getEnabled(), getSort(), pluginJar, getNamespaceId());
+        return Objects.hash(getId(), getName(), config, role, getEnabled(), getSort(), pluginJar, getNamespaceId(), getSortAfter(), getSortBefore());
     }
 
     public static final class Builder {
@@ -212,6 +264,10 @@ public class PluginData extends BaseData {
         private String pluginJar;
 
         private String namespaceId;
+
+        private Set<String> sortAfter;
+
+        private Set<String> sortBefore;
 
         /**
          * no args constructor.
@@ -317,6 +373,28 @@ public class PluginData extends BaseData {
         }
 
         /**
+         * build sortAfter.
+         *
+         * @param sortAfter target plugin names to sort after
+         * @return this
+         */
+        public Builder sortAfter(final Set<String> sortAfter) {
+            this.sortAfter = sortAfter;
+            return this;
+        }
+
+        /**
+         * build sortBefore.
+         *
+         * @param sortBefore target plugin names to sort before
+         * @return this
+         */
+        public Builder sortBefore(final Set<String> sortBefore) {
+            this.sortBefore = sortBefore;
+            return this;
+        }
+
+        /**
          * build new Object.
          *
          * @return PluginData
@@ -331,6 +409,8 @@ public class PluginData extends BaseData {
             pluginData.setSort(sort);
             pluginData.setPluginJar(pluginJar);
             pluginData.setNamespaceId(namespaceId);
+            pluginData.setSortAfter(sortAfter);
+            pluginData.setSortBefore(sortBefore);
             return pluginData;
         }
     }

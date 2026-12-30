@@ -15,8 +15,20 @@
 -- limitations under the License.
 
 -- this file works for openGauss.
-ALTER TABLE "public"."selector" RENAME COLUMN "loged" TO "logged";
-ALTER TABLE "public"."rule" RENAME COLUMN "loged" TO "logged";
+-- Fresh 2.7.2 databases have logged. Require exactly one spelling on each table.
+DO $$
+DECLARE
+    target_table text;
+    log_column text;
+BEGIN
+    FOREACH target_table IN ARRAY ARRAY['selector', 'rule'] LOOP
+        SELECT column_name INTO STRICT log_column FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = target_table AND column_name IN ('loged', 'logged');
+        IF log_column = 'loged' THEN
+            EXECUTE format('ALTER TABLE public.%I RENAME COLUMN loged TO logged', target_table);
+        END IF;
+    END LOOP;
+END $$;
 
 -- Allow bounded, versioned AI model routing policies in selector handles.
 ALTER TABLE "public"."selector" ALTER COLUMN "handle" TYPE VARCHAR(4000);
@@ -49,7 +61,17 @@ WHERE EXISTS (
             AND retained_instance.date_created = duplicate_instance.date_created
             AND retained_instance.id > duplicate_instance.id))
 );
-CREATE UNIQUE INDEX uk_instance_info_identity ON instance_info (namespace_id, instance_ip, instance_port, instance_type);
+-- Only the matching 2.7.2 constraint can substitute for the new unique index.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'public.instance_info'::regclass AND conname = 'uk_instance_info_identity'
+          AND pg_get_constraintdef(oid) = 'UNIQUE (namespace_id, instance_ip, instance_port, instance_type)'
+    ) THEN
+        CREATE UNIQUE INDEX uk_instance_info_identity ON public.instance_info (namespace_id, instance_ip, instance_port, instance_type);
+    END IF;
+END $$;
 
 -- Preserve complete API-debug request headers, including long Authorization values.
 -- Stop Admin writers and back up mock_request_record before the one-time migration.
@@ -102,7 +124,13 @@ CREATE INDEX IF NOT EXISTS idx_fencing_domain_session
     ON registration_fencing_target (domain_id, session_id);
 
 -- Revoke JWTs issued before a password change or an explicit revocation.
-ALTER TABLE public.dashboard_user ADD COLUMN token_version int4 NOT NULL DEFAULT 0;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                   WHERE table_schema = 'public' AND table_name = 'dashboard_user' AND column_name = 'token_version') THEN
+        ALTER TABLE public.dashboard_user ADD COLUMN token_version int4 NOT NULL DEFAULT 0;
+    END IF;
+END $$;
 COMMENT ON COLUMN public.dashboard_user.token_version IS 'token version used to revoke issued JWTs';
 
 -- Add AI Proxy selector fields for vendor-native requests.
@@ -113,7 +141,11 @@ VALUES ('1898454000000000002', '50', 'stripPrefix', 'stripPrefix', 2, 1, 17, '{"
 
 -- Add the opt-in rate limiter backend-failure policy selector.
 INSERT INTO "public"."plugin_handle" ("id", "plugin_id", "field", "label", "data_type", "type", "sort", "ext_obj", "date_created", "date_updated")
-VALUES ('1890000000000000001', '4', 'backendFailurePolicy', 'backendFailurePolicy', 3, 2, 5, '{"required":"0","defaultValue":"ALLOW","rule":""}', '2026-10-30 00:00:00', '2026-10-30 00:00:00');
+SELECT '1890000000000000001', '4', 'backendFailurePolicy', 'backendFailurePolicy', 3, 2, 5, '{"required":"0","defaultValue":"ALLOW","rule":""}', '2026-10-30 00:00:00', '2026-10-30 00:00:00'
+WHERE NOT EXISTS (
+    SELECT 1 FROM public.plugin_handle
+    WHERE id = '1890000000000000001' AND plugin_id = '4' AND field = 'backendFailurePolicy' AND type = 2
+);
 INSERT INTO "public"."plugin_handle" ("id", "plugin_id", "field", "label", "data_type", "type", "sort", "ext_obj", "date_created", "date_updated")
 VALUES ('1890000000000000041', '10', 'paramFlowEnable', 'Parameter flow enable (0 or 1)', 1, 2, 20, '{"required":"0","defaultValue":"0","rule":"/^[01]$/"}', '2026-11-26 00:00:00', '2026-11-26 00:00:00');
 INSERT INTO "public"."plugin_handle" ("id", "plugin_id", "field", "label", "data_type", "type", "sort", "ext_obj", "date_created", "date_updated")
@@ -123,9 +155,17 @@ VALUES ('1890000000000000043', '10', 'paramFlowKey', 'Header or exchange attribu
 INSERT INTO "public"."plugin_handle" ("id", "plugin_id", "field", "label", "data_type", "type", "sort", "ext_obj", "date_created", "date_updated")
 VALUES ('1890000000000000044', '10', 'paramFlowMissingKeyPolicy', 'Missing parameter policy', 3, 2, 23, '{"required":"0","defaultValue":"SHARED_BUCKET","rule":""}', '2026-11-26 00:00:00', '2026-11-26 00:00:00');
 INSERT INTO "public"."shenyu_dict" ("id", "type", "dict_code", "dict_name", "dict_value", "desc", "sort", "enabled", "date_created", "date_updated")
-VALUES ('1890000000000000002', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_ALLOW', 'ALLOW', 'ALLOW', 'Allow requests when the Redis backend fails', 0, 1, '2026-10-30 00:00:00', '2026-10-30 00:00:00');
+SELECT '1890000000000000002', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_ALLOW', 'ALLOW', 'ALLOW', 'Allow requests when the Redis backend fails', 0, 1, '2026-10-30 00:00:00', '2026-10-30 00:00:00'
+WHERE NOT EXISTS (
+    SELECT 1 FROM public.shenyu_dict
+    WHERE id = '1890000000000000002' AND type = 'backendFailurePolicy' AND dict_code = 'BACKEND_FAILURE_POLICY_ALLOW'
+);
 INSERT INTO "public"."shenyu_dict" ("id", "type", "dict_code", "dict_name", "dict_value", "desc", "sort", "enabled", "date_created", "date_updated")
-VALUES ('1890000000000000003', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_REJECT', 'REJECT', 'REJECT', 'Reject requests when the Redis backend fails', 1, 1, '2026-10-30 00:00:00', '2026-10-30 00:00:00');
+SELECT '1890000000000000003', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_REJECT', 'REJECT', 'REJECT', 'Reject requests when the Redis backend fails', 1, 1, '2026-10-30 00:00:00', '2026-10-30 00:00:00'
+WHERE NOT EXISTS (
+    SELECT 1 FROM public.shenyu_dict
+    WHERE id = '1890000000000000003' AND type = 'backendFailurePolicy' AND dict_code = 'BACKEND_FAILURE_POLICY_REJECT'
+);
 INSERT INTO "public"."shenyu_dict" ("id", "type", "dict_code", "dict_name", "dict_value", "desc", "sort", "enabled", "date_created", "date_updated")
 VALUES ('1890000000000000045', 'paramFlowSource', 'PARAM_FLOW_SOURCE_HEADER', 'HEADER', 'HEADER', 'Read the parameter from a request header', 0, 1, '2026-11-26 00:00:00', '2026-11-26 00:00:00');
 INSERT INTO "public"."shenyu_dict" ("id", "type", "dict_code", "dict_name", "dict_value", "desc", "sort", "enabled", "date_created", "date_updated")
@@ -206,3 +246,9 @@ CREATE TABLE IF NOT EXISTS rewrite_revision_target (
     revision BIGINT NOT NULL,
     PRIMARY KEY (namespace_id, target_id)
 );
+
+-- Plugin anchor ordering
+ALTER TABLE public.plugin ADD COLUMN sort_after varchar(1024);
+ALTER TABLE public.plugin ADD COLUMN sort_before varchar(1024);
+ALTER TABLE public.namespace_plugin_rel ADD COLUMN sort_after varchar(1024);
+ALTER TABLE public.namespace_plugin_rel ADD COLUMN sort_before varchar(1024);

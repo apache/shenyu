@@ -40,6 +40,7 @@ import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
 import org.apache.shenyu.sync.data.api.AiProxyApiKeyDataSubscriber;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Delivery;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamDataSubscriber;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
@@ -605,5 +606,26 @@ public final class WebsocketDataHandlerTest {
                 return RuleData.builder().id("legacy-row").selectorId("selector-a").pluginName("divide")
                         .namespaceId("namespace-a").sort(1).build();
         }
+    }
+
+    @Test
+    void duplicateSharesObservedApplication() {
+        Delivery first = mock(Delivery.class);
+        Delivery duplicate = mock(Delivery.class);
+        SelectorData selector = SelectorData.builder().id("selector").pluginName("divide").sort(1).build();
+        String json = GsonUtils.getInstance().toJson(List.of(selector));
+        CompletableFuture<Void> pending = new CompletableFuture<>();
+        Mockito.doAnswer(invocation -> {
+            InitialSyncApplication.register(pending);
+            return null;
+        }).when(pluginDataSubscriber).onSelectorSubscribe(Mockito.any());
+        websocketDataHandler.executor(ConfigGroupEnum.SELECTOR, json, "UPDATE", null, first);
+        websocketDataHandler.executor(ConfigGroupEnum.SELECTOR, json, "UPDATE", null, duplicate);
+        org.mockito.ArgumentCaptor<CompletableFuture<Boolean>> result = org.mockito.ArgumentCaptor.forClass(CompletableFuture.class);
+        verify(first).application(result.capture(), Mockito.eq(false));
+        verify(duplicate).application(result.capture(), Mockito.eq(true));
+        org.junit.jupiter.api.Assertions.assertSame(result.getAllValues().get(0), result.getValue());
+        pending.completeExceptionally(new IllegalStateException());
+        org.junit.jupiter.api.Assertions.assertFalse(result.getValue().join());
     }
 }

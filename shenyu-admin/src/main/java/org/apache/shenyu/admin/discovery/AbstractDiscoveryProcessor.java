@@ -33,6 +33,7 @@ import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
+import org.apache.shenyu.common.enums.HttpSchemeEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.UUIDUtils;
@@ -45,6 +46,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.ApplicationEventPublisherAware;
 
+import java.net.URI;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -119,6 +121,14 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
         discoveryService.init(discoveryConfig);
         discoveryServiceCache.put(discoveryDO.getId(), discoveryService);
         dataChangedEventListenerCache.put(discoveryDO.getId(), new HashSet<>());
+    }
+
+    @Override
+    public void setRecoveryListener(final String discoveryId, final Runnable listener) {
+        ShenyuInstanceRegisterRepository repository = discoveryServiceCache.get(discoveryId);
+        if (Objects.nonNull(repository)) {
+            repository.setRecoveryListener(listener);
+        }
     }
 
 
@@ -211,7 +221,7 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
                 discoveryUpstreamData.setUrl(uri);
                 discoveryUpstreamData.setWeight(instanceEntity.getWeight());
                 discoveryUpstreamData.setStatus(instanceEntity.getStatus());
-                discoveryUpstreamData.setProtocol("http://");
+                discoveryUpstreamData.setProtocol(resolveProtocol(instanceEntity));
                 if (Objects.isNull(discoveryUpstreamData.getNamespaceId())) {
                     discoveryUpstreamData.setNamespaceId(proxySelectorDTO.getNamespaceId());
                 }
@@ -242,6 +252,11 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
             }
             publishPersistedUpstreams(discoveryHandlerDTO, proxySelectorDTO);
         }
+    }
+
+    private String resolveProtocol(final InstanceEntity instanceEntity) {
+        URI uri = instanceEntity.getUri();
+        return Objects.nonNull(uri) && HttpSchemeEnum.HTTPS.getScheme().equalsIgnoreCase(uri.getScheme()) ? "https://" : "http://";
     }
 
     private void publishPersistedUpstreams(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {

@@ -340,12 +340,12 @@ class AgentHttpDelegationIntegrationTest {
                 return doExecute(exchange, chain, route, divideRule);
             }
         };
-        Stage select = new Stage((exchange, chain) -> {
+        Stage select = new Stage(205, (exchange, chain) -> {
             URI approved = RequestUrlUtils.buildRequestUri(exchange, exchange.getRequiredAttribute(Constants.HTTP_DOMAIN));
             exchange.getAttributes().put(Constants.HTTP_URI, reroute ? URI.create("http://other.test" + PATH) : approved);
             return chain.execute(exchange);
         });
-        Stage respond = new Stage((exchange, chain) -> {
+        Stage respond = new Stage(211, (exchange, chain) -> {
             ResponseEntity<Flux<DataBuffer>> entity = exchange.getRequiredAttribute(Constants.CLIENT_RESPONSE_ATTR);
             return exchange.getResponse().writeWith(Objects.requireNonNull(entity.getBody()));
         });
@@ -453,11 +453,11 @@ class AgentHttpDelegationIntegrationTest {
         }
     }
 
-    private record Stage(BiFunction<ServerWebExchange, ShenyuPluginChain, Mono<Void>> action) implements ShenyuPlugin {
+    private record Stage(int order, BiFunction<ServerWebExchange, ShenyuPluginChain, Mono<Void>> action) implements ShenyuPlugin {
 
         @Override
         public int getOrder() {
-            return 0;
+            return order;
         }
 
         @Override

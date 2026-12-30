@@ -39,6 +39,8 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -127,6 +129,17 @@ public final class NacosInstanceRegisterRepositoryTest {
         when(namingService.selectInstances("app", "group", true)).thenThrow(new NacosException(NacosException.SERVER_ERROR, "server is down"));
 
         assertThrows(ShenyuException.class, () -> repository.selectInstances("app"));
+    }
+
+    @Test
+    public void testRecoveryListenerIsNotifiedAfterFailedRead() throws InterruptedException, NacosException {
+        when(namingService.getServerStatus()).thenReturn("DOWN", "UP");
+        when(namingService.selectInstances("app", "group", true)).thenThrow(new NacosException(NacosException.SERVER_ERROR, "server is down"));
+        CountDownLatch recovered = new CountDownLatch(1);
+        repository.setRecoveryListener(recovered::countDown);
+
+        assertThrows(ShenyuException.class, () -> repository.selectInstances("app"));
+        assertTrue(recovered.await(1, TimeUnit.SECONDS));
     }
 
     @Test

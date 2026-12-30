@@ -30,9 +30,11 @@ import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -270,6 +272,8 @@ class DtoSnapshotsTest {
                 arguments[i] = "changed".equals(prefix) ? 73 : 31;
             } else if (types[i] == List.class) {
                 arguments[i] = new ArrayList<>(Arrays.asList(condition(name), null));
+            } else if (types[i] == Set.class) {
+                arguments[i] = new HashSet<>(Collections.singleton(name));
             } else {
                 throw new IllegalArgumentException("Add a test value for " + method);
             }

@@ -25,6 +25,7 @@ import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.utils.DigestUtils;
 import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -75,9 +76,16 @@ public class MetaDataRefresh extends AbstractDataRefresh<MetaData> {
         // across instances or produce two updates within the same millisecond, and incomplete snapshots
         // must still be repaired even when a rollback carries an older or equal timestamp.
         if (!incomplete && Objects.nonNull(appliedConfig) && Objects.equals(appliedConfig.getMd5(), result.getMd5())) {
+            DataRefreshFactory.observe(Signal.UNCHANGED, 0);
             return false;
         }
-        return reconcile(result);
+        if (!reconcile(result)) {
+            DataRefreshFactory.observe(Signal.INVALID_SNAPSHOT, 0);
+            return false;
+        }
+        DataRefreshFactory.observe(Signal.ADVANCED, 0);
+        DataRefreshFactory.observe(Signal.UPDATED, 0);
+        return true;
     }
 
     @Override
@@ -88,7 +96,12 @@ public class MetaDataRefresh extends AbstractDataRefresh<MetaData> {
     @Override
     public Boolean refresh(final JsonObject data) {
         JsonObject metadata = convert(data);
-        return Objects.nonNull(metadata) && updateCacheIfNeed(fromJson(metadata));
+        if (Objects.isNull(metadata)) {
+            return false;
+        }
+        ConfigData<MetaData> result = fromJson(metadata);
+        DataRefreshFactory.decoded(metadata, result.getLastModifyTime());
+        return updateCacheIfNeed(result);
     }
 
     @Override

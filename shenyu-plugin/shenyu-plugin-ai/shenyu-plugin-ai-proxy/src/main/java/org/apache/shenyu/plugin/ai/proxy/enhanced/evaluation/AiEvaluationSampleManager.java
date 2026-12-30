@@ -89,12 +89,15 @@ public final class AiEvaluationSampleManager {
     }
 
     /**
-     * Observe one terminal AI event; sampled routes are exported asynchronously.
+     * Sample terminal events with at least one model attempt for asynchronous export.
      *
      * @param event the terminal observation
      */
     public void record(final AiTerminalEvent event) {
         try {
+            if (event.attemptCount() == 0) {
+                return;
+            }
             AgentRequestContext context = event.context();
             AiEvaluationRouteConfig route = routeConfig(context);
             if (Objects.isNull(route) || !Boolean.TRUE.equals(route.getEnabled())) {

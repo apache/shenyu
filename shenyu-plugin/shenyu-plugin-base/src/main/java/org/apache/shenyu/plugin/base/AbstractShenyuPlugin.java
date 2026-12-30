@@ -120,6 +120,14 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             return chain.execute(exchange);
         }
         final String path = getRawPath(exchange);
+        // The match cache key carries the configuration generation, and the generation
+        // is read once for the whole request. A request that reads the generation again
+        // when it writes the cache could compute its match result against one
+        // configuration and publish it under the key of another, which is exactly the
+        // race the generation exists to prevent.
+        final MatchCacheKeys keys = MatchCacheKeys.of(path,
+                Boolean.TRUE.equals(selectorMatchConfig.getCache().getEnabled()),
+                Boolean.TRUE.equals(ruleMatchConfig.getCache().getEnabled()));
         // The snapshot carries the selector list and the index built from it. Taking it
         // once means the list and the index always come from the same configuration
         // state, so a concurrent reload cannot pair a new index with an old list.
@@ -132,7 +140,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
                     CacheResolution.NOT_CONSULTED, CacheResolution.NOT_CONSULTED);
             return handleSelectorIfNull(pluginName, exchange, chain);
         }
-        SelectorData selectorData = obtainSelectorDataCacheIfEnabled(path);
+        SelectorData selectorData = obtainSelectorDataCacheIfEnabled(keys);
         CacheResolution selectorCache = Objects.nonNull(selectorData) ? CacheResolution.POSITIVE_HIT
                 : cacheResolution(selectorMatchConfig.getCache().getEnabled());
         // handle Selector
@@ -142,7 +150,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             return handleSelectorIfNull(pluginName, exchange, chain);
         }
         if (Objects.isNull(selectorData)) {
-            selectorData = defaultMatchSelector(exchange, candidates(snapshot, exchange), selectors, path);
+            selectorData = defaultMatchSelector(exchange, candidates(snapshot, exchange), selectors, keys);
             if (Objects.isNull(selectorData)) {
                 reportDecision(Decision.SELECTOR_UNMATCHED, null, null, false,
                         selectorCache, CacheResolution.NOT_CONSULTED);
@@ -156,12 +164,24 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
                     selectorCache, CacheResolution.NOT_CONSULTED);
             return executeWithCachePolicy(exchange, chain, selectorData, defaultRuleData(selectorData));
         }
-        return matchRuleAndExecute(exchange, chain, pluginName, selectors, path, selectorData, selectorCache);
+        return matchRuleAndExecute(exchange, chain, pluginName, selectors, keys, selectorData, selectorCache);
     }
 
+    /**
+     * Match the rules of the selected selector and execute the plugin.
+     *
+     * @param exchange the exchange
+     * @param chain the chain
+     * @param pluginName the plugin name
+     * @param selectors the plugin's selectors
+     * @param keys the match cache keys of this request
+     * @param selectorData the selected selector
+     * @param selectorCache how the selector was resolved
+     * @return the completion of the plugin execution
+     */
     private Mono<Void> matchRuleAndExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain,
                                            final String pluginName, final List<SelectorData> selectors,
-                                           final String path, final SelectorData selectorData,
+                                           final MatchCacheKeys keys, final SelectorData selectorData,
                                            final CacheResolution selectorCache) {
         List<RuleData> rules = useReadOnlyConfiguration() ? BaseDataCache.getInstance().readOnly().obtainRuleData(selectorData.getId())
                 : BaseDataCache.getInstance().obtainRuleData(selectorData.getId());
@@ -184,7 +204,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         }
         // Consult the bounded selector-scoped rule cache when it is enabled.
         // On a cache miss, match the current rule list with the default strategy.
-        RuleData ruleData = obtainRuleDataCacheIfEnabled(selectorData.getId(), path);
+        RuleData ruleData = obtainRuleDataCacheIfEnabled(selectorData.getId(), keys);
         CacheResolution ruleCache = Objects.nonNull(ruleData) ? CacheResolution.POSITIVE_HIT
                 : cacheResolution(ruleMatchConfig.getCache().getEnabled());
         if (Objects.nonNull(ruleData) && Objects.isNull(ruleData.getId())) {
@@ -193,7 +213,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             return handleRuleIfNull(pluginName, exchange, chain);
         }
         if (Objects.isNull(ruleData)) {
-            ruleData = defaultMatchRule(exchange, rules, selectorData.getId(), path, selectors);
+            ruleData = defaultMatchRule(exchange, rules, selectorData.getId(), keys, selectors);
             if (Objects.isNull(ruleData)) {
                 reportDecision(Decision.RULE_UNMATCHED, selectorData, null, false,
                         selectorCache, ruleCache);
@@ -321,22 +341,32 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         }
     }
 
-    private SelectorData obtainSelectorDataCacheIfEnabled(final String path) {
-        if (!selectorMatchConfig.getCache().getEnabled()) {
+    private SelectorData obtainSelectorDataCacheIfEnabled(final MatchCacheKeys keys) {
+        if (!selectorCacheEnabled(keys)) {
             return null;
         }
-        return useReadOnlyConfiguration() ? MatchDataCache.getInstance().readOnly().obtainSelectorData(named(), path)
-                : MatchDataCache.getInstance().obtainSelectorData(named(), path);
+        return useReadOnlyConfiguration() ? MatchDataCache.getInstance().readOnly().obtainSelectorData(named(), keys.path())
+                : MatchDataCache.getInstance().obtainSelectorData(named(), keys.selectorKey());
     }
 
-    private RuleData obtainRuleDataCacheIfEnabled(final String selectorId, final String path) {
-        if (!ruleMatchConfig.getCache().getEnabled()) {
+    private RuleData obtainRuleDataCacheIfEnabled(final String selectorId, final MatchCacheKeys keys) {
+        if (!ruleCacheEnabled(keys)) {
             return null;
         }
         // The read-only view keeps its conservative (plugin, path) key; the legacy cache keys rule
         // entries by selector id as well, so both the selector and the path have to be passed on.
-        return useReadOnlyConfiguration() ? MatchDataCache.getInstance().readOnly().obtainRuleData(named(), path)
-                : MatchDataCache.getInstance().obtainRuleData(named(), selectorId, path);
+        return useReadOnlyConfiguration() ? MatchDataCache.getInstance().readOnly().obtainRuleData(named(), keys.path())
+                : MatchDataCache.getInstance().obtainRuleData(named(), selectorId, keys.ruleKey());
+    }
+
+    private boolean selectorCacheEnabled(final MatchCacheKeys keys) {
+        return Objects.nonNull(keys) && Objects.nonNull(keys.selectorKey())
+                && Boolean.TRUE.equals(selectorMatchConfig.getCache().getEnabled());
+    }
+
+    private boolean ruleCacheEnabled(final MatchCacheKeys keys) {
+        return Objects.nonNull(keys) && Objects.nonNull(keys.ruleKey())
+                && Boolean.TRUE.equals(ruleMatchConfig.getCache().getEnabled());
     }
 
     private void cacheSelectorData(final String path, final SelectorData selectorData, final List<SelectorData> selectors) {
@@ -535,8 +565,9 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         return index.candidates(index.keyingValue(exchange));
     }
 
-    private SelectorData defaultMatchSelector(final ServerWebExchange exchange, final List<SelectorData> selectors, final String path) {
-        return defaultMatchSelector(exchange, selectors, selectors, path);
+    private SelectorData defaultMatchSelector(final ServerWebExchange exchange, final List<SelectorData> selectors,
+                                              final MatchCacheKeys keys) {
+        return defaultMatchSelector(exchange, selectors, selectors, keys);
     }
 
     /**
@@ -551,21 +582,22 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
      * @param exchange the exchange
      * @param candidates the candidates the winner is chosen from
      * @param allSelectors the plugin's complete selector list
-     * @param path the request path
+     * @param keys the match cache keys of this request
      * @return the matching selector, or {@code null}
      */
     private SelectorData defaultMatchSelector(final ServerWebExchange exchange, final List<SelectorData> candidates,
-                                              final List<SelectorData> allSelectors, final String path) {
+                                              final List<SelectorData> allSelectors, final MatchCacheKeys keys) {
         Pair<Boolean, SelectorData> matchSelectorPair = matchSelector(exchange, candidates);
         SelectorData selectorData = matchSelectorPair.getRight();
         if (Boolean.FALSE.equals(selectorMatchConfig.getCache().getEnabled())) {
             return selectorData;
         }
+        final String cacheKey = useReadOnlyConfiguration() ? keys.path() : keys.selectorKey();
         if (Objects.nonNull(selectorData)) {
             // cache selector data
             if (matchSelectorPair.getLeft() && allSelectors.stream().filter(SelectorData::getEnabled)
                     .allMatch(selector -> !Boolean.TRUE.equals(selector.getMatchRestful()) && pathOnlyConditions(selector.getConditionList()))) {
-                cacheSelectorData(path, selectorData, allSelectors);
+                cacheSelectorData(cacheKey, selectorData, allSelectors);
             }
             return selectorData;
         } else {
@@ -574,19 +606,30 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             if (matchSelectorPair.getLeft() && pathOnlySelectorSet(allSelectors)) {
                 SelectorData emptySelectorData = useReadOnlyConfiguration() ? frozenEmptySelector
                         : SelectorData.builder().pluginName(named()).build();
-                cacheSelectorData(path, emptySelectorData, allSelectors);
+                cacheSelectorData(cacheKey, emptySelectorData, allSelectors);
             }
             return null;
         }
     }
 
+    /**
+     * Match the rules of a selector and cache the result when the cache is enabled.
+     *
+     * @param exchange the exchange
+     * @param rules the rules of the selected selector
+     * @param selectorId the selected selector id
+     * @param keys the match cache keys of this request
+     * @param selectors the plugin selectors, used to fence the read-only rule refill
+     * @return the matching rule, or {@code null}
+     */
     private RuleData defaultMatchRule(final ServerWebExchange exchange, final List<RuleData> rules, final String selectorId,
-                                      final String path, final List<SelectorData> selectors) {
+                                      final MatchCacheKeys keys, final List<SelectorData> selectors) {
         Pair<Boolean, RuleData> matchRulePair = matchRule(exchange, rules);
         RuleData ruleData = matchRulePair.getRight();
         if (Boolean.FALSE.equals(ruleMatchConfig.getCache().getEnabled())) {
             return ruleData;
         }
+        final String cacheKey = useReadOnlyConfiguration() ? keys.path() : keys.ruleKey();
         if (Objects.nonNull(ruleData)) {
             // cache rule data
             if (matchRulePair.getLeft() && rules.stream().filter(RuleData::getEnabled)
@@ -594,7 +637,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
                     && (!useReadOnlyConfiguration() || pathOnlySelectorSet(selectors))) {
                 // Read-only rule-cache entries are keyed by (plugin, path), not selector id.
                 // Only refill when the selected selector is also path-determined for every request.
-                cacheRuleData(selectorId, path, ruleData, selectors, rules);
+                cacheRuleData(selectorId, cacheKey, ruleData, selectors, rules);
             }
             return ruleData;
         } else {
@@ -605,7 +648,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
                     && (!useReadOnlyConfiguration() || pathOnlySelectorSet(selectors))) {
                 RuleData emptyRuleData = useReadOnlyConfiguration() ? frozenEmptyRule
                         : RuleData.builder().pluginName(named()).selectorId(selectorId).build();
-                cacheRuleData(selectorId, path, emptyRuleData, selectors, rules);
+                cacheRuleData(selectorId, cacheKey, emptyRuleData, selectors, rules);
             }
             return null;
         }
@@ -667,6 +710,67 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
     private void printLog(final RuleData ruleData, final String pluginName) {
         if (Boolean.TRUE.equals(ruleData.getLogged())) {
             LOG.info("{} rule success match , rule name :{}", pluginName, ruleData.getName());
+        }
+    }
+
+    /**
+     * The match cache keys of one request, built from one read of the configuration
+     * generation.
+     *
+     * <p>A match result is computed against a configuration that existed at a particular
+     * moment, and the key of the entry carries the generation of that configuration, so
+     * a configuration change moves the key and a result computed against a replaced
+     * configuration can never be read again.</p>
+     *
+     * <p>The generation is read once, when the request starts, and the same value is
+     * used for the read and for the write. A request that reads the generation again
+     * when it writes could compute its result against one configuration and publish it
+     * under the key of another, which would break the isolation the generation exists
+     * for.</p>
+     *
+     * <p>The keys are built only when a match cache is enabled. A gateway that runs
+     * with both caches off therefore reads no generation and builds no key.</p>
+     */
+    private static final class MatchCacheKeys {
+
+        private final String path;
+
+        private final String selectorKey;
+
+        private final String ruleKey;
+
+        private MatchCacheKeys(final String path, final String selectorKey, final String ruleKey) {
+            this.path = path;
+            this.selectorKey = selectorKey;
+            this.ruleKey = ruleKey;
+        }
+
+        private String path() {
+            return path;
+        }
+
+        /**
+         * Build the keys of a request, reading the generation once.
+         *
+         * @param path the request path
+         * @param selectorCacheEnabled whether the selector match cache is enabled
+         * @param ruleCacheEnabled whether the rule match cache is enabled
+         * @return the keys of the request
+         */
+        private static MatchCacheKeys of(final String path, final boolean selectorCacheEnabled, final boolean ruleCacheEnabled) {
+            if (!selectorCacheEnabled && !ruleCacheEnabled) {
+                return null;
+            }
+            final String prefix = BaseDataCache.getInstance().getVersion() + ":";
+            return new MatchCacheKeys(path, selectorCacheEnabled ? prefix + path : null, ruleCacheEnabled ? prefix + path : null);
+        }
+
+        private String selectorKey() {
+            return selectorKey;
+        }
+
+        private String ruleKey() {
+            return ruleKey;
         }
     }
 
