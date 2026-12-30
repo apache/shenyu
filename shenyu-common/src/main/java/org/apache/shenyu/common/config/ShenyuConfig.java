@@ -53,6 +53,8 @@ public class ShenyuConfig {
     
     private final HttpRequestBudget httpRequestBudget = new HttpRequestBudget();
 
+    private final DrainConfig drain = new DrainConfig();
+
     private Scheduler scheduler = new Scheduler();
     
     private UpstreamCheck upstreamCheck = new UpstreamCheck();
@@ -152,6 +154,15 @@ public class ShenyuConfig {
      */
     public HttpRequestBudget getHttpRequestBudget() {
         return httpRequestBudget;
+    }
+
+    /**
+     * Get the gateway traffic drain configuration.
+     *
+     * @return drain configuration
+     */
+    public DrainConfig getDrain() {
+        return drain;
     }
 
     /**
@@ -2381,6 +2392,57 @@ public class ShenyuConfig {
                 }
             }
             this.paths = selected;
+        }
+    }
+
+    /** Configuration for bounded gateway traffic draining during shutdown. */
+    public static final class DrainConfig {
+
+        private static final long DEFAULT_DEADLINE_MILLIS = 25_000L;
+
+        private static final long MAX_DEADLINE_MILLIS = Duration.ofNanos(Long.MAX_VALUE).toMillis();
+
+        private boolean enabled;
+
+        private long deadlineMillis = DEFAULT_DEADLINE_MILLIS;
+
+        /**
+         * Return whether bounded gateway traffic draining is enabled.
+         *
+         * @return {@code true} when enabled
+         */
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        /**
+         * Enable or disable bounded gateway traffic draining.
+         *
+         * @param enabled {@code true} to enable draining
+         */
+        public void setEnabled(final boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        /**
+         * Return the maximum duration to wait for in-flight work before forced termination.
+         *
+         * @return drain deadline in milliseconds
+         */
+        public long getDeadlineMillis() {
+            return deadlineMillis;
+        }
+
+        /**
+         * Set the maximum duration to wait for in-flight work before forced termination.
+         *
+         * @param deadlineMillis positive milliseconds representable in nanoseconds
+         */
+        public void setDeadlineMillis(final long deadlineMillis) {
+            if (deadlineMillis <= 0 || deadlineMillis > MAX_DEADLINE_MILLIS) {
+                throw new IllegalArgumentException("Gateway drain deadline must be a positive duration representable in nanoseconds");
+            }
+            this.deadlineMillis = deadlineMillis;
         }
     }
 }

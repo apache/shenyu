@@ -26,6 +26,7 @@ import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.apache.shenyu.web.controller.LocalAppAuthController;
 import org.apache.shenyu.web.controller.LocalMetadataController;
 import org.apache.shenyu.web.controller.LocalPluginController;
+import org.apache.shenyu.web.drain.GatewayDrainCoordinator;
 import org.apache.shenyu.web.filter.LocalDispatcherFilter;
 import org.apache.shenyu.web.handler.ShenyuWebHandler;
 import org.apache.shenyu.web.loader.ShenyuLoaderService;
@@ -196,6 +197,21 @@ public class ShenyuConfigurationTest {
             ShenyuConfig config = context.getBean("shenyuConfig", ShenyuConfig.class);
             assertFalse(config.isSelectorIndexEnabled());
         });
+    }
+
+    @Test
+    public void testDrainCoordinatorIsDisabledByDefaultAndWiredWhenEnabled() {
+        baseRunner().run(context -> {
+            assertTrue(context.getBeansOfType(GatewayDrainCoordinator.class).isEmpty());
+            assertFalse(context.getBean(ShenyuConfig.class).getDrain().isEnabled());
+        });
+        baseRunner().withPropertyValues("shenyu.drain.enabled=true", "shenyu.drain.deadline-millis=12000")
+                .run(context -> {
+                    GatewayDrainCoordinator coordinator = context.getBean(GatewayDrainCoordinator.class);
+                    assertEquals(12_000L, context.getBean(ShenyuConfig.class).getDrain().getDeadlineMillis());
+                    assertTrue(coordinator.isServing());
+                    assertNotNull(context.getBean("webHandler", ShenyuWebHandler.class));
+                });
     }
 
     @Test

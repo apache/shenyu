@@ -100,7 +100,7 @@ Spring `SmartLifecycle` stops components from highest phase to lowest:
 
 | Phase | Component | Behavior |
 | --- | --- | --- |
-| `Integer.MAX_VALUE` | `GatewayDrainLifecycle` | Marks `shenyu_gateway_draining = 1` before web-server draining starts. |
+| `Integer.MAX_VALUE` | `GatewayDrainLifecycle` | Marks `shenyu_gateway_draining = 1` before web-server draining starts; when `shenyu.drain.enabled=true`, also closes the admission gate and starts the one-way bounded shutdown drain deadline (`shenyu.drain.deadline-millis`, default `25000`) without blocking the shutdown phase. |
 | `Integer.MAX_VALUE - 1024` | Spring Boot `WebServerGracefulShutdownLifecycle` | Stops accepting new connections and drains active reactive requests. |
 | `Integer.MAX_VALUE - 4096` | `ShenyuThreadPoolExecutorDestructor` | Keeps the `shared` pool alive across `stop()`/`start()` restarts; shuts down only on `ContextClosedEvent`/`destroy()` after web draining completes or times out. |
 
@@ -110,7 +110,11 @@ Recommended settings in `shenyu-bootstrap/src/main/resources/application.yml` fo
 | --- | --- | --- |
 | `server.shutdown` | `graceful` | Drains active Netty requests before shutdown completes. |
 | `spring.lifecycle.timeout-per-shutdown-phase` | `30s` | Bounds each `SmartLifecycle` shutdown phase inside Pod `terminationGracePeriodSeconds`. Size above worst-case drain time. |
+| `shenyu.drain.enabled` | `true` (opt-in; default `false`) | Closes the request admission gate and enforces a bounded deadline on in-flight requests during shutdown. |
+| `shenyu.drain.deadline-millis` | `25000` | Maximum time in milliseconds to wait for in-flight requests after shutdown drain starts; keep strictly smaller than `spring.lifecycle.timeout-per-shutdown-phase`. |
 | `management.endpoint.health.probes.enabled` | `true` | Exposes `/actuator/health/liveness` and `/actuator/health/readiness` when not auto-detected via `KUBERNETES_SERVICE_HOST`. |
+
+> **Note:** Keep `shenyu.drain.deadline-millis` strictly smaller than `spring.lifecycle.timeout-per-shutdown-phase` (startup logs a `WARN` if it is not). When an already-committed response (such as an active SSE stream) hits the drain deadline, aborting the stream intentionally produces framework `ERROR` logs from Spring WebFlux and Reactor Netty; uncommitted requests return HTTP `504` without those errors. When drain is enabled, every request carries a response guard, so `NettyHttpClientPlugin` uses the generic response-header copy instead of the native fast path.
 
 ## 3. Kubernetes Deployment, HPA v2, and KEDA (`EXTERNAL` Mode)
 

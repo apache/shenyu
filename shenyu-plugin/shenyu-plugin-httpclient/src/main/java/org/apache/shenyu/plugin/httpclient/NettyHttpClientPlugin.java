@@ -47,6 +47,7 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.netty.Connection;
 import reactor.netty.http.client.HttpClient;
 import reactor.netty.http.client.HttpClientResponse;
 import reactor.netty.http.server.HttpServerResponse;
@@ -147,7 +148,8 @@ public class NettyHttpClientPlugin extends AbstractHttpClientPlugin<HttpClientRe
         } catch (IllegalStateException ex) {
             return Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage(), ex));
         }
-        HttpRouteDeadline attempt = exchange.getAttribute(HttpRouteDeadline.ATTEMPT);
+        final HttpRouteDeadline attempt = exchange.getAttribute(HttpRouteDeadline.ATTEMPT);
+        final HttpRouteResponseHeaders responseHeaders = exchange.getAttribute(HttpRouteResponseHeaders.ATTRIBUTE);
         Function<HttpClient, Mono<HttpClientResponse>> send = transport -> Mono.from(transport.headers(headers -> {
             httpHeaders.forEach(headers::set);
             headers.remove(HttpHeaders.HOST);
@@ -170,47 +172,63 @@ public class NettyHttpClientPlugin extends AbstractHttpClientPlugin<HttpClientRe
                         return nettyOutbound;
                     }
                 })
-                .responseConnection((res, connection) -> {
-                    if (LOG.isDebugEnabled()) {
-                        LOG.debug("NettyHttpClient response: status={}", res.status().code());
-                    }
-                    if (Objects.nonNull(attempt)) {
-                        attempt.onAbandon(connection::dispose);
-                    }
-                    if (shouldFailover(exchange, res.status().code())) {
-                        return connection.inbound().receive().doOnComplete(() -> {
-                            if (Objects.nonNull(attempt)) {
-                                attempt.received();
-                            }
-                        }).then(Mono.error(new ShenyuUpstreamStatusException(res.status().code())));
-                    }
-                    exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, res);
-                    exchange.getAttributes().put(Constants.CLIENT_RESPONSE_CONN_ATTR, connection);
-                    final ServerHttpResponse response = exchange.getResponse();
-                    if (copyNativeResponse(exchange, response, res)) {
-                        return Mono.just(res);
-                    }
-                    HttpHeaders headers = new HttpHeaders();
-                    res.responseHeaders().forEach(entry -> headers.add(entry.getKey(), entry.getValue()));
-                    this.duplicateHeaders(exchange, headers, UniqueHeaderEnum.RESP_UNIQUE_HEADER);
-                    String contentTypeValue = headers.getFirst(HttpHeaders.CONTENT_TYPE);
-                    if (StringUtils.isNotBlank(contentTypeValue)) {
-                        exchange.getAttributes().put(Constants.ORIGINAL_RESPONSE_CONTENT_TYPE_ATTR, contentTypeValue);
-                    }
-                    HttpRouteResponseHeaders.apply(exchange, () -> {
-                        response.setStatusCode(HttpStatusCode.valueOf(res.status().code()));
-                        try {
-                            GatewayResponseCookies.copyResponseHeaders(exchange, response, headers);
-                        } catch (UnsupportedOperationException ex) {
-                            LOG.warn("Failed to set response headers because they are read-only. "
-                                    + "This may indicate unexpected response decorator usage. "
-                                    + "responseClass={}, statusCode={}, message={}",
-                                    response.getClass().getName(), res.status().code(), ex.getMessage());
-                        }
-                    });
-                    return Mono.just(res);
-                }));
+                .responseConnection((res, connection) -> handleResponseConnection(exchange, attempt, responseHeaders, res, connection)));
         return Mono.deferContextual(context -> send.apply(context.hasKey(HttpToolDispatchGuard.class) ? client.disableRetry(true).followRedirect(false) : client));
+    }
+
+    private Mono<HttpClientResponse> handleResponseConnection(final ServerWebExchange exchange,
+                                                              final HttpRouteDeadline attempt,
+                                                              final HttpRouteResponseHeaders responseHeaders,
+                                                              final HttpClientResponse res,
+                                                              final Connection connection) {
+        if (LOG.isDebugEnabled()) {
+            LOG.debug("NettyHttpClient response: status={}", res.status().code());
+        }
+        if (Objects.nonNull(attempt)) {
+            attempt.onAbandon(connection::dispose);
+        }
+        if (shouldFailover(exchange, res.status().code())) {
+            return connection.inbound().receive().doOnComplete(() -> {
+                if (Objects.nonNull(attempt)) {
+                    attempt.received();
+                }
+            }).then(Mono.error(new ShenyuUpstreamStatusException(res.status().code())));
+        }
+        final ServerHttpResponse response = exchange.getResponse();
+        if (Objects.isNull(responseHeaders) && copyNativeResponse(exchange, response, res)) {
+            exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, res);
+            exchange.getAttributes().put(Constants.CLIENT_RESPONSE_CONN_ATTR, connection);
+            return Mono.just(res);
+        }
+        HttpHeaders headers = new HttpHeaders();
+        res.responseHeaders().forEach(entry -> headers.add(entry.getKey(), entry.getValue()));
+        this.duplicateHeaders(exchange, headers, UniqueHeaderEnum.RESP_UNIQUE_HEADER);
+        String contentTypeValue = headers.getFirst(HttpHeaders.CONTENT_TYPE);
+        boolean applied = HttpRouteResponseHeaders.apply(exchange, responseHeaders, () -> {
+            exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, res);
+            exchange.getAttributes().put(Constants.CLIENT_RESPONSE_CONN_ATTR, connection);
+            if (StringUtils.isNotBlank(contentTypeValue)) {
+                exchange.getAttributes().put(Constants.ORIGINAL_RESPONSE_CONTENT_TYPE_ATTR, contentTypeValue);
+            }
+            response.setStatusCode(HttpStatusCode.valueOf(res.status().code()));
+            try {
+                GatewayResponseCookies.copyResponseHeaders(exchange, response, headers);
+            } catch (UnsupportedOperationException ex) {
+                LOG.warn("Failed to set response headers because they are read-only. "
+                        + "This may indicate unexpected response decorator usage. "
+                        + "responseClass={}, statusCode={}, message={}",
+                        response.getClass().getName(), res.status().code(), ex.getMessage());
+            }
+        });
+        if (!applied) {
+            if (Objects.nonNull(attempt)) {
+                attempt.abandon();
+            } else {
+                connection.dispose();
+            }
+            return Mono.empty();
+        }
+        return Mono.just(res);
     }
 
     /**

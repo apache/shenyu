@@ -157,14 +157,16 @@ public class DividePlugin extends AbstractShenyuPlugin {
             }
             if (Objects.isNull(handle.getRequestTimeout())) {
                 exchange.getAttributes().remove(HttpRouteDeadline.REQUEST);
-                if (!exchange.getAttributes().containsKey(SharedHttpRequestDeadline.ATTRIBUTE)) {
+                if (!exchange.getAttributes().containsKey(SharedHttpRequestDeadline.ATTRIBUTE)
+                        && !HttpRouteResponseHeaders.isAdmissionOwned(exchange)) {
                     exchange.getAttributes().remove(HttpRouteResponseHeaders.ATTRIBUTE);
                 }
                 return executeRequest(exchange, chain, selector, rule, handle);
             }
             HttpRouteDeadline deadline = new HttpRouteDeadline(handle.getRequestTimeout());
             exchange.getAttributes().put(HttpRouteDeadline.REQUEST, deadline);
-            if (!exchange.getAttributes().containsKey(SharedHttpRequestDeadline.ATTRIBUTE)) {
+            if (!exchange.getAttributes().containsKey(SharedHttpRequestDeadline.ATTRIBUTE)
+                    && !HttpRouteResponseHeaders.isAdmissionOwned(exchange)) {
                 exchange.getAttributes().remove(HttpRouteResponseHeaders.ATTRIBUTE);
             }
             HttpRouteResponseHeaders headers = (HttpRouteResponseHeaders) exchange.getAttributes()

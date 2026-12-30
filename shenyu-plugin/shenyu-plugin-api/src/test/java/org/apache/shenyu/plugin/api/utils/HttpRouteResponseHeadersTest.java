@@ -98,6 +98,51 @@ class HttpRouteResponseHeadersTest {
         assertEquals("Accept", exchange.getResponse().getHeaders().getFirst(HttpHeaders.VARY));
     }
 
+    @Test
+    void testAdmissionOwnedFlagDistinguishesAdmissionGuards() {
+        MockServerWebExchange routeExchange = MockServerWebExchange.from(MockServerHttpRequest.get("/route"));
+        assertFalse(HttpRouteResponseHeaders.isAdmissionOwned(routeExchange));
+        routeExchange.getAttributes().put(HttpRouteResponseHeaders.ATTRIBUTE, new HttpRouteResponseHeaders());
+        assertFalse(HttpRouteResponseHeaders.isAdmissionOwned(routeExchange));
+
+        MockServerWebExchange admissionExchange = MockServerWebExchange.from(MockServerHttpRequest.get("/admission"));
+        HttpRouteResponseHeaders admissionGuard = HttpRouteResponseHeaders.forAdmission();
+        admissionExchange.getAttributes().put(HttpRouteResponseHeaders.ATTRIBUTE, admissionGuard);
+        assertTrue(HttpRouteResponseHeaders.isAdmissionOwned(admissionExchange));
+        admissionGuard.restore(admissionExchange);
+        HttpRouteResponseHeaders.apply(admissionExchange, () -> fail("Admission-owned timeout must block late updates"));
+    }
+
+    @Test
+    void testRestoreIsOneShotAndRetainedGuardBlocksAfterAttributeRemoval() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/drain"));
+        final HttpRouteResponseHeaders guard = HttpRouteResponseHeaders.forAdmission();
+        exchange.getAttributes().put(HttpRouteResponseHeaders.ATTRIBUTE, guard);
+        HttpHeaders headers = exchange.getResponse().getHeaders();
+        headers.set(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "https://cors.example");
+        HttpRouteResponseHeaders.apply(exchange, () -> headers.set("X-Upstream", "value"));
+
+        guard.restore(exchange);
+        assertNullOrAbsent(headers, "X-Upstream");
+        headers.set(HttpHeaders.CONNECTION, "close");
+        headers.set(HttpHeaders.CONTENT_TYPE, "application/json");
+
+        // A second restore (e.g. from an overlapping budget or route timeout) must not overwrite drain headers.
+        guard.restore(exchange);
+        assertEquals("close", headers.getFirst(HttpHeaders.CONNECTION));
+        assertEquals("application/json", headers.getFirst(HttpHeaders.CONTENT_TYPE));
+        assertEquals("https://cors.example", headers.getFirst(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN));
+
+        // Even after exchange cleanup removes the attribute, a retained guard still blocks late callbacks.
+        exchange.getAttributes().remove(HttpRouteResponseHeaders.ATTRIBUTE, guard);
+        assertFalse(HttpRouteResponseHeaders.apply(exchange, guard,
+                () -> fail("Late callback with retained guard must be blocked after timeout")));
+    }
+
+    private static void assertNullOrAbsent(final HttpHeaders headers, final String name) {
+        assertFalse(headers.containsKey(name));
+    }
+
     private static HttpRouteResponseHeaders attachState(final MockServerWebExchange exchange) {
         HttpRouteResponseHeaders state = new HttpRouteResponseHeaders();
         exchange.getAttributes().put(HttpRouteResponseHeaders.ATTRIBUTE, state);

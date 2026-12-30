@@ -27,9 +27,43 @@ public final class HttpRouteResponseHeaders {
 
     public static final String ATTRIBUTE = HttpRouteResponseHeaders.class.getName();
 
+    private final boolean admissionOwned;
+
     private HttpHeaders original;
 
     private boolean timedOut;
+
+    /**
+     * Create a route- or budget-scoped response-header guard.
+     */
+    public HttpRouteResponseHeaders() {
+        this(false);
+    }
+
+    private HttpRouteResponseHeaders(final boolean admissionOwned) {
+        this.admissionOwned = admissionOwned;
+    }
+
+    /**
+     * Create a response-header guard owned by an admission-level boundary (such as gateway drain)
+     * that downstream route plugins must preserve for the full request lifetime.
+     *
+     * @return admission-owned response-header guard
+     */
+    public static HttpRouteResponseHeaders forAdmission() {
+        return new HttpRouteResponseHeaders(true);
+    }
+
+    /**
+     * Return whether the current exchange already carries an admission-owned response-header guard.
+     *
+     * @param exchange current exchange
+     * @return {@code true} if an admission-level boundary owns {@link #ATTRIBUTE}
+     */
+    public static boolean isAdmissionOwned(final ServerWebExchange exchange) {
+        HttpRouteResponseHeaders state = exchange.getAttribute(ATTRIBUTE);
+        return Objects.nonNull(state) && state.admissionOwned;
+    }
 
     /**
      * Apply upstream response metadata, saving the gateway headers before the first update.
@@ -37,22 +71,40 @@ public final class HttpRouteResponseHeaders {
      * @param update header and status changes from the upstream
      */
     public static void apply(final ServerWebExchange exchange, final Runnable update) {
-        HttpRouteResponseHeaders state = exchange.getAttribute(ATTRIBUTE);
-        if (Objects.isNull(state)) {
-            update.run();
-        } else {
-            state.apply(exchange.getResponse().getHeaders(), update);
-        }
+        apply(exchange, null, update);
     }
 
-    private synchronized void apply(final HttpHeaders headers, final Runnable update) {
-        if (!timedOut) {
-            if (Objects.isNull(original)) {
-                original = new HttpHeaders();
-                original.addAll(headers);
-            }
+    /**
+     * Apply upstream response metadata using a retained guard when present so late callbacks
+     * cannot bypass timeout protection after exchange attribute cleanup.
+     *
+     * @param exchange current exchange
+     * @param retainedGuard guard captured before sending the upstream request, or {@code null}
+     * @param update header, status, and metadata changes from the upstream
+     * @return {@code true} if {@code update} was applied, {@code false} if already timed out
+     */
+    public static boolean apply(final ServerWebExchange exchange,
+                                final HttpRouteResponseHeaders retainedGuard,
+                                final Runnable update) {
+        HttpRouteResponseHeaders state = Objects.nonNull(retainedGuard)
+                ? retainedGuard : exchange.getAttribute(ATTRIBUTE);
+        if (Objects.isNull(state)) {
             update.run();
+            return true;
         }
+        return state.apply(exchange.getResponse().getHeaders(), update);
+    }
+
+    private synchronized boolean apply(final HttpHeaders headers, final Runnable update) {
+        if (timedOut) {
+            return false;
+        }
+        if (Objects.isNull(original)) {
+            original = new HttpHeaders();
+            original.addAll(headers);
+        }
+        update.run();
+        return true;
     }
 
     /**
@@ -60,6 +112,9 @@ public final class HttpRouteResponseHeaders {
      * @param exchange current exchange
      */
     public synchronized void restore(final ServerWebExchange exchange) {
+        if (timedOut) {
+            return;
+        }
         timedOut = true;
         if (Objects.nonNull(original) && !exchange.getResponse().isCommitted()) {
             HttpHeaders headers = exchange.getResponse().getHeaders();

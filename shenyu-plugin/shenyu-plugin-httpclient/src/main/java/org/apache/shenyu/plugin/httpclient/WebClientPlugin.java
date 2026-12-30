@@ -148,8 +148,11 @@ public class WebClientPlugin extends AbstractHttpClientPlugin<ResponseEntity<Flu
                     // gateway wins and the upstream continues the trace of the gateway span
                     this.injectTraceContext(exchange, new HttpHeadersTraceContextCarrier(headers));
                 });
-        HttpRouteDeadline attempt = exchange.getAttribute(HttpRouteDeadline.ATTEMPT);
-        Disposable.Swap operation = Objects.nonNull(attempt) && exchange.getAttributes().containsKey(Constants.STREAM_IDLE_TIMEOUT)
+        final HttpRouteDeadline attempt = exchange.getAttribute(HttpRouteDeadline.ATTEMPT);
+        final HttpRouteResponseHeaders responseHeaders = exchange.getAttribute(HttpRouteResponseHeaders.ATTRIBUTE);
+        Disposable.Swap operation = Objects.nonNull(attempt)
+                && (exchange.getAttributes().containsKey(Constants.STREAM_IDLE_TIMEOUT)
+                        || HttpRouteResponseHeaders.isAdmissionOwned(exchange))
                 ? Disposables.swap() : null;
         if (Objects.nonNull(operation)) {
             requestBodySpec.httpRequest(httpRequest -> {
@@ -179,27 +182,59 @@ public class WebClientPlugin extends AbstractHttpClientPlugin<ResponseEntity<Flu
         final WebClient.ResponseSpec responseSpec = requestHeadersSpec
                 .retrieve()
                 .onRawStatus(httpStatus -> shouldFailover(exchange, httpStatus), clientResponse -> clientResponse.releaseBody()
+                        .doOnSuccess(ignored -> markAttemptReceived(attempt))
                         .thenReturn(new ShenyuUpstreamStatusException(clientResponse.statusCode().value())))
                 // cover DefaultResponseSpec#DEFAULT_STATUS_HANDLER
                 .onRawStatus(httpStatus -> httpStatus >= 400, clientResponse -> Mono.empty());
         return responseSpec.toEntityFlux(DataBuffer.class)
                 .map(entity -> Objects.isNull(attempt) ? entity : ownResponse(entity, attempt, Objects.nonNull(operation) && Objects.nonNull(operation.get())))
-                .flatMap(fluxResponseEntity -> {
-                    if (fluxResponseEntity.getStatusCode().is2xxSuccessful()) {
-                        exchange.getAttributes().put(Constants.CLIENT_RESPONSE_RESULT_TYPE, ResultEnum.SUCCESS.getName());
-                    } else {
-                        exchange.getAttributes().put(Constants.CLIENT_RESPONSE_RESULT_TYPE, ResultEnum.ERROR.getName());
-                    }
-                    HttpRouteResponseHeaders.apply(exchange, () -> {
-                        HttpHeaders headers = new HttpHeaders();
-                        headers.putAll(fluxResponseEntity.getHeaders());
-                        this.duplicateHeaders(exchange, headers, UniqueHeaderEnum.RESP_UNIQUE_HEADER);
-                        GatewayResponseCookies.copyResponseHeaders(exchange, exchange.getResponse(), headers);
-                        exchange.getResponse().setStatusCode(fluxResponseEntity.getStatusCode());
-                    });
-                    exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, fluxResponseEntity);
-                    return Mono.just(fluxResponseEntity);
-                });
+                .flatMap(fluxResponseEntity -> applyUpstreamResponse(exchange, attempt, responseHeaders, fluxResponseEntity));
+    }
+
+    private Mono<ResponseEntity<Flux<DataBuffer>>> applyUpstreamResponse(final ServerWebExchange exchange,
+                                                                         final HttpRouteDeadline attempt,
+                                                                         final HttpRouteResponseHeaders responseHeaders,
+                                                                         final ResponseEntity<Flux<DataBuffer>> fluxResponseEntity) {
+        boolean applied = HttpRouteResponseHeaders.apply(exchange, responseHeaders, () -> {
+            if (fluxResponseEntity.getStatusCode().is2xxSuccessful()) {
+                exchange.getAttributes().put(Constants.CLIENT_RESPONSE_RESULT_TYPE, ResultEnum.SUCCESS.getName());
+            } else {
+                exchange.getAttributes().put(Constants.CLIENT_RESPONSE_RESULT_TYPE, ResultEnum.ERROR.getName());
+            }
+            HttpHeaders headers = new HttpHeaders();
+            headers.putAll(fluxResponseEntity.getHeaders());
+            this.duplicateHeaders(exchange, headers, UniqueHeaderEnum.RESP_UNIQUE_HEADER);
+            GatewayResponseCookies.copyResponseHeaders(exchange, exchange.getResponse(), headers);
+            exchange.getResponse().setStatusCode(fluxResponseEntity.getStatusCode());
+            exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, fluxResponseEntity);
+        });
+        if (!applied) {
+            if (Objects.nonNull(attempt)) {
+                attempt.abandon();
+            } else {
+                cancelUnclaimedBody(fluxResponseEntity);
+            }
+            return Mono.empty();
+        }
+        return Mono.just(fluxResponseEntity);
+    }
+
+    private static void markAttemptReceived(final HttpRouteDeadline attempt) {
+        if (Objects.nonNull(attempt)) {
+            attempt.received();
+        }
+    }
+
+    private static void cancelUnclaimedBody(final ResponseEntity<Flux<DataBuffer>> entity) {
+        Flux<DataBuffer> body = entity.getBody();
+        if (Objects.nonNull(body)) {
+            body.subscribe(new BaseSubscriber<>() {
+                @Override
+                protected void hookOnSubscribe(final Subscription subscription) {
+                    cancel();
+                }
+            });
+        }
     }
 
     private ResponseEntity<Flux<DataBuffer>> ownResponse(final ResponseEntity<Flux<DataBuffer>> entity, final HttpRouteDeadline attempt,
