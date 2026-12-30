@@ -20,12 +20,20 @@ package org.apache.shenyu.web.loader;
 import net.bytebuddy.ByteBuddy;
 import net.bytebuddy.implementation.FixedValue;
 import net.bytebuddy.implementation.StubMethod;
+import org.apache.shenyu.common.config.ShenyuConfig;
+import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
+import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
+import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
+import org.apache.shenyu.web.handler.ShenyuWebHandler;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Opcodes;
@@ -40,13 +48,17 @@ import java.lang.reflect.Constructor;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.jar.Attributes;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import static net.bytebuddy.matcher.ElementMatchers.isAbstract;
 import static net.bytebuddy.matcher.ElementMatchers.named;
@@ -54,10 +66,14 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ModuleDescriptorLoadingTest {
 
     private static final String PLUGIN_CLASS = "fixture.modular.ModularPlugin";
+
+    private static final String OPTIONAL_CLASS = "fixture.modular.OptionalSupport";
 
     @TempDir
     private Path directory;
@@ -129,6 +145,138 @@ class ModuleDescriptorLoadingTest {
         }
     }
 
+    @Test
+    void jarShouldLoadPluginNextToAClassThatCannotBeLoaded() throws IOException {
+        PluginJarParser.PluginJar pluginJar = PluginJarParser.parseJar(createJar("fixture/modular/OptionalSupport.class", createClassWithMissingParent(OPTIONAL_CLASS)));
+        assertEquals(Set.of(PLUGIN_CLASS, OPTIONAL_CLASS), pluginJar.getClazzMap().keySet());
+        try (ShenyuPluginClassLoader loader = new ShenyuPluginClassLoader(pluginJar)) {
+            assertPluginLoaded(loader.loadUploadedJarPlugins(), loader);
+            assertThrows(NoClassDefFoundError.class, () -> loader.loadClass(OPTIONAL_CLASS));
+        }
+    }
+
+    @Test
+    void jarShouldKeepAClassForAnotherJavaReleaseAsResource() throws IOException {
+        String path = "META-INF/versions/9/fixture/modular/OptionalSupport.class";
+        byte[] versioned = createClassWithMissingParent(OPTIONAL_CLASS);
+        PluginJarParser.PluginJar pluginJar = PluginJarParser.parseJar(createJar(path, versioned));
+        assertEquals(Set.of(PLUGIN_CLASS), pluginJar.getClazzMap().keySet());
+        assertArrayEquals(versioned, pluginJar.getResourceMap().get(path));
+        try (ShenyuPluginClassLoader loader = new ShenyuPluginClassLoader(pluginJar)) {
+            assertPluginLoaded(loader.loadUploadedJarPlugins(), loader);
+        }
+    }
+
+    @Test
+    void legacyUploadedJarShouldLoadPluginNextToAClassThatCannotBeLoaded() throws IOException, ReflectiveOperationException {
+        byte[] jar = createJar("fixture/modular/OptionalSupport.class", createClassWithMissingParent(OPTIONAL_CLASS));
+        try (ShenyuPluginLoader loader = createLegacyLoader()) {
+            assertPluginLoaded(loader.loadUploadedJarPlugins(List.of(Base64.getEncoder().encodeToString(jar))), loader);
+        }
+    }
+
+    @Test
+    void legacyExtensionJarShouldLoadPluginNextToAClassThatCannotBeLoaded() throws IOException, ReflectiveOperationException {
+        Files.write(directory.resolve("plugin.jar"), createJar("fixture/modular/OptionalSupport.class", createClassWithMissingParent(OPTIONAL_CLASS)));
+        try (ShenyuPluginLoader loader = createLegacyLoader()) {
+            assertPluginLoaded(loader.loadExtendPlugins(directory.toString()), loader);
+        }
+    }
+
+    @Test
+    void jarWithAPluginThatCannotBeLoadedShouldBeRejected() throws IOException {
+        byte[] plugin = createClassWithMissingParent("fixture.modular.OtherPlugin", "org/apache/shenyu/plugin/api/ShenyuPlugin");
+        PluginJarParser.PluginJar pluginJar = PluginJarParser.parseJar(createJar("fixture/modular/OtherPlugin.class", plugin));
+        try (ShenyuPluginClassLoader loader = new ShenyuPluginClassLoader(pluginJar)) {
+            ShenyuException exception = assertThrows(ShenyuException.class, loader::loadUploadedJarPlugins);
+            assertTrue(exception.getMessage().contains("fixture.modular.OtherPlugin"));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(classes = {ShenyuPlugin.class, PluginDataHandler.class})
+    void jarWithItsOwnCopyOfThePluginTypeShouldBeRejected(final Class<?> pluginType) throws IOException {
+        byte[] plugin = createClassWithMissingParent("fixture.modular.OtherPlugin", pluginType.getName().replace('.', '/'));
+        PluginJarParser.PluginJar pluginJar = PluginJarParser.parseJar(createJar("1.0",
+                Map.of("fixture.modular.OtherPlugin", plugin, pluginType.getName(), readClassFile(pluginType))));
+        try (ShenyuPluginClassLoader loader = new ShenyuPluginClassLoader(pluginJar)) {
+            RuntimeException exception = assertThrows(RuntimeException.class, loader::loadUploadedJarPlugins);
+            assertEquals("The class fixture.modular.OtherPlugin of the plugin jar cannot be loaded", exception.getMessage());
+        }
+    }
+
+    @Test
+    void jarShouldLoadPluginNextToClassesThatExtendEachOther() throws IOException {
+        PluginJarParser.PluginJar pluginJar = PluginJarParser.parseJar(createJar("1.0", Map.of(PLUGIN_CLASS, createPlugin(),
+                "fixture.modular.First", createClass("fixture.modular.First", "fixture/modular/Second"),
+                "fixture.modular.Second", createClass("fixture.modular.Second", "fixture/modular/First"))));
+        try (ShenyuPluginClassLoader loader = new ShenyuPluginClassLoader(pluginJar)) {
+            assertPluginLoaded(loader.loadUploadedJarPlugins(), loader);
+            assertThrows(ClassCircularityError.class, () -> loader.loadClass("fixture.modular.First"));
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("damagedClassFiles")
+    void jarShouldLoadPluginNextToADamagedClassFile(final byte[] classFile) throws IOException {
+        PluginJarParser.PluginJar pluginJar = PluginJarParser.parseJar(createJar("fixture/modular/OptionalSupport.class", classFile));
+        try (ShenyuPluginClassLoader loader = new ShenyuPluginClassLoader(pluginJar)) {
+            assertPluginLoaded(loader.loadUploadedJarPlugins(), loader);
+            assertThrows(ClassFormatError.class, () -> loader.loadClass(OPTIONAL_CLASS));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"org/apache/shenyu/plugin/api/ShenyuPlugin", "missing/PluginInterface"})
+    void uploadShouldKeepThePluginIfItsNewVersionCannotBeLoaded(final String pluginInterface) throws IOException {
+        ShenyuConfig config = new ShenyuConfig();
+        config.getExtPlugin().setEnabled(false);
+        ShenyuWebHandler webHandler = new ShenyuWebHandler(List.of(), null, config);
+        ShenyuLoaderService service = new ShenyuLoaderService(webHandler,
+                new CommonPluginDataSubscriber(List.of(), config.getSelectorMatchCache(), config.getRuleMatchCache()), config);
+        byte[] handler = new ByteBuddy().subclass(Object.class).implement(PluginDataHandler.class).name("fixture.modular.ModularHandler")
+                .method(named("pluginNamed")).intercept(FixedValue.value("modular-plugin")).make().getBytes();
+        try {
+            service.loadExtOrUploadPlugins(upload(createJar("1.0", Map.of(PLUGIN_CLASS, createPlugin()))));
+            List<ShenyuPlugin> plugins = List.copyOf(webHandler.getPlugins());
+            assertEquals(1, plugins.size());
+
+            service.loadExtOrUploadPlugins(upload(createJar("2.0", Map.of(PLUGIN_CLASS, createClassWithMissingParent(PLUGIN_CLASS, pluginInterface),
+                    "fixture.modular.ModularHandler", handler))));
+
+            assertEquals(plugins, webHandler.getPlugins());
+            assertTrue(ShenyuPluginClassLoaderHolder.getSingleton().hasPluginClassLoader("fixture:modular-plugin", "1.0"));
+        } finally {
+            ShenyuPluginClassLoaderHolder.getSingleton().removePluginClassLoader("fixture:modular-plugin");
+        }
+    }
+
+    private static Stream<byte[]> damagedClassFiles() {
+        byte[] classFile = createClass(OPTIONAL_CLASS, "java/lang/Object");
+        byte[] newerRelease = classFile.clone();
+        newerRelease[6] = 1;
+        return Stream.of(new byte[0], Arrays.copyOf(classFile, 12), Arrays.copyOf(classFile, classFile.length - 8), newerRelease);
+    }
+
+    private static byte[] createClass(final String className, final String parent, final String... interfaces) {
+        ClassWriter writer = new ClassWriter(0);
+        writer.visit(Opcodes.V17, Opcodes.ACC_PUBLIC, className.replace('.', '/'), null, parent, interfaces);
+        writer.visitEnd();
+        return writer.toByteArray();
+    }
+
+    private byte[] readClassFile(final Class<?> type) throws IOException {
+        try (InputStream classFile = type.getClassLoader().getResourceAsStream(type.getName().replace('.', '/') + ".class")) {
+            return classFile.readAllBytes();
+        }
+    }
+
+    private PluginData upload(final byte[] jar) {
+        PluginData pluginData = new PluginData();
+        pluginData.setPluginJar(Base64.getEncoder().encodeToString(jar));
+        return pluginData;
+    }
+
     private void assertPluginLoaded(final List<ShenyuLoaderResult> results, final ClassLoader loader) {
         assertEquals(1, results.size());
         ShenyuPlugin plugin = results.get(0).getShenyuPlugin();
@@ -144,22 +292,43 @@ class ModuleDescriptorLoadingTest {
     }
 
     private byte[] createJar(final String descriptorPath) throws IOException {
-        byte[] plugin = new ByteBuddy().subclass(Object.class)
-                .implement(ShenyuPlugin.class).name(PLUGIN_CLASS)
-                .method(isAbstract()).intercept(StubMethod.INSTANCE)
-                .method(named("named")).intercept(FixedValue.value("modular-plugin"))
-                .make().getBytes();
+        return createJar(descriptorPath, createDescriptor());
+    }
+
+    private byte[] createJar(final String entryPath, final byte[] entry) throws IOException {
+        return createJarOfEntries("1.0", Map.of(entryPath, entry, PLUGIN_CLASS.replace('.', '/') + ".class", createPlugin()));
+    }
+
+    private byte[] createJar(final String version, final Map<String, byte[]> classes) throws IOException {
+        return createJarOfEntries(version, classes.entrySet().stream()
+                .collect(Collectors.toMap(entry -> entry.getKey().replace('.', '/') + ".class", Map.Entry::getValue)));
+    }
+
+    private byte[] createJarOfEntries(final String version, final Map<String, byte[]> entries) throws IOException {
         Manifest manifest = new Manifest();
         manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
         manifest.getMainAttributes().put(Attributes.Name.MULTI_RELEASE, "true");
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         try (JarOutputStream jar = new JarOutputStream(output, manifest)) {
-            writeEntry(jar, descriptorPath, createDescriptor());
-            writeEntry(jar, PLUGIN_CLASS.replace('.', '/') + ".class", plugin);
+            for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
+                writeEntry(jar, entry.getKey(), entry.getValue());
+            }
             writeEntry(jar, "META-INF/maven/fixture/modular-plugin/pom.properties",
-                    "groupId=fixture\nartifactId=modular-plugin\nversion=1.0\n".getBytes(StandardCharsets.UTF_8));
+                    ("groupId=fixture\nartifactId=modular-plugin\nversion=" + version + "\n").getBytes(StandardCharsets.UTF_8));
         }
         return output.toByteArray();
+    }
+
+    private byte[] createPlugin() {
+        return new ByteBuddy().subclass(Object.class)
+                .implement(ShenyuPlugin.class).name(PLUGIN_CLASS)
+                .method(isAbstract()).intercept(StubMethod.INSTANCE)
+                .method(named("named")).intercept(FixedValue.value("modular-plugin"))
+                .make().getBytes();
+    }
+
+    private byte[] createClassWithMissingParent(final String className, final String... interfaces) {
+        return createClass(className, "missing/OptionalLibrary", interfaces);
     }
 
     private byte[] createDescriptor() {
