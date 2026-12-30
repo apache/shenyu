@@ -70,6 +70,7 @@ import org.apache.shenyu.plugin.base.condition.judge.PredicateJudgeFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
@@ -683,13 +684,54 @@ public final class IngressReconcilerTest {
 
         reconcileRules(new V1IngressRuleBuilder().withNewHttp().withPaths(paths).endHttp().build());
 
-        assertEquals(List.of("/orders/latest", "/orders/latest/**", "/orders/*", "/orders/**", "/orders", "/**", "/"),
+        assertEquals(List.of("/orders/latest", "/orders/latest/**", "/orders/*", "/orders/**", "/orders", "/", "/**"),
                 selectorsBySort().map(selector -> pathCondition(selector).getParamValue()).distinct().toList());
         assertThat(routedHandle("/orders/latest"), containsString("10.0.1.1:"));
         assertThat(routedHandle("/orders/latest/7"), containsString("10.0.1.2:"));
         assertThat(routedHandle("/orders/7"), containsString("10.0.1.3:"));
         assertThat(routedHandle("/orders/7/items"), containsString("10.0.1.4:"));
-        assertThat(routedHandle("/customers"), containsString("10.0.1.6:"));
+        assertThat(routedHandle("/customers"), containsString("10.0.1.7:"));
+    }
+
+    /**
+     * Both paths match the request, and the broader one is declared first. With an equal sort it would get the request.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "Exact                  | /orders/new             | ImplementationSpecific | /orders/{orderId} | /orders/new",
+        "Exact                  | /orders                 | ImplementationSpecific | /orders           | /orders",
+        "Exact                  | /api                    | Prefix                 | '/api '           | /api",
+        "Prefix                 | /orders/12              | ImplementationSpecific | /orders/???       | /orders/123",
+        "Prefix                 | /orders/                | ImplementationSpecific | /orders/**        | /orders/7",
+        "ImplementationSpecific | /orders/                | ImplementationSpecific | /orders/*         | /orders/",
+        "ImplementationSpecific | /orders/*/detail        | ImplementationSpecific | /orders/*/*detail | /orders/42/detail",
+        "ImplementationSpecific | /orders/v?              | ImplementationSpecific | /orders/v*        | /orders/v1",
+        "ImplementationSpecific | /orders/{id:[0-9]{2}}   | ImplementationSpecific | /orders/{name}    | /orders/42",
+        "ImplementationSpecific | /orders/{name}          | ImplementationSpecific | /orders/*         | /orders/42",
+        "ImplementationSpecific | /orders/**/detail       | Prefix                 | /orders/          | /orders/42/detail",
+        "ImplementationSpecific | /**/health              | Prefix                 | /                 | /orders/health",
+        "ImplementationSpecific | /{tenant}/**            | ImplementationSpecific | /**               | /shop/orders"
+    })
+    public void testNarrowerPathGetsTheRequest(final String type, final String path, final String broaderType, final String broaderPath, final String requestPath) {
+        reconcileRules(new V1IngressRuleBuilder().withNewHttp()
+                .withPaths(pathWithBackend(broaderType, broaderPath, 2), pathWithBackend(type, path, 1)).endHttp().build());
+
+        assertTrue(selectorsBySort().filter(selector -> PredicateJudgeFactory.judge(pathCondition(selector), requestPath))
+                .anyMatch(selector -> selector.getHandle().contains("10.0.1.2:")));
+        assertThat(routedHandle(requestPath), containsString("10.0.1.1:"));
+    }
+
+    /**
+     * The sorts of HTTPRoute selectors start above 1 << 27, also for the least specific Ingress path.
+     */
+    @Test
+    public void testSortStaysInTheRangeOfIngressSelectors() {
+        final String longPath = "/" + "a".repeat(3000);
+        reconcileRules(new V1IngressRuleBuilder().withNewHttp().withPaths(pathWithBackend("Prefix", "/", 1), pathWithBackend("ImplementationSpecific", "/**", 2)).endHttp().build(),
+                new V1IngressRuleBuilder().withHost("shop.example.com").withNewHttp().withPaths(pathWithBackend("Exact", longPath, 3)).endHttp().build());
+
+        assertEquals(List.of(longPath, "/", "/**"), selectorsBySort().map(selector -> pathCondition(selector).getParamValue()).distinct().toList());
+        assertTrue(selectorsBySort().allMatch(selector -> selector.getSort() > 0 && selector.getSort() <= 1 << 27));
     }
 
     /**
