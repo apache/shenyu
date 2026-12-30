@@ -77,9 +77,9 @@ public class GatewayDrainLifecycle implements SmartLifecycle {
         if (running.compareAndSet(true, false)) {
             if (Objects.nonNull(drainCoordinator)) {
                 drainCoordinator.startShutdownDrain();
-                return;
+            } else {
+                GatewayRuntimeMetrics.beginDraining();
             }
-            GatewayRuntimeMetrics.beginDraining();
             if (GatewayRuntimeMetrics.isTrackingEnabled()) {
                 LOG.info("Gateway entered draining state (inflightRequests={}, activeSseStreams={}, activeWebSocketStreams={})",
                         GatewayRuntimeMetrics.getInFlightRequests(),

@@ -123,10 +123,25 @@ public final class GatewayDrainLifecycleTest {
         assertFalse(GatewayRuntimeMetrics.isDraining());
         assertTrue(coordinator.isServing());
 
-        lifecycle.stop();
-        assertFalse(lifecycle.isRunning());
-        assertTrue(GatewayRuntimeMetrics.isDraining());
-        assertEquals(DrainState.DRAINED, coordinator.snapshot().getState());
+        GatewayRuntimeMetrics.setTrackingEnabled(true);
+        Logger lifecycleLogger = (Logger) LoggerFactory.getLogger(GatewayDrainLifecycle.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        lifecycleLogger.addAppender(appender);
+        try {
+            lifecycle.stop();
+            assertFalse(lifecycle.isRunning());
+            assertTrue(GatewayRuntimeMetrics.isDraining());
+            assertEquals(DrainState.DRAINED, coordinator.snapshot().getState());
+            assertTrue(appender.list.stream().anyMatch(event -> {
+                String message = event.getFormattedMessage();
+                return message.contains("inflightRequests=")
+                        && message.contains("activeSseStreams=")
+                        && message.contains("activeWebSocketStreams=");
+            }));
+        } finally {
+            lifecycleLogger.detachAppender(appender);
+        }
 
         // Calling start() on an already shutdown-drained instance must not reopen the gate or flip metrics back.
         lifecycle.start();

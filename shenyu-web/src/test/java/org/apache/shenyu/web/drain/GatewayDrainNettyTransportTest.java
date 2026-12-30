@@ -54,6 +54,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BiFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -90,6 +91,15 @@ public final class GatewayDrainNettyTransportTest {
 
     @Test
     public void testCommittedSseExpiryAbortsConnectionInsteadOfCleanCompletion() throws Exception {
+        assertCommittedSseExpiryAbortsStream(HttpProtocol.HTTP11);
+    }
+
+    @Test
+    public void testCommittedH2cSseExpiryAbortsStreamInsteadOfCleanCompletion() throws Exception {
+        assertCommittedSseExpiryAbortsStream(HttpProtocol.H2C);
+    }
+
+    private void assertCommittedSseExpiryAbortsStream(final HttpProtocol protocol) throws Exception {
         GatewayDrainCoordinator coordinator = new GatewayDrainCoordinator(200L);
         CountDownLatch chunkCommitted = new CountDownLatch(1);
         ShenyuWebHandler handler = new ShenyuWebHandler(
@@ -106,9 +116,10 @@ public final class GatewayDrainNettyTransportTest {
                 new ShenyuConfig(),
                 coordinator);
 
-        DisposableServer server = startServer(handler, HttpProtocol.HTTP11);
+        DisposableServer server = startServer(handler, protocol);
         try {
             Flux<String> bodyStream = HttpClient.create()
+                    .protocol(protocol)
                     .baseUrl("http://" + LOOPBACK + ":" + server.port())
                     .get()
                     .uri("/sse-committed")
@@ -127,10 +138,18 @@ public final class GatewayDrainNettyTransportTest {
                     .expectError()
                     .verify(Duration.ofSeconds(5));
 
+            awaitDrained(coordinator);
             assertEquals(DrainState.DRAINED, coordinator.snapshot().getState());
             assertEquals(DrainOutcome.EXPIRED, coordinator.snapshot().getOutcome());
         } finally {
             server.disposeNow();
+        }
+    }
+
+    private static void awaitDrained(final GatewayDrainCoordinator coordinator) {
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L);
+        while (coordinator.snapshot().getState() != DrainState.DRAINED && System.nanoTime() < deadlineNanos) {
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1L));
         }
     }
 

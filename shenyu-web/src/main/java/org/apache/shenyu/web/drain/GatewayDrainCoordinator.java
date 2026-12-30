@@ -141,15 +141,6 @@ public final class GatewayDrainCoordinator {
     }
 
     /**
-     * Get the configured drain deadline in milliseconds.
-     *
-     * @return deadline in milliseconds
-     */
-    public long getDeadlineMillis() {
-        return deadlineMillis;
-    }
-
-    /**
      * Capture a point-in-time snapshot of drain state and accounting counters.
      *
      * @return immutable drain snapshot

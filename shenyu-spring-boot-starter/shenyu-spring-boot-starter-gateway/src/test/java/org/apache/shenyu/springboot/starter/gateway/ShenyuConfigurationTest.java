@@ -208,7 +208,8 @@ public class ShenyuConfigurationTest {
         baseRunner().withPropertyValues("shenyu.drain.enabled=true", "shenyu.drain.deadline-millis=12000")
                 .run(context -> {
                     GatewayDrainCoordinator coordinator = context.getBean(GatewayDrainCoordinator.class);
-                    assertEquals(12_000L, coordinator.getDeadlineMillis());
+                    assertEquals(12_000L, context.getBean(ShenyuConfig.class).getDrain().getDeadlineMillis());
+                    assertTrue(coordinator.isServing());
                     assertNotNull(context.getBean("webHandler", ShenyuWebHandler.class));
                 });
     }
