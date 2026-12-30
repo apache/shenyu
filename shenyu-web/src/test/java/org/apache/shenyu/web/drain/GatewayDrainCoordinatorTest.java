@@ -233,6 +233,55 @@ public final class GatewayDrainCoordinatorTest {
         assertNull(coordinator.tryAdmit());
     }
 
+    @Test
+    public void testConcurrentMultiRequestDeadlineExpiryWithSlowCancellationCallback() throws Exception {
+        GatewayDrainCoordinator coordinator = new GatewayDrainCoordinator(50L);
+        int handleCount = 16;
+        CountDownLatch slowEntered = new CountDownLatch(1);
+        CountDownLatch releaseSlow = new CountDownLatch(1);
+        CountDownLatch anyFastDone = new CountDownLatch(1);
+        CountDownLatch fastDone = new CountDownLatch(handleCount - 1);
+        CountDownLatch allDone = new CountDownLatch(handleCount);
+
+        for (int i = 0; i < handleCount; i++) {
+            DrainHandle handle = coordinator.tryAdmit();
+            assertNotNull(handle);
+            boolean slow = i == 0;
+            handle.expiry().doOnError(GatewayDrainTimeoutException.class, error -> {
+                if (slow) {
+                    slowEntered.countDown();
+                    awaitLatch(releaseSlow);
+                }
+                handle.markExpired();
+                handle.release();
+                if (!slow) {
+                    anyFastDone.countDown();
+                    fastDone.countDown();
+                }
+                allDone.countDown();
+            }).subscribe(ignored -> { }, ignored -> { });
+        }
+
+        coordinator.startShutdownDrain();
+        try {
+            assertTrue(slowEntered.await(5L, TimeUnit.SECONDS), "Slow handle expiry should start");
+            if (Runtime.getRuntime().availableProcessors() > 1) {
+                assertTrue(anyFastDone.await(5L, TimeUnit.SECONDS),
+                        "At least one fast handle should expire and release while slow callback is blocked");
+            }
+        } finally {
+            releaseSlow.countDown();
+        }
+        assertTrue(fastDone.await(5L, TimeUnit.SECONDS), "Fast handles should expire and release promptly");
+        assertTrue(allDone.await(5L, TimeUnit.SECONDS), "All handles including slow callback should finish");
+
+        DrainSnapshot drained = coordinator.snapshot();
+        assertEquals(DrainState.DRAINED, drained.getState());
+        assertEquals(DrainOutcome.EXPIRED, drained.getOutcome());
+        assertEquals(handleCount, drained.getExpired());
+        assertEquals(0L, drained.getActive());
+    }
+
     private static void awaitLatch(final CountDownLatch latch) {
         try {
             latch.await();

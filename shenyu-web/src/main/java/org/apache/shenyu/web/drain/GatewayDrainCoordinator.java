@@ -204,7 +204,7 @@ public final class GatewayDrainCoordinator {
         Scheduler scheduler = Schedulers.parallel();
         for (DrainHandle handle : handles) {
             try {
-                // Dispatch each expiry independently so a slow cancellation callback cannot delay unrelated handles.
+                // Schedule expiry signals individually on the parallel pool (with inline fallback on rejection).
                 scheduler.schedule(() -> signalHandle(handle));
             } catch (RejectedExecutionException ex) {
                 signalHandle(handle);

@@ -225,7 +225,8 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
         // attempt must not discard the body that a later retry still needs. It is disposed when the
         // logical request terminates, which also releases the buffers accumulated so far.
         boolean ownsResponse = Objects.nonNull(idleTimeout) || exchange.getAttributes().containsKey(HttpRouteDeadline.REQUEST)
-                || exchange.getAttributes().containsKey(SharedHttpRequestDeadline.ATTRIBUTE);
+                || exchange.getAttributes().containsKey(SharedHttpRequestDeadline.ATTRIBUTE)
+                || HttpRouteResponseHeaders.isAdmissionOwned(exchange);
         Mono<Void> owned = ownsResponse
                 ? result.doFinally(signal -> {
                     if (exchange.getAttributes().remove(HttpRouteDeadline.ATTEMPT) instanceof HttpRouteDeadline attempt) {
@@ -294,7 +295,9 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
     static <T> Mono<T> withAttemptTimeout(final ServerWebExchange exchange, final Duration duration, final Supplier<Mono<T>> send) {
         HttpRouteDeadline request = exchange.getAttribute(HttpRouteDeadline.REQUEST);
         SharedHttpRequestDeadline shared = exchange.getAttribute(SharedHttpRequestDeadline.ATTRIBUTE);
-        if (Objects.isNull(request) && Objects.isNull(shared) && !exchange.getAttributes().containsKey(Constants.STREAM_IDLE_TIMEOUT)) {
+        if (Objects.isNull(request) && Objects.isNull(shared)
+                && !exchange.getAttributes().containsKey(Constants.STREAM_IDLE_TIMEOUT)
+                && !HttpRouteResponseHeaders.isAdmissionOwned(exchange)) {
             return limitHeaders(markLocalPoolRejection(send.get()), duration);
         }
         return Mono.deferContextual(context -> {

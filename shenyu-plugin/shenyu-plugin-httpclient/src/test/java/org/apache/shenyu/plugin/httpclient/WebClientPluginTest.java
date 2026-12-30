@@ -30,6 +30,7 @@ import org.apache.shenyu.plugin.httpclient.exception.ShenyuUpstreamStatusExcepti
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
+import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.utils.DeferredRequestHeader;
 import org.junit.jupiter.api.BeforeEach;
@@ -71,9 +72,11 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.ArgumentMatchers.any;
@@ -419,6 +422,39 @@ public final class WebClientPluginTest {
         StepVerifier.create(plugin.doRequest(exchange, "GET", URI.create("http://upstream.example/test"), Flux.empty()))
                 .expectNextCount(1).verifyComplete();
         assertEquals("original.example", captor.getValue().headers().getFirst(HttpHeaders.HOST));
+    }
+
+    @Test
+    public void testTimedOutAdmissionGuardBlocksResponseMetadataAndCancelsBody() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/test").build());
+        HttpRouteResponseHeaders guard = HttpRouteResponseHeaders.forAdmission();
+        exchange.getAttributes().put(HttpRouteResponseHeaders.ATTRIBUTE, guard);
+        exchange.getResponse().setStatusCode(HttpStatus.GATEWAY_TIMEOUT);
+        exchange.getResponse().getHeaders().set(HttpHeaders.CONNECTION, "close");
+
+        AtomicBoolean bodyCancelled = new AtomicBoolean();
+        Flux<DataBuffer> body = Flux.<DataBuffer>never().doOnCancel(() -> bodyCancelled.set(true));
+        ClientResponse response = ClientResponse.create(HttpStatus.OK)
+                .header(HttpHeaders.CONTENT_TYPE, MediaType.TEXT_PLAIN_VALUE)
+                .header("X-Upstream", "late")
+                .body(body)
+                .build();
+        when(exchangeFunction.exchange(captor.capture())).thenAnswer(invocation -> {
+            guard.restore(exchange);
+            exchange.getAttributes().remove(HttpRouteResponseHeaders.ATTRIBUTE, guard);
+            return Mono.just(response);
+        });
+
+        WebClientPlugin plugin = new WebClientPlugin(WebClient.builder().exchangeFunction(exchangeFunction).build(), Constants.BYTES_PER_MB);
+        StepVerifier.create(plugin.doRequest(exchange, "GET", URI.create("http://upstream.example/test"), Flux.empty()))
+                .verifyComplete();
+
+        assertTrue(bodyCancelled.get());
+        assertNull(exchange.getAttribute(Constants.CLIENT_RESPONSE_ATTR));
+        assertNull(exchange.getAttribute(Constants.CLIENT_RESPONSE_RESULT_TYPE));
+        assertEquals(HttpStatus.GATEWAY_TIMEOUT, exchange.getResponse().getStatusCode());
+        assertEquals("close", exchange.getResponse().getHeaders().getFirst(HttpHeaders.CONNECTION));
+        assertFalse(exchange.getResponse().getHeaders().containsKey("X-Upstream"));
     }
 
     private ServerWebExchange generateServerWebExchange() {

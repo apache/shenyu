@@ -39,6 +39,7 @@ import org.apache.shenyu.plugin.api.result.DefaultShenyuEntity;
 import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
 import org.apache.shenyu.plugin.api.result.ShenyuResultEnum;
+import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.cache.DivideEligibilityEvidence;
 import org.apache.shenyu.plugin.base.circuitbreaker.LocalPoolRejectionException;
@@ -881,6 +882,19 @@ public final class DividePluginTest {
         StepVerifier.create(dividePlugin.doExecute(boundaryExchange, chainUnder, selectorData, ruleData))
                 .expectSubscription().verifyComplete();
         verify(chainUnder, times(1)).execute(boundaryExchange);
+    }
+
+    @Test
+    void testAdmissionOwnedResponseHeadersSurviveDivideWithoutRequestTimeout() {
+        initMockInfo();
+        HttpRouteResponseHeaders admissionGuard = HttpRouteResponseHeaders.forAdmission();
+        exchange.getAttributes().put(HttpRouteResponseHeaders.ATTRIBUTE, admissionGuard);
+
+        StepVerifier.create(dividePlugin.doExecute(exchange, chain, selectorData, ruleData))
+                .expectSubscription().verifyComplete();
+
+        assertSame(admissionGuard, exchange.getAttribute(HttpRouteResponseHeaders.ATTRIBUTE));
+        assertTrue(HttpRouteResponseHeaders.isAdmissionOwned(exchange));
     }
 
     /**

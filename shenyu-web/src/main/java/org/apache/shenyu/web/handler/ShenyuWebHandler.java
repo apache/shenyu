@@ -222,16 +222,22 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
             if (Objects.isNull(handle)) {
                 return rejectDraining(exchange);
             }
+            HttpRouteResponseHeaders responseHeaders = HttpRouteResponseHeaders.forAdmission();
+            exchange.getAttributes().put(HttpRouteResponseHeaders.ATTRIBUTE, responseHeaders);
             try {
                 HttpHeaders gatewayHeaders = new HttpHeaders();
                 gatewayHeaders.addAll(exchange.getResponse().getHeaders());
                 return Mono.firstWithSignal(handle.expiry(), Mono.defer(() -> executeTracked(exchange)))
                         .onErrorResume(GatewayDrainTimeoutException.class, error -> {
                             handle.markExpired();
-                            return terminateExpired(exchange, gatewayHeaders, error);
+                            return terminateExpired(exchange, responseHeaders, gatewayHeaders, error);
                         })
-                        .doFinally(signalType -> handle.release());
+                        .doFinally(signalType -> {
+                            exchange.getAttributes().remove(HttpRouteResponseHeaders.ATTRIBUTE, responseHeaders);
+                            handle.release();
+                        });
             } catch (Throwable throwable) {
+                exchange.getAttributes().remove(HttpRouteResponseHeaders.ATTRIBUTE, responseHeaders);
                 handle.release();
                 throw throwable;
             }
@@ -261,19 +267,19 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
     }
 
     private Mono<Void> terminateExpired(final ServerWebExchange exchange,
+                                        final HttpRouteResponseHeaders responseHeaders,
                                         final HttpHeaders gatewayHeaders,
                                         final GatewayDrainTimeoutException error) {
         ServerHttpResponse response = exchange.getResponse();
         if (response.isCommitted()) {
             return Mono.error(error);
         }
-        // Stop late upstream callbacks from reapplying headers over the drain timeout response.
-        ((HttpRouteResponseHeaders) exchange.getAttributes()
-                .computeIfAbsent(HttpRouteResponseHeaders.ATTRIBUTE, key -> new HttpRouteResponseHeaders())).restore(exchange);
-        if (!response.setStatusCode(HttpStatus.GATEWAY_TIMEOUT)) {
-            return Mono.error(error);
-        }
         try {
+            // Stop late upstream callbacks from reapplying headers over the drain timeout response.
+            responseHeaders.restore(exchange);
+            if (response.isCommitted() || !response.setStatusCode(HttpStatus.GATEWAY_TIMEOUT)) {
+                return Mono.error(error);
+            }
             // Drop stale upstream response metadata so WebFluxResultUtils does not inherit upstream Content-Type while preserving custom ShenyuResult media types.
             exchange.getAttributes().remove(Constants.CLIENT_RESPONSE_ATTR);
             exchange.getAttributes().remove(Constants.ORIGINAL_RESPONSE_CONTENT_TYPE_ATTR);
@@ -282,11 +288,11 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
             response.getHeaders().putAll(gatewayHeaders);
             response.getHeaders().remove(HttpHeaders.CONTENT_TYPE);
             closeHttp1Connection(exchange);
+            Object result = ShenyuResultWrap.error(exchange, ShenyuResultEnum.GATEWAY_DRAIN_TIMEOUT);
+            return WebFluxResultUtils.result(exchange, result);
         } catch (UnsupportedOperationException ex) {
             return Mono.error(error);
         }
-        Object result = ShenyuResultWrap.error(exchange, ShenyuResultEnum.GATEWAY_DRAIN_TIMEOUT);
-        return WebFluxResultUtils.result(exchange, result);
     }
 
     private static void closeHttp1Connection(final ServerWebExchange exchange) {
@@ -357,15 +363,19 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
             return request;
         }
         SharedHttpRequestDeadline deadline = new SharedHttpRequestDeadline(exchange, httpRequestBudget.getTimeoutMillis());
-        HttpRouteResponseHeaders headers = new HttpRouteResponseHeaders();
-        exchange.getAttributes().put(HttpRouteResponseHeaders.ATTRIBUTE, headers);
+        HttpRouteResponseHeaders existingHeaders = exchange.getAttribute(HttpRouteResponseHeaders.ATTRIBUTE);
+        boolean ownsHeaders = !HttpRouteResponseHeaders.isAdmissionOwned(exchange);
+        HttpRouteResponseHeaders headers = ownsHeaders ? new HttpRouteResponseHeaders() : existingHeaders;
+        if (ownsHeaders) {
+            exchange.getAttributes().put(HttpRouteResponseHeaders.ATTRIBUTE, headers);
+        }
         exchange.getAttributes().put(SharedHttpRequestDeadline.ATTRIBUTE, deadline);
         return deadline.limit(request).doOnError(SharedHttpRequestDeadline.Expired.class, error -> {
             budgetExpirations.increment();
-            exchange.getAttributeOrDefault(HttpRouteResponseHeaders.ATTRIBUTE, headers).restore(exchange);
+            headers.restore(exchange);
         }).doFinally(signal -> {
-            if (exchange.getAttributes().remove(SharedHttpRequestDeadline.ATTRIBUTE, deadline)) {
-                exchange.getAttributes().remove(HttpRouteResponseHeaders.ATTRIBUTE);
+            if (exchange.getAttributes().remove(SharedHttpRequestDeadline.ATTRIBUTE, deadline) && ownsHeaders) {
+                exchange.getAttributes().remove(HttpRouteResponseHeaders.ATTRIBUTE, headers);
             }
         });
     }

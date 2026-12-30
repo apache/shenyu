@@ -65,6 +65,8 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BiFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -307,6 +309,155 @@ public final class ShenyuWebHandlerDrainTest {
         handler.handle(exchange).block();
         assertTrue(invoked.get());
         assertEquals(0L, GatewayRuntimeMetrics.getInFlightRequests());
+    }
+
+    @Test
+    public void testDefaultRouteAttachesAdmissionOwnedHeadersAndBlocksLateUpstreamApply() throws InterruptedException {
+        GatewayDrainCoordinator coordinator = new GatewayDrainCoordinator(100L);
+        final CountDownLatch insideApply = new CountDownLatch(1);
+        final CountDownLatch releaseApply = new CountDownLatch(1);
+        final CountDownLatch cancelled = new CountDownLatch(1);
+        AtomicReference<HttpRouteResponseHeaders> guardRef = new AtomicReference<>();
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/default"));
+        exchange.getResponse().getHeaders().set(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "https://cors.example");
+        final AtomicBoolean beforeCommitLookupBlocked = registerBeforeCommitLookupCheck(exchange);
+
+        ShenyuWebHandler handler = new ShenyuWebHandler(
+                List.of(plugin((ex, chain) -> {
+                    assertTrue(HttpRouteResponseHeaders.isAdmissionOwned(ex));
+                    guardRef.set(ex.getAttribute(HttpRouteResponseHeaders.ATTRIBUTE));
+                    return Mono.<Void>never().doOnCancel(cancelled::countDown);
+                })),
+                mock(ShenyuLoaderService.class),
+                new ShenyuConfig(),
+                coordinator);
+
+        final StepVerifier step = StepVerifier.create(handler.handle(exchange))
+                .expectComplete()
+                .verifyLater();
+        assertNotNull(guardRef.get());
+
+        AtomicReference<Throwable> upstreamFailure = new AtomicReference<>();
+        Thread upstreamThread = new Thread(() -> {
+            try {
+                HttpRouteResponseHeaders.apply(exchange, () -> {
+                    insideApply.countDown();
+                    try {
+                        releaseApply.await(5L, TimeUnit.SECONDS);
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                    }
+                    exchange.getResponse().setStatusCode(HttpStatus.OK);
+                    exchange.getResponse().getHeaders().set("X-Upstream", "first");
+                });
+            } catch (Throwable ex) {
+                upstreamFailure.set(ex);
+            }
+        });
+        upstreamThread.start();
+        assertTrue(insideApply.await(5L, TimeUnit.SECONDS));
+
+        coordinator.startShutdownDrain();
+        assertTrue(cancelled.await(5L, TimeUnit.SECONDS));
+        releaseApply.countDown();
+        upstreamThread.join(5_000L);
+        step.verify(Duration.ofSeconds(5));
+        awaitDrained(coordinator);
+
+        assertNull(upstreamFailure.get());
+        assertTrue(beforeCommitLookupBlocked.get());
+        assertEquals(HttpStatus.GATEWAY_TIMEOUT, exchange.getResponse().getStatusCode());
+        assertEquals("https://cors.example", exchange.getResponse().getHeaders().getFirst(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN));
+        assertNull(exchange.getResponse().getHeaders().getFirst("X-Upstream"));
+        assertNull(exchange.getAttribute(HttpRouteResponseHeaders.ATTRIBUTE));
+
+        // Second restore after drain must not overwrite drain headers.
+        String drainConnection = exchange.getResponse().getHeaders().getFirst(HttpHeaders.CONNECTION);
+        String drainContentType = exchange.getResponse().getHeaders().getFirst(HttpHeaders.CONTENT_TYPE);
+        guardRef.get().restore(exchange);
+        assertEquals(drainConnection, exchange.getResponse().getHeaders().getFirst(HttpHeaders.CONNECTION));
+        assertEquals(drainContentType, exchange.getResponse().getHeaders().getFirst(HttpHeaders.CONTENT_TYPE));
+
+        // A late callback holding the captured guard cannot mutate the 504 response even after attribute cleanup.
+        boolean lateApplied = HttpRouteResponseHeaders.apply(exchange, guardRef.get(), () -> {
+            exchange.getResponse().setStatusCode(HttpStatus.OK);
+            exchange.getResponse().getHeaders().set("X-Upstream", "late");
+        });
+        assertFalse(lateApplied);
+        assertEquals(HttpStatus.GATEWAY_TIMEOUT, exchange.getResponse().getStatusCode());
+        assertNull(exchange.getResponse().getHeaders().getFirst("X-Upstream"));
+    }
+
+    @Test
+    public void testSharedBudgetCancellationPreservesDrainResponseHeadersOwnership() {
+        final VirtualTimeScheduler scheduler = VirtualTimeScheduler.getOrSet();
+        GatewayDrainCoordinator coordinator = new GatewayDrainCoordinator(1_000L);
+        ShenyuConfig config = new ShenyuConfig();
+        config.getHttpRequestBudget().setPaths(Set.of("/budget-race"));
+        config.getHttpRequestBudget().setTimeoutMillis(10_000L);
+
+        AtomicReference<HttpRouteResponseHeaders> guardRef = new AtomicReference<>();
+        AtomicBoolean cancelledSawSameGuard = new AtomicBoolean();
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/budget-race"));
+        final AtomicBoolean beforeCommitLookupBlocked = registerBeforeCommitLookupCheck(exchange);
+
+        ShenyuWebHandler handler = new ShenyuWebHandler(
+                List.of(plugin((ex, chain) -> {
+                    assertNotNull(ex.getAttribute(SharedHttpRequestDeadline.ATTRIBUTE));
+                    assertTrue(HttpRouteResponseHeaders.isAdmissionOwned(ex));
+                    guardRef.set(ex.getAttribute(HttpRouteResponseHeaders.ATTRIBUTE));
+                    return Mono.<Void>never().doOnCancel(() ->
+                            cancelledSawSameGuard.set(ex.getAttribute(HttpRouteResponseHeaders.ATTRIBUTE) == guardRef.get()));
+                })),
+                mock(ShenyuLoaderService.class),
+                config,
+                coordinator);
+
+        final StepVerifier step = StepVerifier.create(handler.handle(exchange))
+                .expectComplete()
+                .verifyLater();
+        coordinator.startShutdownDrain();
+        scheduler.advanceTimeBy(Duration.ofSeconds(1));
+        step.verify(Duration.ofSeconds(2));
+        awaitDrained(coordinator);
+
+        assertTrue(cancelledSawSameGuard.get());
+        assertTrue(beforeCommitLookupBlocked.get());
+        assertEquals(HttpStatus.GATEWAY_TIMEOUT, exchange.getResponse().getStatusCode());
+        assertNull(exchange.getAttribute(HttpRouteResponseHeaders.ATTRIBUTE));
+        assertNotNull(guardRef.get());
+
+        // Even after doFinally removes the attribute, a late callback holding the captured guard is rejected.
+        AtomicBoolean lateApplied = new AtomicBoolean();
+        assertFalse(HttpRouteResponseHeaders.apply(exchange, guardRef.get(), () -> {
+            lateApplied.set(true);
+            exchange.getResponse().setStatusCode(HttpStatus.OK);
+        }));
+        assertFalse(lateApplied.get());
+        assertEquals(HttpStatus.GATEWAY_TIMEOUT, exchange.getResponse().getStatusCode());
+    }
+
+    private static AtomicBoolean registerBeforeCommitLookupCheck(final MockServerWebExchange exchange) {
+        AtomicBoolean blocked = new AtomicBoolean();
+        exchange.getResponse().beforeCommit(() -> {
+            AtomicBoolean applied = new AtomicBoolean();
+            HttpRouteResponseHeaders.apply(exchange, () -> {
+                applied.set(true);
+                exchange.getResponse().setStatusCode(HttpStatus.OK);
+                exchange.getResponse().getHeaders().set("X-Upstream", "before-commit");
+            });
+            blocked.set(!applied.get());
+            return Mono.empty();
+        });
+        return blocked;
+    }
+
+    private static void awaitDrained(final GatewayDrainCoordinator coordinator) {
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L);
+        while (coordinator.snapshot().getState() != DrainState.DRAINED && System.nanoTime() < deadlineNanos) {
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1L));
+        }
+        assertEquals(DrainState.DRAINED, coordinator.snapshot().getState());
     }
 
     private static ShenyuPlugin plugin(final BiFunction<ServerWebExchange, ShenyuPluginChain, Mono<Void>> delegate) {
