@@ -17,8 +17,6 @@
 
 package org.apache.shenyu.plugin.agent.gateway.remote;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -74,7 +72,7 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
 
     private static final int HTTP_TOO_MANY_REQUESTS = 429;
 
-    private static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final ObjectMapper JSON = RemoteMcpHttpSupport.JSON;
 
     private static final int MAX_IN_FLIGHT = 64;
 

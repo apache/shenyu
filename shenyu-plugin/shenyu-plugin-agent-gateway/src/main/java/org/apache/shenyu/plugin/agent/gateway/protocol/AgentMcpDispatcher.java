@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.agent.gateway.protocol;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -85,7 +86,7 @@ public final class AgentMcpDispatcher {
 
     private final String serverVersion;
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
 
     public AgentMcpDispatcher(final AgentToolRegistry registry, final String serverName, final String serverVersion) {
         this(registry, serverName, serverVersion, null);
