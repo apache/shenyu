@@ -1064,6 +1064,13 @@ content identifiers must match the original requested resource and are rewritten
 to the exposed identifier; conflicting or malformed results are refused. Local
 providers cannot occupy the reserved `mcp-resource:` namespace.
 
+Repeated variables must have identical values. Reads fail before calling a
+provider if the variable boundaries are ambiguous. For example, expanding
+`library://books/{category}/{title}` with a title containing `%2F` can produce
+the same namespaced URI as a different category and title. Use a single
+variable for values that can contain the encoded separator. A single variable
+still preserves `%2F` without decoding it into a path separator.
+
 The initial contract supports exact resources and simple named URI-template
 variables, not all RFC6570 operators, subscriptions, list-change notifications or
 completion. Names and identifiers must be unambiguous. Remote discovery consumes
