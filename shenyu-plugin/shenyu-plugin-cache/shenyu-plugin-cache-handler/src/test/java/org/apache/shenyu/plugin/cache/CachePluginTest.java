@@ -17,6 +17,10 @@
 
 package org.apache.shenyu.plugin.cache;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.netty.buffer.PooledByteBufAllocator;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -28,6 +32,7 @@ import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
+import org.apache.shenyu.plugin.cache.config.CacheConfig;
 import org.apache.shenyu.plugin.cache.handler.CachePluginDataHandler;
 import org.apache.shenyu.plugin.cache.memory.MemoryCache;
 import org.apache.shenyu.plugin.cache.utils.CacheUtils;
@@ -38,6 +43,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.io.buffer.NettyDataBuffer;
 import org.springframework.core.io.buffer.NettyDataBufferFactory;
@@ -52,6 +58,8 @@ import reactor.test.StepVerifier;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
+import java.util.Objects;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -147,39 +155,88 @@ public class CachePluginTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"throws", "fails", "hangs"})
+    @ValueSource(strings = {"throws", "fails", "hangs", "late"})
     public void testUnavailableCacheBackendDoesNotFailTheRequest(final String behavior) {
-        final MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/cache-backend-down").build());
         final ICache unavailable = mock(ICache.class);
-        final IllegalStateException failure = new IllegalStateException("backend is down");
-        if ("throws".equals(behavior)) {
-            when(unavailable.getData(any())).thenThrow(failure);
-        } else {
-            when(unavailable.getData(any())).thenReturn("hangs".equals(behavior) ? Mono.never() : Mono.error(failure));
-        }
-        when(unavailable.cacheData(any(), any(), anyLong())).thenReturn(Mono.error(failure));
-        final RuleData ruleData = new RuleData();
-        ruleData.setSelectorId("cache-backend-down-selector");
-        ruleData.setId("cache-backend-down-rule");
-        final String key = CacheKeyUtils.INST.getKey(ruleData);
-        CachePluginDataHandler.CACHED_HANDLE.get().cachedHandle(key, new CacheRuleHandle());
-        final SelectorData selectorData = new SelectorData();
-        selectorData.setId("cache-backend-down-selector");
-        final ShenyuPluginChain chain = mock(ShenyuPluginChain.class);
-        when(chain.execute(any())).thenAnswer(invocation -> {
-            final ServerWebExchange downstream = invocation.getArgument(0);
-            return downstream.getResponse().writeWith(Mono.just(
-                    downstream.getResponse().bufferFactory().wrap("body".getBytes(StandardCharsets.UTF_8))));
+        when(unavailable.getData(any())).thenAnswer(invocation -> switch (behavior) {
+            case "throws" -> throw new IllegalStateException("backend is down");
+            case "fails" -> Mono.error(new IllegalStateException("backend is down"));
+            case "late" -> Mono.delay(Duration.ofSeconds(4)).thenReturn(cachedPacket());
+            default -> Mono.never();
         });
+        Assertions.assertEquals("fresh", servedBody(new CachePlugin(), unavailable, null));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"3000, 2000, cached", "5000, 4000, cached", "500, 1000, fresh"})
+    public void testReadTimeoutDecidesHowLongTheRequestWaits(final int readTimeoutMillis, final long answerMillis, final String expected) {
+        final CacheConfig config = new CacheConfig();
+        config.setReadTimeoutMillis(readTimeoutMillis);
+        final ICache slow = mock(ICache.class);
+        when(slow.getData(any())).thenAnswer(invocation -> Mono.delay(Duration.ofMillis(answerMillis)).thenReturn(cachedPacket()));
+        Assertions.assertEquals(expected, servedBody(new CachePlugin(), slow, config));
+    }
+
+    @Test
+    public void testRepeatedReadFailuresWarnOnce() {
+        final CacheConfig config = new CacheConfig();
+        config.setReadTimeoutMillis(1500);
+        final ICache unavailable = mock(ICache.class);
+        when(unavailable.getData(any())).thenReturn(Mono.never());
+        final CachePlugin plugin = new CachePlugin();
+        final Logger logger = (Logger) LoggerFactory.getLogger(CachePlugin.class);
+        final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            for (int i = 0; i < 3; i++) {
+                Assertions.assertEquals("fresh", servedBody(plugin, unavailable, config));
+            }
+        } finally {
+            logger.detachAppender(appender);
+        }
+        final List<String> warnings = appender.list.stream().filter(event -> event.getLevel() == Level.WARN).map(ILoggingEvent::getFormattedMessage).toList();
+        Assertions.assertEquals(1, warnings.size());
+        Assertions.assertTrue(warnings.get(0).contains("readTimeoutMillis=1500"), warnings.get(0));
+    }
+
+    private static byte[] cachedPacket() {
+        final MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/cache-backend").build());
+        return CachedResponse.capture(exchange.getRequest(), exchange.getResponse(), "cached".getBytes(StandardCharsets.UTF_8)).orElseThrow().encode();
+    }
+
+    private static String servedBody(final CachePlugin plugin, final ICache cache, final CacheConfig config) {
+        when(cache.cacheData(any(), any(), anyLong())).thenReturn(Mono.just(true));
+        final MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/cache-backend").build());
+        final RuleData ruleData = new RuleData();
+        ruleData.setSelectorId("cache-backend-selector");
+        ruleData.setId("cache-backend-rule");
+        final String key = CacheKeyUtils.INST.getKey(ruleData);
+        final SelectorData selectorData = new SelectorData();
+        selectorData.setId("cache-backend-selector");
+        final ShenyuPluginChain chain = downstream -> downstream.getResponse().writeWith(Mono.just(
+                downstream.getResponse().bufferFactory().wrap("fresh".getBytes(StandardCharsets.UTF_8))));
+        final CacheConfig previous = Singleton.INST.get(CacheConfig.class);
+        CachePluginDataHandler.CACHED_HANDLE.get().cachedHandle(key, new CacheRuleHandle());
         try (MockedStatic<CacheUtils> cacheUtils = Mockito.mockStatic(CacheUtils.class, Mockito.CALLS_REAL_METHODS)) {
-            cacheUtils.when(CacheUtils::getCache).thenReturn(unavailable);
-            StepVerifier.withVirtualTime(() -> new CachePlugin().doExecute(exchange, chain, selectorData, ruleData))
-                    .thenAwait(Duration.ofSeconds(5))
+            cacheUtils.when(CacheUtils::getCache).thenReturn(cache);
+            publish(config);
+            StepVerifier.withVirtualTime(() -> plugin.doExecute(exchange, chain, selectorData, ruleData))
+                    .thenAwait(Duration.ofSeconds(10))
                     .expectComplete()
                     .verify(Duration.ofSeconds(10));
-            Assertions.assertEquals("body", exchange.getResponse().getBodyAsString().block());
         } finally {
+            publish(previous);
             CachePluginDataHandler.CACHED_HANDLE.get().removeHandle(key);
+        }
+        return exchange.getResponse().getBodyAsString().block();
+    }
+
+    private static void publish(final CacheConfig config) {
+        if (Objects.isNull(config)) {
+            Singleton.INST.remove(CacheConfig.class);
+        } else {
+            Singleton.INST.single(CacheConfig.class, config);
         }
     }
 

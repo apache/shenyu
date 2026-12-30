@@ -51,6 +51,8 @@ import reactor.util.annotation.NonNull;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -60,7 +62,9 @@ public class CachePlugin extends AbstractShenyuPlugin {
 
     private static final Logger LOG = LoggerFactory.getLogger(CachePlugin.class);
 
-    private static final Duration READ_TIMEOUT = Duration.ofSeconds(3);
+    private static final long WARN_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(1);
+
+    private final AtomicLong lastReadWarning = new AtomicLong(System.nanoTime() - WARN_INTERVAL_NANOS);
 
     private final CacheResourceLeases resourceLeases;
 
@@ -119,12 +123,13 @@ public class CachePlugin extends AbstractShenyuPlugin {
         if (Objects.isNull(request.cache())) {
             return fillCache(exchange, chain, request);
         }
+        final Duration readTimeout = CacheUtils.getReadTimeout();
         return Mono.defer(() -> request.cache().getData(request.key()))
                 // a Redis client that lost its connection reports an error only after a minute
-                .timeout(READ_TIMEOUT)
+                .timeout(readTimeout)
                 .onErrorResume(error -> {
                     // the upstream can still answer when the cache backend cannot
-                    LOG.warn("Failed to read response cache entry: {}", error.toString());
+                    logReadFailure(request.selectorId(), readTimeout, error);
                     return Mono.empty();
                 })
                 .map(CachedResponse::decode)
@@ -132,6 +137,17 @@ public class CachePlugin extends AbstractShenyuPlugin {
                 .flatMap(data -> data.filter(cached -> cached.matches(exchange.getRequest()))
                         .map(cached -> cached.writeTo(exchange.getResponse()))
                         .orElseGet(() -> fillCache(exchange, chain, request)));
+    }
+
+    private void logReadFailure(final String selectorId, final Duration readTimeout, final Throwable error) {
+        final long now = System.nanoTime();
+        final long last = lastReadWarning.get();
+        if (now - last >= WARN_INTERVAL_NANOS && lastReadWarning.compareAndSet(last, now)) {
+            LOG.warn("Failed to read the response cache of selector {} (readTimeoutMillis={}), calling the upstream instead. Repeats within a minute are logged at debug level: {}",
+                    selectorId, readTimeout.toMillis(), error.toString());
+        } else {
+            LOG.debug("Failed to read the response cache of selector {} (readTimeoutMillis={}), calling the upstream instead: {}", selectorId, readTimeout.toMillis(), error.toString());
+        }
     }
 
     private Mono<Void> fillCache(final ServerWebExchange exchange, final ShenyuPluginChain chain, final CacheRequest request) {

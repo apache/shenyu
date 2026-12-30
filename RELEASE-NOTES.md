@@ -189,6 +189,12 @@
   upstreams finish after followers have already given up and the burst is not
   collapsed. (#7932)
 
+- The cache plugin forwards a request to the upstream when the cache backend fails
+  or has not answered within `readTimeoutMillis` of the plugin configuration, 3000
+  by default. Previously the request failed with the error of the backend, for an
+  unreachable Redis after 60 seconds. Raise the value when reads from a healthy
+  backend can take longer than three seconds. (#9567)
+
 - Agent Gateway adds explicit local/remote resource lists, simple URI templates
   and reads, with independent `allowedResources`/trusted resource grants and
   server-namespaced remote identifiers. Remote resource discovery is disabled

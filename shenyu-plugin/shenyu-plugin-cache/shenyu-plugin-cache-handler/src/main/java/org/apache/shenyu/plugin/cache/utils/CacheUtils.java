@@ -22,9 +22,11 @@ import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.Singleton;
 import org.apache.shenyu.plugin.cache.ICache;
 import org.apache.shenyu.plugin.cache.cache.ResponseSingleFlight;
+import org.apache.shenyu.plugin.cache.config.CacheConfig;
 import org.springframework.web.server.ServerWebExchange;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Objects;
 
@@ -61,6 +63,16 @@ public final class CacheUtils {
      */
     public static String contentTypeKey(final ServerWebExchange exchange) {
         return String.join(KEY_JOIN_RULE, dataKey(exchange), CONTENT_TYPEKEY_SUFFIX);
+    }
+
+    /**
+     * How long a request waits for the cache backend before it calls the upstream.
+     *
+     * @return the configured read timeout, or the default without a plugin configuration
+     */
+    public static Duration getReadTimeout() {
+        CacheConfig config = Singleton.INST.get(CacheConfig.class);
+        return Duration.ofMillis(Objects.isNull(config) ? CacheConfig.DEFAULT_READ_TIMEOUT_MILLIS : config.getReadTimeoutMillis());
     }
 
     /**

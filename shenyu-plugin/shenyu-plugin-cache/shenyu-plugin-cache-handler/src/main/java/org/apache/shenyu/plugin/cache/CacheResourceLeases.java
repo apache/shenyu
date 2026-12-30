@@ -66,6 +66,7 @@ public final class CacheResourceLeases implements AutoCloseable {
 
     private static final String REDIS = "redis";
 
+    /** How long a new client may take to answer before it goes live. Independent of the read timeout of a request in {@link CacheConfig}. */
     private static final Duration VALIDATION_TIMEOUT = Duration.ofSeconds(3);
 
     private static final int DEFAULT_CLOSE_SECONDS = 5;
@@ -119,10 +120,13 @@ public final class CacheResourceLeases implements AutoCloseable {
             clear(ticket);
             return;
         }
-        CacheResourceLeaseConfig policy = CacheResourceLeaseConfig.parse(data.getConfig());
+        final CacheResourceLeaseConfig policy = CacheResourceLeaseConfig.parse(data.getConfig());
         CacheConfig config = GsonUtils.getInstance().fromJson(data.getConfig(), CacheConfig.class);
         if (Objects.isNull(config)) {
             return;
+        }
+        if (config.getReadTimeoutMillis() <= 0) {
+            throw new IllegalArgumentException("The readTimeoutMillis of the cache plugin must be positive");
         }
         config.setConfig(data.getConfig());
         if (Objects.nonNull(policy)) {

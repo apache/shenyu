@@ -54,6 +54,22 @@ The complete-response format uses a separate versioned key. Legacy body-only or
 body/Content-Type entries are not reused and expire according to their configured
 TTL. Invalid entries are treated as misses. No Redis key migration is required.
 
+A request waits at most `readTimeoutMillis` for the cache backend, 3000 by default.
+When the backend fails, or has not answered by then, the request is forwarded to
+the upstream as a cache miss, and a response that arrives later is dropped. The
+option belongs to the cache plugin configuration, next to `cacheType`, and also
+applies to selectors with their own cache:
+
+```json
+{"cacheType": "redis", "url": "127.0.0.1:6379", "readTimeoutMillis": 3000}
+```
+
+Raise it when a healthy backend can take longer than three seconds. A value above
+the command timeout of the Redis client, 60 seconds by default, leaves that timeout
+in charge. The value must be a positive integer; a configuration with another value
+is rejected and the previous one stays in use. The first failed read is logged as a
+warning, repeats within a minute at debug level.
+
 Routes that previously cached POST or other non-GET requests now call their
 upstream on every request. Body-sensitive response caching requires an explicit
 cache-key design before it can be enabled again.

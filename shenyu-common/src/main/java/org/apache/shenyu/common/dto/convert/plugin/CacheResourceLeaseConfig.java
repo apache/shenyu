@@ -123,6 +123,7 @@ public final class CacheResourceLeaseConfig {
                     -> value.isIntegralNumber() && value.canConvertToInt();
             case "singleFlightWaitTimeoutMillis", "singleFlightFillTimeoutMillis", "singleFlightMaxResponseBytes"
                     -> value.isIntegralNumber() && value.canConvertToLong();
+            case "readTimeoutMillis" -> value.isIntegralNumber() && value.canConvertToInt() && value.intValue() > 0;
             case "singleFlightEnabled" -> value.isBoolean();
             default -> false;
         };

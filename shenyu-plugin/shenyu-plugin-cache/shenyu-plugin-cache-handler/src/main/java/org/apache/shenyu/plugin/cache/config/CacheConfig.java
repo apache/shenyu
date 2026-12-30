@@ -25,6 +25,11 @@ import java.util.Objects;
 public class CacheConfig {
 
     /**
+     * the default of {@link #getReadTimeoutMillis()}, in milliseconds.
+     */
+    public static final int DEFAULT_READ_TIMEOUT_MILLIS = 3000;
+
+    /**
      * the type of config cache, default memory.
      */
     private String cacheType = "memory";
@@ -33,6 +38,11 @@ public class CacheConfig {
      * the origin config.
      */
     private String config;
+
+    /**
+     * how long a request waits for the cache backend before it calls the upstream, in milliseconds.
+     */
+    private int readTimeoutMillis = DEFAULT_READ_TIMEOUT_MILLIS;
 
     /**
      * whether concurrent misses on one key share a single upstream fill, off by default.
@@ -94,6 +104,24 @@ public class CacheConfig {
      */
     public void setConfig(final String config) {
         this.config = config;
+    }
+
+    /**
+     * Get how long a request waits for the cache backend before it calls the upstream.
+     *
+     * @return the read timeout in milliseconds
+     */
+    public int getReadTimeoutMillis() {
+        return readTimeoutMillis;
+    }
+
+    /**
+     * Set how long a request waits for the cache backend before it calls the upstream.
+     *
+     * @param readTimeoutMillis the read timeout in milliseconds, must be positive
+     */
+    public void setReadTimeoutMillis(final int readTimeoutMillis) {
+        this.readTimeoutMillis = readTimeoutMillis;
     }
 
     /**

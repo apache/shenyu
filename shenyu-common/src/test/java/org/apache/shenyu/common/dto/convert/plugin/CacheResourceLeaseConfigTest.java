@@ -52,12 +52,14 @@ class CacheResourceLeaseConfigTest {
         assertEquals("v1", config.getCredentialVersion());
         assertFalse(config.isRevokePrevious());
         assertTrue(CacheResourceLeaseConfig.parse(source.replace("\"v1\"", "\"v1\",\"revokePrevious\":true")).isRevokePrevious());
+        assertEquals("east", CacheResourceLeaseConfig.parse(source.replace("\"mode\"", "\"readTimeoutMillis\":1500,\"mode\"")).getSecurityScope());
         assertEquals(ConfigurationValidation.Status.VALID, validate(source));
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"\"tls\":true", "\"ssl\":false", "\"url\":\"redis://secret@host:1234\"", "\"url\":\"rediss://host:1234\"",
         "\"url\":\"host:70000\"", "\"url\":\"one;two\"", "\"mode\":\"unsupported\"", "\"mode\":\"sentinel\"", "\"unknownField\":1",
+        "\"readTimeoutMillis\":0", "\"readTimeoutMillis\":3000000000", "\"readTimeoutMillis\":\"3000\"",
         "\"password\":{}", "\"mode\":null", "\"maxActive\":\"8\"", "\"singleFlightEnabled\":1", "\"url\":123"})
     void rejectsUnsupportedTransportOrAmbiguousRedisFields(final String setting) {
         String prefix = setting.startsWith("\"url\"") ? "" : "\"url\":\"host\",";
