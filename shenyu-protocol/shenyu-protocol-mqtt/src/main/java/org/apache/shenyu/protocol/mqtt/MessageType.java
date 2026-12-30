@@ -94,6 +94,11 @@ public class MessageType implements AbstractMessageType {
     }
 
     @Override
+    public void pubRec(final ChannelHandlerContext ctx, final MqttMessage msg) {
+        new PubRec().pubRec(ctx, msg);
+    }
+
+    @Override
     public void pubRel(final ChannelHandlerContext ctx, final MqttMessage msg) {
         //// todo polymorphism pubRel
         new PubRel().pubRel(ctx, msg);

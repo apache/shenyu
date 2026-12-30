@@ -67,6 +67,11 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
     private static final Logger LOG = LoggerFactory.getLogger(ShenyuWebHandler.class);
 
     /**
+     * Bounds how often a request re-reads the plugin snapshot when a class loader retires mid-acquisition.
+     */
+    private static final int LEASE_RETRY_ATTEMPTS = 8;
+
+    /**
      * Legacy enabled plugin chain snapshot kept synchronized with {@link #pluginCatalog}.
      */
     private volatile List<ShenyuPlugin> plugins;
@@ -204,9 +209,9 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
         if (ResponseCachePolicy.requiresOrigin(exchange.getRequest())) {
             exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
         }
-        List<ShenyuPlugin> snapshot = plugins;
-        PluginExecutionLease lease = pluginCatalog.acquireExecutionLease(snapshot);
-        Mono<Void> execute = revisions.execute(exchange, () -> new DefaultShenyuPluginChain(snapshot, this::warnCacheBypassOnce, null).execute(exchange));
+        ExecutableSnapshot executable = acquireExecutableSnapshot();
+        Mono<Void> execute = revisions.execute(exchange,
+                () -> new DefaultShenyuPluginChain(executable.plugins(), this::warnCacheBypassOnce, null).execute(exchange));
         if (scheduled) {
             execute = execute.subscribeOn(scheduler);
         }
@@ -214,9 +219,29 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
             try {
                 after(exchange);
             } finally {
-                lease.close();
+                executable.lease().close();
             }
         });
+    }
+
+    /**
+     * Reads the current plugin snapshot and leases its class loaders as one logical operation,
+     * retrying with a fresh snapshot when a loader was retired between the two steps.
+     *
+     * @return a plugin snapshot pinned by its execution lease
+     */
+    private ExecutableSnapshot acquireExecutableSnapshot() {
+        IllegalStateException lastRetired = null;
+        for (int attempt = 0; attempt < LEASE_RETRY_ATTEMPTS; attempt++) {
+            List<ShenyuPlugin> candidate = plugins;
+            try {
+                return new ExecutableSnapshot(candidate, pluginCatalog.acquireExecutionLease(candidate));
+            } catch (IllegalStateException retiredLoader) {
+                lastRetired = retiredLoader;
+                LOG.debug("Retrying plugin execution lease for a retired class loader, attempt {}", attempt + 1);
+            }
+        }
+        throw lastRetired;
     }
 
     private void registerSseTracking(final ServerWebExchange exchange, final RequestMetricState state) {
@@ -502,6 +527,15 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
                 GatewayRuntimeMetrics.decrementSseStreams();
             }
         }
+    }
+
+    /**
+     * A plugin snapshot paired with the execution lease pinning its extension class loaders.
+     *
+     * @param plugins enabled plugins in chain order
+     * @param lease   execution lease to release when the request terminates
+     */
+    private record ExecutableSnapshot(List<ShenyuPlugin> plugins, PluginExecutionLease lease) {
     }
 
 }

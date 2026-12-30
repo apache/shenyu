@@ -345,6 +345,55 @@ public final class NettyHttpClientPluginTest {
         }
     }
 
+    @ParameterizedTest
+    @CsvSource({"false, *, , https://frontend.example, true", "true, *, , https://frontend.example, true",
+            "false, *, false, https://frontend.example, true", "true, *, false, https://frontend.example, true",
+            "false, https://frontend.example, false, https://frontend.example, false", "true, https://other.example, true, https://other.example, true"})
+    void testAnyOriginOfTheUpstreamKeepsTheOriginOfTheGateway(final boolean decorated, final String upstreamOrigin, final String upstreamCredentials,
+                                                              final String expectedOrigin, final String expectedCredentials) {
+        DisposableServer upstream = HttpServer.create().host("127.0.0.1").port(0)
+                .handle((request, response) -> {
+                    response.header(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, upstreamOrigin);
+                    response.header(HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS, "*");
+                    response.header(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS, "X-Upstream");
+                    if (Objects.nonNull(upstreamCredentials)) {
+                        response.header(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, upstreamCredentials);
+                    }
+                    return response.send();
+                })
+                .bindNow();
+        AtomicReference<Throwable> handlerFailure = new AtomicReference<>();
+        DisposableServer gateway = HttpServer.create().host("127.0.0.1").port(0)
+                .handle(new ReactorHttpHandlerAdapter((request, response) -> {
+                    // what CrossFilter does for an allowed origin
+                    response.getHeaders().set(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "https://frontend.example");
+                    response.getHeaders().set(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS, "true");
+                    response.getHeaders().set(HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS, "GET,POST");
+                    // the headers are copied natively unless the response is decorated
+                    ServerHttpResponse target = decorated ? new ServerHttpResponseDecorator(response) : response;
+                    ServerWebExchange exchange = generateServerWebExchange().mutate().response(target).build();
+                    return nettyHttpClientPlugin.doRequest(exchange, "GET", URI.create("http://127.0.0.1:" + upstream.port() + "/test"), Flux.empty())
+                            .then(Mono.defer(response::setComplete))
+                            .doOnError(handlerFailure::set);
+                })).bindNow();
+        try {
+            HttpClient.create().get().uri("http://127.0.0.1:" + gateway.port() + "/test")
+                    .responseSingle((response, body) -> {
+                        assertEquals(200, response.status().code(), String.valueOf(handlerFailure.get()));
+                        assertEquals(List.of(expectedOrigin), response.responseHeaders().getAll(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN));
+                        assertEquals(List.of(expectedCredentials), response.responseHeaders().getAll(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS));
+                        assertEquals(List.of("*".equals(upstreamOrigin) ? "GET,POST" : "*"), response.responseHeaders().getAll(HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS));
+                        // the gateway has not set this one
+                        assertEquals(List.of("X-Upstream"), response.responseHeaders().getAll(HttpHeaders.ACCESS_CONTROL_EXPOSE_HEADERS));
+                        return body.then();
+                    }).block(java.time.Duration.ofSeconds(5));
+            assertNull(handlerFailure.get());
+        } finally {
+            gateway.disposeNow();
+            upstream.disposeNow();
+        }
+    }
+
     @Test
     void testRepeatedDoRequestIsIdempotentForGatewayAndUpstreamCookies() {
         AtomicInteger call = new AtomicInteger();

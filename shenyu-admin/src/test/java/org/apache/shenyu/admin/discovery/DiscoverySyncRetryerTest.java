@@ -30,6 +30,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -60,6 +61,26 @@ class DiscoverySyncRetryerTest {
     @AfterEach
     void tearDown() {
         retryer.close();
+    }
+
+    @Test
+    void testStartupScanRetriesWhenDatabaseIsUnavailable() {
+        retryer.recover(() -> {
+            throw new DataAccessResourceFailureException("database is down");
+        }, false);
+        assertEquals(10, takeScheduledDelay());
+    }
+
+    @Test
+    void testClusterRecoveryRunsOffTheElectionThread() throws InterruptedException {
+        Thread election = Thread.currentThread();
+        CountDownLatch recovered = new CountDownLatch(1);
+        retryer.recover(() -> {
+            if (Thread.currentThread() != election) {
+                recovered.countDown();
+            }
+        }, true);
+        assertTrue(recovered.await(5, TimeUnit.SECONDS));
     }
 
     @Test
@@ -142,6 +163,17 @@ class DiscoverySyncRetryerTest {
         assertEquals(Collections.singletonList("healthy"), retry());
         assertEquals(1, scheduledRetries().getQueue().size());
         assertEquals(Collections.singletonList("late"), retry());
+    }
+
+    @Test
+    void testRetryNowRetriesOnlyTheSelectedDiscoveryImmediately() throws InterruptedException {
+        retryer.retryLater(Arrays.asList("busy", "healthy"));
+        takeScheduledDelay();
+        CountDownLatch retryStarted = new CountDownLatch(1);
+        duringRetry = retryStarted::countDown;
+        retryer.retryNow("busy");
+        assertTrue(retryStarted.await(1, TimeUnit.SECONDS));
+        assertEquals(Collections.singletonList("busy"), synchronizedIds);
     }
 
     @Test

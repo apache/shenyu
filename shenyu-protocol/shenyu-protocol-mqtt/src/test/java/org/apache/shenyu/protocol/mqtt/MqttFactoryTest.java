@@ -52,6 +52,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -151,6 +152,31 @@ public final class MqttFactoryTest {
     @Test
     public void pingReqBeforeConnectShouldBeDispatchedAndCloseChannel() {
         assertDispatchedMessageClosesChannel(new MqttMessage(fixedHeader(MqttMessageType.PINGREQ)));
+    }
+
+    @Test
+    public void pubRecBeforeConnectShouldBeDispatchedAndCloseChannel() {
+        assertDispatchedMessageClosesChannel(new MqttMessage(fixedHeader(MqttMessageType.PUBREC), MqttMessageIdVariableHeader.from(1)));
+    }
+
+    /**
+     * A subscriber may deliver a QoS 2 message to its application only after the PUBREL.
+     */
+    @Test
+    public void pubRecShouldBeAnsweredWithPubRel() {
+        EmbeddedChannel channel = new EmbeddedChannel(new ChannelInboundHandlerAdapter());
+        ChannelHandlerContext ctx = channel.pipeline().lastContext();
+        new MqttFactory(connectMessage(), ctx).connect();
+        assertNotNull(channel.readOutbound());
+
+        new MqttFactory(new MqttMessage(fixedHeader(MqttMessageType.PUBREC), MqttMessageIdVariableHeader.from(7)), ctx).connect();
+
+        MqttMessage pubRel = channel.readOutbound();
+        assertNotNull(pubRel);
+        assertEquals(MqttMessageType.PUBREL, pubRel.fixedHeader().messageType());
+        assertEquals(MqttQoS.AT_LEAST_ONCE, pubRel.fixedHeader().qosLevel());
+        assertEquals(7, ((MqttMessageIdVariableHeader) pubRel.variableHeader()).messageId());
+        channel.finishAndReleaseAll();
     }
 
     @Test

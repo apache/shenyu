@@ -22,17 +22,20 @@ import io.kubernetes.client.extended.controller.reconciler.Result;
 import io.kubernetes.client.informer.SharedIndexInformer;
 import io.kubernetes.client.informer.cache.Indexer;
 import io.kubernetes.client.openapi.ApiClient;
+import io.kubernetes.client.openapi.models.CoreV1EndpointPort;
+import io.kubernetes.client.openapi.models.V1EndpointAddress;
+import io.kubernetes.client.openapi.models.V1EndpointSubsetBuilder;
 import io.kubernetes.client.openapi.models.V1Endpoints;
+import io.kubernetes.client.openapi.models.V1EndpointsBuilder;
+import io.kubernetes.client.openapi.models.V1HTTPIngressPathBuilder;
 import io.kubernetes.client.openapi.models.V1Ingress;
-import io.kubernetes.client.openapi.models.V1Secret;
-import io.kubernetes.client.openapi.models.V1Service;
+import io.kubernetes.client.openapi.models.V1IngressBuilder;
 import io.kubernetes.client.openapi.models.V1IngressRule;
 import io.kubernetes.client.openapi.models.V1IngressRuleBuilder;
-import io.kubernetes.client.openapi.models.V1HTTPIngressPathBuilder;
-import io.kubernetes.client.openapi.models.V1IngressBuilder;
-import io.kubernetes.client.openapi.models.V1EndpointsBuilder;
-import io.kubernetes.client.openapi.models.V1EndpointSubsetBuilder;
-import io.kubernetes.client.openapi.models.V1EndpointAddress;
+import io.kubernetes.client.openapi.models.V1Secret;
+import io.kubernetes.client.openapi.models.V1Service;
+import io.kubernetes.client.openapi.models.V1ServiceBuilder;
+import io.kubernetes.client.openapi.models.V1ServicePort;
 import org.apache.shenyu.common.config.ssl.ShenyuSniAsyncMapping;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.PluginEnum;
@@ -107,11 +110,20 @@ public final class DivideIngressReconcilerTest {
         when(ingressIndexer.getByKey("mockedNamespace/mockedIngress")).thenReturn(mockedIngress);
         when(ingressInformer.getIndexer()).thenReturn(ingressIndexer);
 
-        // mock endpointsLister
+        // mock serviceLister and endpointsLister
+        Indexer<V1Service> serviceIndexer = mock(Indexer.class);
+        when(serviceIndexer.getByKey("mockedNamespace/testService")).thenReturn(new V1ServiceBuilder()
+                .withNewMetadata().withNamespace("mockedNamespace").withName("testService").endMetadata()
+                .withNewSpec().withPorts(new V1ServicePort().name("http").port(8189).protocol("TCP")).endSpec()
+                .build());
+        when(serviceInformer.getIndexer()).thenReturn(serviceIndexer);
         Indexer<V1Endpoints> endpointsIndexer = mock(Indexer.class);
         V1Endpoints mockedEndpoints = new V1EndpointsBuilder().withKind("Endpoints")
                 .withNewMetadata().withNamespace("mockedNamespace").withName("testService").endMetadata()
-                .withSubsets(new V1EndpointSubsetBuilder().withAddresses(new V1EndpointAddress().ip("127.0.0.1")).build())
+                .withSubsets(new V1EndpointSubsetBuilder()
+                        .withAddresses(new V1EndpointAddress().ip("127.0.0.1"))
+                        .withPorts(new CoreV1EndpointPort().name("http").port(8189).protocol("TCP"))
+                        .build())
                 .build();
         when(endpointsIndexer.getByKey("mockedNamespace/testService")).thenReturn(mockedEndpoints);
         when(endpointsInformer.getIndexer()).thenReturn(endpointsIndexer);

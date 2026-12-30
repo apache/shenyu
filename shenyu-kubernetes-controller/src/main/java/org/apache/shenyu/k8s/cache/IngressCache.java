@@ -80,6 +80,6 @@ public final class IngressCache implements K8sResourceCache<V1Ingress> {
     }
 
     private String getKey(final String namespace, final String name) {
-        return String.format("%s-%s", namespace, name);
+        return namespace + "/" + name;
     }
 }

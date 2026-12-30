@@ -63,6 +63,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionSynchronizationUtils;
 
 import java.lang.reflect.Field;
+import java.net.URI;
 import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -394,6 +395,50 @@ public class DefaultDiscoveryProcessorTest {
         assertEquals(watched.getWeight(), upstream.getWeight());
         assertEquals(watched.getProps(), upstream.getProps());
         assertEquals(watched.getNamespaceId(), upstream.getNamespaceId());
+    }
+
+    @Test
+    public void testFetchAllKeepsTheProtocolOfAnExistingRow() {
+        final InstanceEntity secure = InstanceEntity.builder().host("10.0.0.1").port(8443).uri(URI.create("https://10.0.0.1:8443")).build();
+        when(shenyuDiscoveryService.selectInstances(anyString())).thenReturn(List.of(secure));
+        final DiscoveryUpstreamDO existing = new DiscoveryUpstreamDO();
+        existing.setUpstreamUrl("10.0.0.1:8443");
+        existing.setProtocol("http://");
+        when(discoveryUpstreamMapper.selectByDiscoveryHandlerId("handler-id")).thenReturn(List.of(existing));
+        final DiscoveryHandlerDTO handler = new DiscoveryHandlerDTO();
+        handler.setId("handler-id");
+        handler.setDiscoveryId("id");
+        final ProxySelectorDTO selector = new ProxySelectorDTO();
+        selector.setId("selector-id");
+        selector.setNamespaceId("namespace-id");
+
+        defaultDiscoveryProcessor.fetchAll(handler, selector);
+
+        verify(discoveryUpstreamMapper, never()).insert(any());
+        verify(discoveryUpstreamMapper, never()).update(any());
+        verify(discoveryUpstreamMapper, never()).updateSelective(any());
+        verify(discoveryUpstreamMapper, never()).deleteByIds(any());
+    }
+
+    @Test
+    public void testFetchAllStoresTheProtocolOfTheInstance() {
+        final InstanceEntity secure = InstanceEntity.builder().host("10.0.0.1").port(8443).uri(URI.create("https://10.0.0.1:8443")).build();
+        final InstanceEntity plain = InstanceEntity.builder().host("10.0.0.2").port(8080).uri(URI.create("http://10.0.0.2:8080")).build();
+        when(shenyuDiscoveryService.selectInstances(anyString())).thenReturn(List.of(secure, plain));
+        when(discoveryUpstreamMapper.selectByDiscoveryHandlerId("handler-id")).thenReturn(Collections.emptyList());
+        final DiscoveryHandlerDTO handler = new DiscoveryHandlerDTO();
+        handler.setId("handler-id");
+        handler.setDiscoveryId("id");
+        final ProxySelectorDTO selector = new ProxySelectorDTO();
+        selector.setId("selector-id");
+        selector.setNamespaceId("namespace-id");
+
+        defaultDiscoveryProcessor.fetchAll(handler, selector);
+
+        final ArgumentCaptor<DiscoveryUpstreamDO> rows = ArgumentCaptor.forClass(DiscoveryUpstreamDO.class);
+        verify(discoveryUpstreamMapper, times(2)).insert(rows.capture());
+        assertEquals(Map.of("10.0.0.1:8443", "https://", "10.0.0.2:8080", "http://"), rows.getAllValues().stream()
+                .collect(Collectors.toMap(DiscoveryUpstreamDO::getUpstreamUrl, DiscoveryUpstreamDO::getProtocol)));
     }
 
     @Test
