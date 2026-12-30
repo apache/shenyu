@@ -29,7 +29,8 @@ import org.apache.shenyu.register.client.http.HttpClientRegisterRepository;
 import org.apache.shenyu.register.common.config.ShenyuClientConfig;
 import org.apache.shenyu.register.common.config.ShenyuDiscoveryConfig;
 import org.apache.shenyu.springboot.starter.client.common.config.ShenyuClientCommonBeanConfiguration;
-import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.autoconfigure.AutoConfigureAfter;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -41,9 +42,11 @@ import java.util.Objects;
 import java.util.Optional;
 
 @Configuration
-@ConditionalOnBean(ClientRegisterConfig.class)
-@ImportAutoConfiguration(ShenyuClientCommonBeanConfiguration.class)
+@AutoConfigureAfter({ShenyuSpringMvcClientConfiguration.class, ShenyuClientCommonBeanConfiguration.class})
+@ConditionalOnBean(name = ShenyuSpringMvcDiscoveryConfiguration.SPRING_MVC_CLIENT_REGISTER_CONFIG)
 public class ShenyuSpringMvcDiscoveryConfiguration {
+
+    static final String SPRING_MVC_CLIENT_REGISTER_CONFIG = "springMvcClientRegisterConfig";
 
     @Resource
     private Environment environment;
@@ -62,7 +65,7 @@ public class ShenyuSpringMvcDiscoveryConfiguration {
     @ConditionalOnBean(ShenyuDiscoveryConfig.class)
     public ClientDiscoveryConfigRefreshedEventListener clientDiscoveryConfigRefreshedEventListener(final ShenyuDiscoveryConfig shenyuDiscoveryConfig,
                                                                                                    final HttpClientRegisterRepository httpClientRegisterRepository,
-                                                                                                   final ClientRegisterConfig clientRegisterConfig,
+                                                                                                   @Qualifier(SPRING_MVC_CLIENT_REGISTER_CONFIG) final ClientRegisterConfig clientRegisterConfig,
                                                                                                    final ShenyuClientConfig shenyuClientConfig) {
         return new ClientDiscoveryConfigRefreshedEventListener(shenyuDiscoveryConfig, httpClientRegisterRepository, clientRegisterConfig, PluginEnum.DIVIDE, shenyuClientConfig);
     }
@@ -79,7 +82,7 @@ public class ShenyuSpringMvcDiscoveryConfiguration {
     @ConditionalOnProperty(prefix = "shenyu.discovery", name = "register", matchIfMissing = false)
     @ConditionalOnBean(ShenyuDiscoveryConfig.class)
     @Primary
-    public InstanceRegisterListener instanceRegisterListener(final ClientRegisterConfig clientRegisterConfig,
+    public InstanceRegisterListener instanceRegisterListener(@Qualifier(SPRING_MVC_CLIENT_REGISTER_CONFIG) final ClientRegisterConfig clientRegisterConfig,
                                                              final ShenyuDiscoveryConfig shenyuDiscoveryConfig,
                                                              final ShenyuClientConfig shenyuClientConfig) {
         DiscoveryUpstreamData discoveryUpstreamData = new DiscoveryUpstreamData();
