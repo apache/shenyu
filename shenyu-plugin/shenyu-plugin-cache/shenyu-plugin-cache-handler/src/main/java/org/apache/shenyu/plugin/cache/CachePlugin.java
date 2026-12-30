@@ -47,12 +47,14 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 import reactor.util.annotation.NonNull;
+import reactor.util.context.Context;
 
 import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -64,7 +66,7 @@ public class CachePlugin extends AbstractShenyuPlugin {
 
     private static final long WARN_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(1);
 
-    private final AtomicLong lastReadWarning = new AtomicLong(System.nanoTime() - WARN_INTERVAL_NANOS);
+    private final ConcurrentMap<String, Long> lastReadWarnings = new ConcurrentHashMap<>();
 
     private final CacheResourceLeases resourceLeases;
 
@@ -112,11 +114,11 @@ public class CachePlugin extends AbstractShenyuPlugin {
         String owner = resourceLeases.selectedOwner(cacheUpstream);
         if (Objects.nonNull(owner)) {
             return resourceLeases.use(owner, selector.getNamespaceId(),
-                    lease -> lookup(exchange, chain, new CacheRequest(selectorId, responseKey, cacheRuleHandle, lease.resource().cache(), lease)),
+                    lease -> lookup(exchange, chain, new CacheRequest(selectorId, responseKey, cacheRuleHandle, lease.resource().cache(), lease, true)),
                     () -> chain.execute(exchange));
         }
         ICache cache = getCache(selectorId, cacheUpstream);
-        return lookup(exchange, chain, new CacheRequest(selectorId, responseKey, cacheRuleHandle, cache, null));
+        return lookup(exchange, chain, new CacheRequest(selectorId, responseKey, cacheRuleHandle, cache, null, true));
     }
 
     private Mono<Void> lookup(final ServerWebExchange exchange, final ShenyuPluginChain chain, final CacheRequest request) {
@@ -125,29 +127,36 @@ public class CachePlugin extends AbstractShenyuPlugin {
         }
         final Duration readTimeout = CacheUtils.getReadTimeout();
         return Mono.defer(() -> request.cache().getData(request.key()))
+                // a client without a connection keeps the read queued, it must not keep the exchange and its response as well
+                .contextWrite(ignored -> Context.empty())
+                .onTerminateDetach()
                 // a Redis client that lost its connection reports an error only after a minute
                 .timeout(readTimeout)
+                .map(packet -> new Lookup(CachedResponse.decode(packet), request))
+                .defaultIfEmpty(new Lookup(Optional.empty(), request))
                 .onErrorResume(error -> {
                     // the upstream can still answer when the cache backend cannot
                     logReadFailure(request.selectorId(), readTimeout, error);
-                    return Mono.empty();
+                    return Mono.just(new Lookup(Optional.empty(), request.withoutStore()));
                 })
-                .map(CachedResponse::decode)
-                .defaultIfEmpty(Optional.empty())
-                .flatMap(data -> data.filter(cached -> cached.matches(exchange.getRequest()))
+                .flatMap(found -> found.response().filter(cached -> cached.matches(exchange.getRequest()))
                         .map(cached -> cached.writeTo(exchange.getResponse()))
-                        .orElseGet(() -> fillCache(exchange, chain, request)));
+                        .orElseGet(() -> fillCache(exchange, chain, found.request())));
     }
 
     private void logReadFailure(final String selectorId, final Duration readTimeout, final Throwable error) {
-        final long now = System.nanoTime();
-        final long last = lastReadWarning.get();
-        if (now - last >= WARN_INTERVAL_NANOS && lastReadWarning.compareAndSet(last, now)) {
+        if (claimReadWarning(selectorId)) {
             LOG.warn("Failed to read the response cache of selector {} (readTimeoutMillis={}), calling the upstream instead. Repeats within a minute are logged at debug level: {}",
                     selectorId, readTimeout.toMillis(), error.toString());
         } else {
             LOG.debug("Failed to read the response cache of selector {} (readTimeoutMillis={}), calling the upstream instead: {}", selectorId, readTimeout.toMillis(), error.toString());
         }
+    }
+
+    private boolean claimReadWarning(final String selectorId) {
+        final long now = System.nanoTime();
+        final Long last = lastReadWarnings.putIfAbsent(selectorId, now);
+        return Objects.isNull(last) || now - last >= WARN_INTERVAL_NANOS && lastReadWarnings.replace(selectorId, last, now);
     }
 
     private Mono<Void> fillCache(final ServerWebExchange exchange, final ShenyuPluginChain chain, final CacheRequest request) {
@@ -210,13 +219,24 @@ public class CachePlugin extends AbstractShenyuPlugin {
         return Objects.isNull(selector) ? CacheUtils.getCache() : selector;
     }
 
-    private record CacheRequest(String selectorId, String key, CacheRuleHandle rule, ICache cache, Lease<CacheResourceLeases.Backend> lease) {
+    private record Lookup(Optional<CachedResponse> response, CacheRequest request) {
+    }
+
+    private record CacheRequest(String selectorId, String key, CacheRuleHandle rule, ICache cache, Lease<CacheResourceLeases.Backend> lease, boolean storable) {
+
+        CacheRequest withoutStore() {
+            return new CacheRequest(selectorId, key, rule, cache, lease, false);
+        }
 
         ResponseSingleFlight singleFlight() {
             return Objects.isNull(lease) ? CacheUtils.getSingleFlight() : lease.resource().singleFlight();
         }
 
         Mono<Boolean> store(final byte[] packet) {
+            if (!storable) {
+                // A client without a connection keeps every response it is asked to store until it reconnects.
+                return Mono.empty();
+            }
             if (Objects.nonNull(lease)) {
                 // Subscribe the child before the response releases its lease. Only the Redis work
                 // moves to the worker, so a queued fill is still charged to its original generation.
@@ -242,7 +262,7 @@ public class CachePlugin extends AbstractShenyuPlugin {
         CacheHttpResponse(final ServerWebExchange exchange,
                           final CacheRuleHandle cacheRuleHandle,
                           final String selectorId, final String responseKey) {
-            this(exchange, new CacheRequest(selectorId, responseKey, cacheRuleHandle, currentCache(selectorId), null), null);
+            this(exchange, new CacheRequest(selectorId, responseKey, cacheRuleHandle, currentCache(selectorId), null, true), null);
         }
 
         CacheHttpResponse(final ServerWebExchange exchange, final CacheRequest request, final ResponseSingleFlight.Fill fill) {

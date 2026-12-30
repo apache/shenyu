@@ -65,23 +65,40 @@ public class CachePluginDataHandlerReplacementTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"0", "-1", "3000000000", "\"soon\""})
+    @ValueSource(strings = {"0", "-1", "3000000000", "\"soon\"", "\"3000\"", "null"})
     public void handlerPluginRejectsAnUnusableReadTimeout(final String readTimeoutMillis) {
         final CachePluginDataHandler handler = new CachePluginDataHandler();
-        handler.handlerPlugin(memoryPlugin("250"));
+        handler.handlerPlugin(memoryPlugin("250", UUID.randomUUID()));
         final ICache working = CacheUtils.getCache();
         Assertions.assertEquals(Duration.ofMillis(250), CacheUtils.getReadTimeout());
 
-        Assertions.assertThrows(RuntimeException.class, () -> handler.handlerPlugin(memoryPlugin(readTimeoutMillis)));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> handler.handlerPlugin(memoryPlugin(readTimeoutMillis, UUID.randomUUID())));
 
         Assertions.assertSame(working, CacheUtils.getCache());
         Assertions.assertEquals(Duration.ofMillis(250), CacheUtils.getReadTimeout());
     }
 
-    private static PluginData memoryPlugin(final String readTimeoutMillis) {
+    @Test
+    public void aNewReadTimeoutKeepsTheCache() {
+        final CachePluginDataHandler handler = new CachePluginDataHandler();
+        final UUID probe = UUID.randomUUID();
+        handler.handlerPlugin(memoryPlugin("250", probe));
+        final ICache working = CacheUtils.getCache();
+
+        handler.handlerPlugin(memoryPlugin("750", probe));
+
+        Assertions.assertSame(working, CacheUtils.getCache());
+        Assertions.assertEquals(Duration.ofMillis(750), CacheUtils.getReadTimeout());
+
+        handler.handlerPlugin(memoryPlugin("750", UUID.randomUUID()));
+
+        Assertions.assertNotSame(working, CacheUtils.getCache());
+    }
+
+    private static PluginData memoryPlugin(final String readTimeoutMillis, final UUID probe) {
         final PluginData pluginData = new PluginData();
         pluginData.setEnabled(true);
-        pluginData.setConfig("{\"cacheType\":\"memory\",\"readTimeoutMillis\":" + readTimeoutMillis + ",\"probe\":\"" + UUID.randomUUID() + "\"}");
+        pluginData.setConfig("{\"cacheType\":\"memory\",\"readTimeoutMillis\":" + readTimeoutMillis + ",\"probe\":\"" + probe + "\"}");
         return pluginData;
     }
 }

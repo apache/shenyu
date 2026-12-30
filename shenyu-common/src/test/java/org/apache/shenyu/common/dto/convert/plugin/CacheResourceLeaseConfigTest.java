@@ -44,6 +44,24 @@ class CacheResourceLeaseConfigTest {
         assertNull(CacheResourceLeaseConfig.parse("{\"cacheType\":\"redis\",\"url\":\"localhost\"}"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-1", "3000000000", "1500.5", "null", "\"3000\"", "\"soon\"", "{}"})
+    void rejectsAnUnusableReadTimeoutOfALegacyCache(final String readTimeoutMillis) {
+        String source = "{\"cacheType\":\"memory\",\"password\":\"hidden\",\"readTimeoutMillis\":" + readTimeoutMillis + "}";
+        IllegalArgumentException invalid = assertThrows(IllegalArgumentException.class, () -> CacheResourceLeaseConfig.parse(source));
+        assertEquals("The readTimeoutMillis of the cache plugin must be a positive integer", invalid.getMessage());
+        ConfigurationValidation validation = ConfigurationContractRegistry.shared().validate("cache", ConfigurationScope.PLUGIN, "1", source);
+        assertEquals(ConfigurationValidation.Status.INVALID, validation.status());
+        assertEquals("readTimeoutMillis", validation.violations().get(0).path());
+    }
+
+    @Test
+    void acceptsAPositiveReadTimeoutOfALegacyCache() {
+        String source = "{\"cacheType\":\"memory\",\"readTimeoutMillis\":1500}";
+        assertNull(CacheResourceLeaseConfig.parse(source));
+        assertEquals(ConfigurationValidation.Status.VALID, validate(source));
+    }
+
     @Test
     void parsesRedisTopologyAndExplicitRevocation() {
         String source = "{\"cacheType\":\"redis\",\"mode\":\"sentinel\",\"master\":\"primary\",\"url\":\"[::1]:26379;other:26379\"," + LEASE + "}";

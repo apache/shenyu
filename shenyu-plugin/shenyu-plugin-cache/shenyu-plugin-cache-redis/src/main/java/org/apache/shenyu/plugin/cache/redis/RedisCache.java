@@ -40,6 +40,11 @@ public final class RedisCache implements ICache {
 
     private final LettuceConnectionFactory factory;
 
+    /**
+     * Opening the shared connection blocks. One worker does it for all waiting commands, a failed attempt is repeated by the next command.
+     */
+    private final Mono<Boolean> connected;
+
     public RedisCache(final RedisConfigProperties redisConfigProperties) {
         factory = new RedisConnectionFactory(redisConfigProperties).getLettuceConnectionFactory();
         boolean prepared = false;
@@ -51,6 +56,10 @@ public final class RedisCache implements ICache {
                 factory.destroy();
             }
         }
+        final ReactiveRedisConnectionFactory connectionFactory = factory;
+        connected = Mono.usingWhen(Mono.fromSupplier(connectionFactory::getReactiveConnection), connection -> Mono.just(Boolean.TRUE), ReactiveRedisConnection::closeLater)
+                .subscribeOn(Schedulers.boundedElastic())
+                .cache(ignored -> Duration.ofMillis(Long.MAX_VALUE), error -> Duration.ZERO, () -> Duration.ZERO);
     }
 
     /**
@@ -62,7 +71,7 @@ public final class RedisCache implements ICache {
      */
     @Override
     public Mono<Boolean> cacheData(final String key, final byte[] bytes, final long timeoutSeconds) {
-        return this.redisTemplate.opsForValue().set(key, bytes, Duration.ofSeconds(timeoutSeconds));
+        return connected.then(Mono.defer(() -> this.redisTemplate.opsForValue().set(key, bytes, Duration.ofSeconds(timeoutSeconds))));
     }
 
     /**
@@ -72,7 +81,7 @@ public final class RedisCache implements ICache {
      */
     @Override
     public Mono<Boolean> isExist(final String key) {
-        return this.redisTemplate.hasKey(key);
+        return connected.then(Mono.defer(() -> this.redisTemplate.hasKey(key)));
     }
 
     /**
@@ -82,7 +91,7 @@ public final class RedisCache implements ICache {
      */
     @Override
     public Mono<byte[]> getData(final String key) {
-        return this.redisTemplate.opsForValue().get(key);
+        return connected.then(Mono.defer(() -> this.redisTemplate.opsForValue().get(key)));
     }
 
     /**

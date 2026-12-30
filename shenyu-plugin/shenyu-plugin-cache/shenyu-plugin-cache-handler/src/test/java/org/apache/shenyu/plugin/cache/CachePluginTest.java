@@ -51,19 +51,26 @@ import org.springframework.http.MediaType;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.web.server.ServerWebExchange;
+import reactor.core.CoreSubscriber;
+import reactor.core.Scannable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Operators;
 import reactor.core.scheduler.Schedulers;
 import reactor.test.StepVerifier;
+import reactor.util.context.Context;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -165,6 +172,33 @@ public class CachePluginTest {
             default -> Mono.never();
         });
         Assertions.assertEquals("fresh", servedBody(new CachePlugin(), unavailable, null));
+        // the client may keep what it cannot write, a missing entry is stored by the next request that can read
+        verify(unavailable, never()).cacheData(any(), any(), anyLong());
+    }
+
+    @Test
+    public void testAnAbandonedReadDoesNotKeepTheExchange() {
+        final AtomicReference<CoreSubscriber<? super byte[]>> queued = new AtomicReference<>();
+        final ICache disconnected = mock(ICache.class);
+        when(disconnected.getData(any())).thenReturn(new Mono<>() {
+            @Override
+            public void subscribe(final CoreSubscriber<? super byte[]> actual) {
+                queued.set(actual);
+                actual.onSubscribe(Operators.emptySubscription());
+            }
+        });
+        Assertions.assertEquals("fresh", servedBody(new CachePlugin(), disconnected, null));
+        Assertions.assertTrue(queued.get().currentContext().isEmpty());
+        // only the operator that let go of the request is left
+        Assertions.assertEquals(1, Scannable.from(queued.get()).actuals().count());
+    }
+
+    @Test
+    public void testAMissIsStored() {
+        final ICache reachable = mock(ICache.class);
+        when(reachable.getData(any())).thenReturn(Mono.empty());
+        Assertions.assertEquals("fresh", servedBody(new CachePlugin(), reachable, null));
+        verify(reachable).cacheData(any(), any(), anyLong());
     }
 
     @ParameterizedTest
@@ -178,7 +212,7 @@ public class CachePluginTest {
     }
 
     @Test
-    public void testRepeatedReadFailuresWarnOnce() {
+    public void testRepeatedReadFailuresWarnOncePerSelector() {
         final CacheConfig config = new CacheConfig();
         config.setReadTimeoutMillis(1500);
         final ICache unavailable = mock(ICache.class);
@@ -190,14 +224,16 @@ public class CachePluginTest {
         logger.addAppender(appender);
         try {
             for (int i = 0; i < 3; i++) {
-                Assertions.assertEquals("fresh", servedBody(plugin, unavailable, config));
+                Assertions.assertEquals("fresh", servedBody(plugin, unavailable, config, "first-selector"));
+                Assertions.assertEquals("fresh", servedBody(plugin, unavailable, config, "second-selector"));
             }
         } finally {
             logger.detachAppender(appender);
         }
         final List<String> warnings = appender.list.stream().filter(event -> event.getLevel() == Level.WARN).map(ILoggingEvent::getFormattedMessage).toList();
-        Assertions.assertEquals(1, warnings.size());
-        Assertions.assertTrue(warnings.get(0).contains("readTimeoutMillis=1500"), warnings.get(0));
+        Assertions.assertEquals(2, warnings.size());
+        Assertions.assertTrue(warnings.get(0).contains("first-selector (readTimeoutMillis=1500)"), warnings.get(0));
+        Assertions.assertTrue(warnings.get(1).contains("second-selector (readTimeoutMillis=1500)"), warnings.get(1));
     }
 
     private static byte[] cachedPacket() {
@@ -206,14 +242,18 @@ public class CachePluginTest {
     }
 
     private static String servedBody(final CachePlugin plugin, final ICache cache, final CacheConfig config) {
+        return servedBody(plugin, cache, config, "cache-backend-selector");
+    }
+
+    private static String servedBody(final CachePlugin plugin, final ICache cache, final CacheConfig config, final String selectorId) {
         when(cache.cacheData(any(), any(), anyLong())).thenReturn(Mono.just(true));
         final MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/cache-backend").build());
         final RuleData ruleData = new RuleData();
-        ruleData.setSelectorId("cache-backend-selector");
+        ruleData.setSelectorId(selectorId);
         ruleData.setId("cache-backend-rule");
         final String key = CacheKeyUtils.INST.getKey(ruleData);
         final SelectorData selectorData = new SelectorData();
-        selectorData.setId("cache-backend-selector");
+        selectorData.setId(selectorId);
         final ShenyuPluginChain chain = downstream -> downstream.getResponse().writeWith(Mono.just(
                 downstream.getResponse().bufferFactory().wrap("fresh".getBytes(StandardCharsets.UTF_8))));
         final CacheConfig previous = Singleton.INST.get(CacheConfig.class);
@@ -221,7 +261,7 @@ public class CachePluginTest {
         try (MockedStatic<CacheUtils> cacheUtils = Mockito.mockStatic(CacheUtils.class, Mockito.CALLS_REAL_METHODS)) {
             cacheUtils.when(CacheUtils::getCache).thenReturn(cache);
             publish(config);
-            StepVerifier.withVirtualTime(() -> plugin.doExecute(exchange, chain, selectorData, ruleData))
+            StepVerifier.withVirtualTime(() -> plugin.doExecute(exchange, chain, selectorData, ruleData).contextWrite(Context.of(ServerWebExchange.class, exchange)))
                     .thenAwait(Duration.ofSeconds(10))
                     .expectComplete()
                     .verify(Duration.ofSeconds(10));

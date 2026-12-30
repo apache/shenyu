@@ -118,6 +118,8 @@ public final class NamespacePluginServiceTest {
         dto.setConfig("{\"cacheType\":\"redis\",\"password\":\"test-value\",\"resourceLease\":null}");
         ShenyuAdminException invalid = Assertions.assertThrows(ShenyuAdminException.class, () -> namespacePluginService.update(dto));
         Assertions.assertFalse(invalid.getMessage().contains("test-value"));
+        dto.setConfig("{\"cacheType\":\"redis\",\"url\":\"localhost:6379\",\"readTimeoutMillis\":0}");
+        Assertions.assertThrows(ShenyuAdminException.class, () -> namespacePluginService.update(dto));
         Mockito.verify(namespacePluginRelMapper, Mockito.never()).updateSelective(Mockito.any());
         Mockito.verifyNoInteractions(namespacePluginEventPublisher);
 

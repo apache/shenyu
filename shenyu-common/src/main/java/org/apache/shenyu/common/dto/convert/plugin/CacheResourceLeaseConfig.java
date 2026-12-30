@@ -43,6 +43,8 @@ public final class CacheResourceLeaseConfig {
 
     private static final String REVOKE = "revokePrevious";
 
+    private static final String READ_TIMEOUT = "readTimeoutMillis";
+
     private static final int MAX_PORT = 65535;
 
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z0-9_.:-]{1,128}");
@@ -75,6 +77,34 @@ public final class CacheResourceLeaseConfig {
         if (Objects.isNull(pluginConfig) || pluginConfig.isBlank()) {
             return null;
         }
+        CacheResourceLeaseConfig lease = parseLease(pluginConfig);
+        if (Objects.isNull(lease) && !hasValidReadTimeout(pluginConfig)) {
+            throw new IllegalArgumentException("The readTimeoutMillis of the cache plugin must be a positive integer");
+        }
+        return lease;
+    }
+
+    /**
+     * Whether the read timeout, an option of leased and legacy caches, is absent or a positive JSON integer.
+     * @param pluginConfig original synchronized configuration
+     * @return false only when the configuration contains another value for it
+     */
+    public static boolean hasValidReadTimeout(final String pluginConfig) {
+        final JsonElement root;
+        try {
+            root = GsonUtils.getGson().fromJson(pluginConfig, JsonElement.class);
+        } catch (JsonParseException ex) {
+            return true;
+        }
+        if (Objects.isNull(root) || !root.isJsonObject() || !root.getAsJsonObject().has(READ_TIMEOUT)) {
+            return true;
+        }
+        JsonElement value = root.getAsJsonObject().get(READ_TIMEOUT);
+        return value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber() && value.getAsString().matches("[0-9]{1,10}")
+                && value.getAsLong() > 0 && value.getAsLong() <= Integer.MAX_VALUE;
+    }
+
+    private static CacheResourceLeaseConfig parseLease(final String pluginConfig) {
         try {
             JsonElement legacy = GsonUtils.getGson().fromJson(pluginConfig, JsonElement.class);
             if (Objects.isNull(legacy) || !legacy.isJsonObject() || !legacy.getAsJsonObject().has(LEASE)) {
@@ -123,7 +153,7 @@ public final class CacheResourceLeaseConfig {
                     -> value.isIntegralNumber() && value.canConvertToInt();
             case "singleFlightWaitTimeoutMillis", "singleFlightFillTimeoutMillis", "singleFlightMaxResponseBytes"
                     -> value.isIntegralNumber() && value.canConvertToLong();
-            case "readTimeoutMillis" -> value.isIntegralNumber() && value.canConvertToInt() && value.intValue() > 0;
+            case READ_TIMEOUT -> value.isIntegralNumber() && value.canConvertToInt() && value.intValue() > 0;
             case "singleFlightEnabled" -> value.isBoolean();
             default -> false;
         };
