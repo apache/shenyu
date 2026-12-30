@@ -68,7 +68,7 @@ public class ConnectionContext {
      * @return MonoConnection
      */
     public Mono<Connection> getTcpClientConnection(final String ip, final ActivityConnectionObserver observer) {
-        return Mono.just(connectionConfigProvider.getProxiedService(ip))
+        return Mono.fromSupplier(() -> connectionConfigProvider.getProxiedService(ip))
                 .flatMap(url ->
                         TcpClient.create(connectionProvider)
                                 .host(url.getHost())
