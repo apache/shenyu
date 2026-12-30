@@ -17,6 +17,10 @@
 
 package org.apache.shenyu.common.concurrent;
 
+import java.lang.ref.WeakReference;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.Iterator;
 import java.util.Objects;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.RejectedExecutionHandler;
@@ -26,7 +30,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
 
 /**
- * ShenyuThreadPoolExecutor.
+ * Eager executor for the memory-aware task queues. In a growable pool, blocking
+ * queue consumers are assumed to be pool workers. An external caller of
+ * {@code getQueue().take()} or timed {@code poll} also counts as a waiter.
  */
 public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements EagerExecutorService {
 
@@ -49,7 +55,7 @@ public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements Eage
     }
 
     static Runnable awaitTask(final EagerExecutorService executor, final TaskWait wait) throws InterruptedException {
-        if (!(executor instanceof ShenyuThreadPoolExecutor pool)) {
+        if (!(executor instanceof ShenyuThreadPoolExecutor pool) || pool.getMaximumPoolSize() <= pool.getCorePoolSize()) {
             return wait.await();
         }
         pool.handoffs.beginWait();
@@ -58,17 +64,17 @@ public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements Eage
             task = wait.await();
             return task;
         } finally {
-            pool.handoffs.endWait(Objects.nonNull(task));
+            pool.handoffs.endWait(task);
         }
     }
 
     boolean offerTask(final TaskQueue<Runnable> queue, final Runnable task) {
-        if (getPoolSize() >= getMaximumPoolSize()) {
+        final int maximum = getMaximumPoolSize();
+        if (maximum <= getCorePoolSize() || getPoolSize() >= maximum) {
             return queue.doOffer(task);
         }
-        // Keep the reservation through dequeue, when the task is already invisible to size()
-        // but the worker can still be missing from getActiveCount().
-        if (!handoffs.reserve(queue.size())) {
+        // After dequeue, size() no longer sees the task but endWait has yet to retire the waiter.
+        if (!handoffs.reserve(task, queue.size())) {
             return false;
         }
         boolean offered = false;
@@ -77,7 +83,7 @@ public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements Eage
             return offered;
         } finally {
             if (!offered) {
-                handoffs.release();
+                handoffs.release(task);
             }
         }
     }
@@ -87,7 +93,7 @@ public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements Eage
         if (!super.remove(task)) {
             return false;
         }
-        handoffs.release();
+        handoffs.release(task);
         return true;
     }
 
@@ -156,35 +162,59 @@ public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements Eage
         Runnable await() throws InterruptedException;
     }
 
-    // Only protect the counts. Queue operations and rejection handlers run outside this lock.
+    /**
+     * The number of reservations is bounded by the pool's waiter count. A failed
+     * offer, pickup or successful executor removal releases one reservation by task
+     * identity. Repeated submissions of the same instance are interchangeable.
+     * Queue operations and callbacks run outside this monitor.
+     *
+     * <p>Direct queue removals (including purge, clear and drainTo) bypass remove.
+     * They and removals via an equal but distinct key can make an idle worker look
+     * busy until waits end. Weak references avoid retaining removed tasks.
+     */
     private static final class WorkerHandoffs {
 
-        private int waiting;
+        private final Deque<WeakReference<Runnable>> reserved = new ArrayDeque<>();
 
-        private int reserved;
+        private int waiting;
 
         synchronized void beginWait() {
             waiting++;
         }
 
-        synchronized boolean reserve(final int queued) {
-            if (waiting <= Math.max(queued, reserved)) {
+        synchronized boolean reserve(final Runnable task, final int queued) {
+            if (waiting <= Math.max(queued, reserved.size())) {
                 return false;
             }
-            reserved++;
+            reserved.addLast(new WeakReference<>(task));
             return true;
         }
 
-        synchronized void endWait(final boolean received) {
+        synchronized void endWait(final Runnable task) {
             waiting--;
-            if (received || reserved > waiting) {
-                release();
+            if (Objects.nonNull(task)) {
+                release(task);
+            }
+            if (reserved.size() > waiting) {
+                reserved.removeFirst();
             }
         }
 
-        synchronized void release() {
-            if (reserved > 0) {
-                reserved--;
+        synchronized void release(final Runnable task) {
+            if (reserved.isEmpty()) {
+                return;
+            }
+            if (reserved.getFirst().refersTo(task)) {
+                reserved.removeFirst();
+                return;
+            }
+            // Waits can finish out of dequeue order. Avoid calling user-defined equals under the monitor.
+            final Iterator<WeakReference<Runnable>> entries = reserved.iterator();
+            while (entries.hasNext()) {
+                if (entries.next().refersTo(task)) {
+                    entries.remove();
+                    return;
+                }
             }
         }
     }

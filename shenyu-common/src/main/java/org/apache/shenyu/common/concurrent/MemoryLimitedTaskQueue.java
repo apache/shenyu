@@ -21,7 +21,11 @@ import java.lang.instrument.Instrumentation;
 import java.util.concurrent.TimeUnit;
 
 /**
- * MemoryLimitedTaskQueue in the {@link org.apache.shenyu.common.concurrent.ShenyuThreadPoolExecutor}.
+ * Memory-limited queue for {@link ShenyuThreadPoolExecutor}. Below the maximum
+ * pool size, {@code offer} reserves a worker waiting in {@code take} or timed
+ * {@code poll}. If queued tasks or pending handoffs cover all waiters, it returns
+ * {@code false} to let the executor start another worker. Fixed and full pools
+ * queue tasks subject to the usual memory limit.
  */
 public class MemoryLimitedTaskQueue<R extends Runnable> extends MemoryLimitedLinkedBlockingQueue<Runnable> implements TaskQueue<Runnable> {
 

@@ -91,13 +91,13 @@ public class ShenyuThreadPoolExecutorTest {
         CountDownLatch release = new CountDownLatch(1);
         ShenyuThreadPoolExecutor executor = new ShenyuThreadPoolExecutor(1, 2, 60, TimeUnit.SECONDS, queue,
                 ShenyuThreadFactory.create("Test", true), new ThreadPoolExecutor.AbortPolicy()) {
+            // Pin the old offer policy's stale snapshot so the regression is independent of worker startup timing.
             @Override
             public int getActiveCount() {
                 return 0;
             }
         };
         try {
-            assertNull(queue.poll(0, TimeUnit.MILLISECONDS));
             Callable<Void> blockingTask = () -> {
                 release.await();
                 return null;
@@ -114,6 +114,77 @@ public class ShenyuThreadPoolExecutorTest {
             third.get(5, TimeUnit.SECONDS);
         } finally {
             release.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("taskQueues")
+    public void testFixedPoolSkipsHandoffTracking(final TaskQueue<Runnable> queue) throws Exception {
+        ShenyuThreadPoolExecutor executor = getTestExecutor(queue);
+        executor.setMaximumPoolSize(1);
+        try {
+            Runnable task = () -> { };
+            ShenyuThreadPoolExecutor.awaitTask(executor, () -> {
+                // A wait entered while fixed must not become a spare slot when growth is enabled.
+                executor.setMaximumPoolSize(2);
+                assertFalse(queue.offer(task));
+                return null;
+            });
+            assertNull(queue.poll(0, TimeUnit.MILLISECONDS));
+            assertFalse(queue.offer(task));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("taskQueues")
+    public void testRemoveReleasesReservedWorker(final TaskQueue<Runnable> queue) throws Exception {
+        ShenyuThreadPoolExecutor executor = getTestExecutor(queue);
+        Runnable first = () -> { };
+        Runnable replacement = () -> { };
+        try {
+            // Hold the wait open so the worker cannot dequeue the task before remove.
+            assertSame(replacement, ShenyuThreadPoolExecutor.awaitTask(executor, () -> {
+                assertTrue(queue.offer(first));
+                assertTrue(executor.remove(first));
+                assertTrue(queue.offer(replacement));
+                return queue.poll();
+            }));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("taskQueues")
+    public void testRemoveDuringHandoffPreservesReservation(final TaskQueue<Runnable> queue) throws Exception {
+        ShenyuThreadPoolExecutor executor = getTestExecutor(queue);
+        Runnable reserved = () -> { };
+        Runnable unreserved = () -> { };
+        ShenyuThreadPoolExecutor.TaskWait wait = () -> {
+            assertTrue(queue.offer(reserved));
+            // Simulate a dequeue inside take(), before awaitTask has unregistered the worker.
+            final Runnable pickedUp = queue.poll();
+            assertSame(reserved, pickedUp);
+            assertFalse(executor.remove(reserved));
+            assertFalse(queue.offer(unreserved));
+
+            // At the limit execute queues the task without a reservation.
+            executor.setMaximumPoolSize(1);
+            executor.execute(unreserved);
+            executor.setMaximumPoolSize(2);
+            assertTrue(executor.remove(unreserved));
+            executor.execute(unreserved);
+            assertEquals(2, executor.getPoolSize());
+            return pickedUp;
+        };
+        try {
+            Future<Runnable> handoff = executor.submit(() -> ShenyuThreadPoolExecutor.awaitTask(executor, wait));
+            assertSame(reserved, handoff.get(5, TimeUnit.SECONDS));
+        } finally {
             executor.shutdownNow();
             assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
         }

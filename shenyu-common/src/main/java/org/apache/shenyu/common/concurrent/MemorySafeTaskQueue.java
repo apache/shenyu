@@ -21,7 +21,11 @@ import java.util.Collection;
 import java.util.concurrent.TimeUnit;
 
 /**
- * MemorySafeTaskQueue in the {@link org.apache.shenyu.common.concurrent.ShenyuThreadPoolExecutor}.
+ * Free-memory checked queue for {@link ShenyuThreadPoolExecutor}. Below the maximum
+ * pool size, {@code offer} reserves a worker waiting in {@code take} or timed
+ * {@code poll}. If queued tasks or pending handoffs cover all waiters, it returns
+ * {@code false} to let the executor start another worker. Fixed and full pools
+ * queue tasks subject to the usual memory check.
  */
 public class MemorySafeTaskQueue<R extends Runnable> extends MemorySafeLinkedBlockingQueue<Runnable> implements TaskQueue<Runnable> {
 
