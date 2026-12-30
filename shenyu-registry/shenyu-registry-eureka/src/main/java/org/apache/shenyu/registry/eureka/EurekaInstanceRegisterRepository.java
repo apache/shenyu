@@ -311,6 +311,8 @@ public class EurekaInstanceRegisterRepository implements ShenyuInstanceRegisterR
                 scheduledFuture.cancel(true);
             }
             listenerThreadsMap.clear();
+            executorService.shutdownNow();
+            instanceListMap.clear();
             if (Objects.nonNull(eurekaClient)) {
                 eurekaClient.getApplicationInfoManager().setInstanceStatus(InstanceInfo.InstanceStatus.DOWN);
                 eurekaClient.shutdown();

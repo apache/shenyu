@@ -23,6 +23,7 @@ import org.apache.shenyu.common.metrics.AiAttemptRoute;
 import org.apache.shenyu.common.metrics.AiBoundedText;
 import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmission;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptEvent;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptIdentity;
@@ -49,11 +50,18 @@ public final class AiAttemptExecutor {
 
     private final AiAttemptTracer tracer;
 
+    private final AiConcurrencyAdmission admission;
+
     public AiAttemptExecutor(final AiProxyTransport transport) {
         this(transport, AiAttemptTracer.noop());
     }
 
     public AiAttemptExecutor(final AiProxyTransport transport, final AiAttemptTracer tracer) {
+        this(transport, tracer, null);
+    }
+
+    public AiAttemptExecutor(final AiProxyTransport transport, final AiAttemptTracer tracer, final AiConcurrencyAdmission admission) {
+        this.admission = admission;
         this.transport = Objects.requireNonNull(transport, "transport must not be null");
         this.tracer = AiAttemptTracer.safe(tracer);
     }
@@ -90,7 +98,7 @@ public final class AiAttemptExecutor {
                                    final AiFallbackFacts fallbackFacts,
                                    final AiAttemptResponseHandler responseHandler) {
         Objects.requireNonNull(responseHandler, "responseHandler must not be null");
-        return Mono.deferContextual(view -> {
+        Mono<AiAttemptOutcome> attempt = Mono.deferContextual(view -> {
             // The request is checked before the attempt is registered. A provider builds the
             // upstream request through a public extension point, so it can reach the transport
             // with a request the transport cannot send, and the transport can refuse it on its
@@ -133,17 +141,7 @@ public final class AiAttemptExecutor {
             // where the attempt ends: when the upstream body was consumed.
             AiAttemptTracer.Trace trace = tracer.start(new AiAttemptIdentity(target, observation.number(),
                     observation.kind(), observation.route(), prepared.stream()), view);
-            // The transport may fail before it returns a publisher. Such a failure is turned
-            // into an error signal here, so it is reported as a failed attempt and ends the
-            // trace, exactly like a failure of the returned publisher.
-            Mono<AiUpstreamResponse> upstream;
-            try {
-                upstream = transport.execute(prepared.request());
-            } catch (RuntimeException failure) {
-                // the failure enters the same chain, so the attempt and the trace end with it
-                upstream = Mono.error(failure);
-            }
-            return upstream
+            return executeTransport(prepared)
                     .flatMap(response -> handleResponse(response, prepared, observation, responseHandler))
                     .timeout(lifecycle.requestDeadline().remainingTimeout(),
                             Mono.error(lifecycle.requestDeadline().timeoutException()))
@@ -166,6 +164,18 @@ public final class AiAttemptExecutor {
                     .contextWrite(context -> context.put(AgentRequestContext.REACTOR_KEY, target)
                             .put(AiRequestObservation.Attempt.REACTOR_KEY, observation));
         });
+        // Queue before starting the attempt and span. Recheck routed grants after waiting.
+        return Objects.isNull(admission) ? attempt : admission.withPermit(
+                admission.acquireTarget(prepared.authorizedModel(), lifecycle.requestDeadline().deadlineNanos()), attempt);
+    }
+
+    private Mono<AiUpstreamResponse> executeTransport(final AiPreparedExchange prepared) {
+        try {
+            return transport.execute(prepared.request());
+        } catch (RuntimeException failure) {
+            // Finish the attempt and trace even if the transport fails before returning a publisher.
+            return Mono.error(failure);
+        }
     }
 
     private Mono<AiAttemptOutcome> handleResponse(final AiUpstreamResponse response,

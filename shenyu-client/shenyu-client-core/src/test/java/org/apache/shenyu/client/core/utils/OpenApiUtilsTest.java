@@ -29,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.lang.reflect.Method;
@@ -284,6 +285,25 @@ public class OpenApiUtilsTest {
         assertThat(params, hasSize(2));
         assertThat(params.get(0).isRequired(), is(false));
         assertThat(params.get(1).isRequired(), is(false));
+    }
+
+    @Test
+    void testUnnamedRequestParamAndPartUseCompiledParameterNames() throws Exception {
+        Method method = SpringMvcController.class.getMethod("unnamed", String.class, String.class);
+        List<Parameter> params = OpenApiUtils.generateRequestDocParameters("/test/unnamed", method);
+        assertThat(params, hasSize(2));
+        assertThat(params.get(0).getName(), is("userName"));
+        assertThat(params.get(1).getName(), is("file"));
+        assertThat(params.get(0).getIn(), is("query"));
+        assertThat(params.get(1).getIn(), is("query"));
+    }
+
+    @Test
+    void testExplicitRequestParamNameWinsOverCompiledParameterName() throws Exception {
+        Method method = SpringMvcController.class.getMethod("explicitName", String.class);
+        List<Parameter> params = OpenApiUtils.generateRequestDocParameters("/test/explicit", method);
+        assertThat(params, hasSize(1));
+        assertThat(params.get(0).getName(), is("alias"));
     }
 
     @Test
@@ -554,6 +574,16 @@ public class OpenApiUtilsTest {
 
         @RequestMapping("/{id}/detail")
         public String getByPathWithQuery(@PathVariable("id") final String id, @RequestParam("name") final String name) {
+            return "";
+        }
+
+        @RequestMapping("/unnamed")
+        public String unnamed(@RequestParam final String userName, @RequestPart final String file) {
+            return "";
+        }
+
+        @RequestMapping("/explicit")
+        public String explicitName(@RequestParam(name = "alias") final String userName) {
             return "";
         }
     }

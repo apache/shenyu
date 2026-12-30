@@ -24,6 +24,7 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.ai.AiPromptRequestFacts;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.dto.AgentRequestContext;
@@ -78,6 +79,24 @@ public final class AiExchangePlanner {
     }
 
     /**
+     * Apply the common access checks before listing or invoking a virtual model.
+     * @param config resolved selector settings
+     * @param identity trusted subscription context
+     * @param prompt optional prompt constraints
+     */
+    public static void validateRouting(final AiCommonConfig config, final AgentRequestContext identity, final AiPromptRequestFacts prompt) {
+        if (Objects.isNull(identity) || StringUtils.isBlank(identity.getTenant()) || StringUtils.isBlank(identity.getSubject())) {
+            throw new AiProxyException(AiProxyException.Kind.ACCESS_DENIED, "AI model access denied", null);
+        }
+        if (Objects.nonNull(prompt) && !prompt.tenant().equals(identity.getTenant())) {
+            throw new AiProxyException(AiProxyException.Kind.ACCESS_DENIED, "AI model access denied", null);
+        }
+        if (Objects.nonNull(config.getRequestBodyOverrides()) && !config.getRequestBodyOverrides().isEmpty()) {
+            throw new AiProxyException(AiProxyException.Kind.ROUTE_UNAVAILABLE, "Routed models cannot apply arbitrary request-body overrides", null);
+        }
+    }
+
+    /**
      * Resolve the logical model from the effective client payload before provider model overrides.
      * @param body bounded client JSON
      * @param config current selector generation settings
@@ -88,15 +107,7 @@ public final class AiExchangePlanner {
      */
     public AiRoutedCall route(final String body, final AiCommonConfig config, final AiModelTargetCredentials snapshot,
                               final AgentRequestContext identity, final AiPromptRequestFacts prompt) {
-        if (Objects.isNull(identity) || Objects.isNull(identity.getTenant()) || Objects.isNull(identity.getSubject())) {
-            throw new AiProxyException(AiProxyException.Kind.ACCESS_DENIED, "AI model access denied", null);
-        }
-        if (Objects.nonNull(prompt) && !prompt.tenant().equals(identity.getTenant())) {
-            throw new AiProxyException(AiProxyException.Kind.ACCESS_DENIED, "AI model access denied", null);
-        }
-        if (Objects.nonNull(config.getRequestBodyOverrides()) && !config.getRequestBodyOverrides().isEmpty()) {
-            throw new AiProxyException(AiProxyException.Kind.ROUTE_UNAVAILABLE, "Routed models cannot apply arbitrary request-body overrides", null);
-        }
+        validateRouting(config, identity, prompt);
         ObjectNode payload = parseRequestPayload(body, null, ROUTING_MAPPER);
         if (payload.has(FALLBACK_CONFIG) || !payload.path(MODEL).isTextual()) {
             throw new AiProxyException(AiProxyException.Kind.REQUEST, "Invalid virtual-model request", null);
@@ -253,7 +264,8 @@ public final class AiExchangePlanner {
                     providerDeclaredReplaySafe, provider.name(), requestedModel, selectedModel(preparedRequest.request()),
                     clientProtocol.isExactResponseCacheCompatible()
                             && targetProtocol.isExactResponseCacheCompatible()
-                            && provider.isExactResponseCacheCompatible(route.targetProtocol()));
+                            && provider.isExactResponseCacheCompatible(route.targetProtocol()),
+                    config.getModel());
         } catch (IllegalArgumentException error) {
             throw new AiProxyException(AiProxyException.Kind.PROVIDER, "Invalid AI provider configuration", error);
         }

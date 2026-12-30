@@ -55,6 +55,7 @@ import java.util.function.Supplier;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -195,6 +196,19 @@ class ShenyuClientHttpStatusTest {
 
     @ParameterizedTest
     @EnumSource(Transport.class)
+    void returnsTheBodyForAStringUnlessItIsAJsonString(final Transport transport) throws Exception {
+        withProxy(transport, context -> {
+            final StatusClient client = context.getBean(StatusClient.class);
+            assertEquals("{\"name\":\"sample\"}", client.readItemAsString());
+            assertEquals("[{\"name\":\"sample\"}]", client.readItemsAsString());
+            assertEquals("42", client.readValueAsString());
+            assertEquals("<p>hello</p>", client.readHtml());
+            assertNull(client.readJsonNull());
+        });
+    }
+
+    @ParameterizedTest
+    @EnumSource(Transport.class)
     void resolvesRelativeMethodPathWithoutAClientPath(final Transport transport) throws Exception {
         withProxy(transport, context -> {
             final StatusClient client = context.getBean(StatusClient.class);
@@ -240,6 +254,8 @@ class ShenyuClientHttpStatusTest {
             serveBody(server, "/text", 200, PLAIN_TEXT, TEXT);
             serveBody(server, "/whitespace", 200, PLAIN_TEXT, " \t");
             serveBody(server, "/json-string", 200, "application/json", "\"hello world\"");
+            serveBody(server, "/html", 200, "text/html", "<p>hello</p>");
+            serveBody(server, "/json-null", 200, "application/json", "null");
             serveRequestHeaders(server);
             server.start();
             final String address = "127.0.0.1:" + server.getAddress().getPort();
@@ -367,6 +383,21 @@ class ShenyuClientHttpStatusTest {
 
         @GetMapping("/json-string")
         String readJsonString();
+
+        @GetMapping("/item")
+        String readItemAsString();
+
+        @GetMapping("/items")
+        String readItemsAsString();
+
+        @GetMapping("/value")
+        String readValueAsString();
+
+        @GetMapping("/html")
+        String readHtml();
+
+        @GetMapping("/json-null")
+        String readJsonNull();
     }
 
     public record Item(String name) {

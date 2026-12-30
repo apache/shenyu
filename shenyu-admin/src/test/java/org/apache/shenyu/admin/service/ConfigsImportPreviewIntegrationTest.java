@@ -163,7 +163,7 @@ public class ConfigsImportPreviewIntegrationTest extends AbstractSpringIntegrati
         plugin.setId("preview-test-sign-src");
         plugin.setName("sign");
         plugin.setRole("Authentication");
-        plugin.setSort(0);
+        plugin.setSort(20);
         plugin.setEnabled(false);
 
         NamespacePluginDTO namespacePlugin = new NamespacePluginDTO();
@@ -171,7 +171,7 @@ public class ConfigsImportPreviewIntegrationTest extends AbstractSpringIntegrati
         namespacePlugin.setPluginId("preview-test-sign-src");
         namespacePlugin.setName("sign");
         namespacePlugin.setEnabled(false);
-        namespacePlugin.setSort(0);
+        namespacePlugin.setSort(20);
 
         SelectorDTO selector = new SelectorDTO();
         selector.setId("preview-test-selector-src");

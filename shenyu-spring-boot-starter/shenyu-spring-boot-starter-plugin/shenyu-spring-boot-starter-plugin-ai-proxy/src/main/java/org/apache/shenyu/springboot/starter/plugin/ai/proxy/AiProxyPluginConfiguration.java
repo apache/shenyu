@@ -46,6 +46,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.evaluation.AiEvaluationPropert
 import org.apache.shenyu.plugin.ai.proxy.enhanced.evaluation.AiEvaluationSampleManager;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiSelectorCredentials;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiStreamRetirement;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocol;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiStreamCompletionProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
@@ -58,6 +59,8 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProviderFactor
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAi;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiProviderOptions;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiCompatible;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmission;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmissionProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
@@ -79,6 +82,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.convert.DurationStyle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
@@ -115,6 +119,21 @@ public class AiProxyPluginConfiguration {
     }
 
     /**
+     * Track pending and streaming calls across configuration changes for this gateway.
+     *
+     * @param grace maximum time for a replaced stream to finish
+     * @param maxSessions maximum number of tracked calls
+     * @return the gateway's stream registry
+     */
+    @Bean(destroyMethod = "close")
+    @ConditionalOnProperty(name = "shenyu.plugins.ai.proxy.stream-retirement.enabled", havingValue = "true")
+    public AiStreamRetirement aiStreamRetirement(
+            @Value("${shenyu.plugins.ai.proxy.stream-retirement.grace:30s}") final String grace,
+            @Value("${shenyu.plugins.ai.proxy.stream-retirement.max-sessions:1024}") final int maxSessions) {
+        return new AiStreamRetirement(DurationStyle.detectAndParse(grace), maxSessions);
+    }
+
+    /**
      * Ai proxy plugin.
      *
      * @param aiProxyConfigService the aiProxyConfigService
@@ -148,12 +167,14 @@ public class AiProxyPluginConfiguration {
      * @param providerFactory registered providers
      * @param protocolFactory registered protocols
      * @param credentials optional generation owner
+     * @param retirement optional stream registry
      * @return the shenyu plugin handler
      */
     @Bean("aiProxyPluginHandler")
     public AiProxyPluginHandler configuredAiProxyPluginHandler(final AiProxyProviderFactory providerFactory, final AiProxyProtocolFactory protocolFactory,
-                                                    final ObjectProvider<AiSelectorCredentials> credentials) {
-        return new AiProxyPluginHandler(providerFactory, protocolFactory, credentials.getIfAvailable());
+                                                               final ObjectProvider<AiSelectorCredentials> credentials,
+                                                               final ObjectProvider<AiStreamRetirement> retirement) {
+        return new AiProxyPluginHandler(providerFactory, protocolFactory, credentials.getIfAvailable(), retirement.getIfAvailable());
     }
 
     /**
@@ -198,11 +219,38 @@ public class AiProxyPluginConfiguration {
     /**
      * Ai proxy api key data subscriber.
      *
+     * @param retirement optional stream registry
      * @return the subscriber
      */
     @Bean
-    public AiProxyApiKeyDataSubscriber aiProxyApiKeyDataSubscriber() {
-        return new CommonAiProxyApiKeyDataSubscriber();
+    public AiProxyApiKeyDataSubscriber aiProxyApiKeyDataSubscriber(final ObjectProvider<AiStreamRetirement> retirement) {
+        return new CommonAiProxyApiKeyDataSubscriber(retirement.getIfAvailable());
+    }
+
+    /**
+     * Opt-in concurrency admission properties, bound from
+     * {@code shenyu.plugins.ai.proxy.admission.*} (#8254).
+     *
+     * @return the bound properties
+     */
+    @Bean
+    @ConfigurationProperties("shenyu.plugins.ai.proxy.admission")
+    public AiConcurrencyAdmissionProperties aiConcurrencyAdmissionProperties() {
+        return new AiConcurrencyAdmissionProperties();
+    }
+
+    /**
+     * Opt-in concurrency admission (#8254): created only when
+     * {@code shenyu.plugins.ai.proxy.admission.enabled=true}; the bounds fail fast at
+     * construction when misconfigured.
+     *
+     * @param properties the bound admission properties
+     * @return the admission component
+     */
+    @Bean
+    @ConditionalOnProperty(prefix = "shenyu.plugins.ai.proxy.admission", name = "enabled", havingValue = "true")
+    public AiConcurrencyAdmission aiConcurrencyAdmission(final AiConcurrencyAdmissionProperties properties) {
+        return new AiConcurrencyAdmission(properties);
     }
 
     /**
@@ -216,6 +264,7 @@ public class AiProxyPluginConfiguration {
      * @param retryProperties        retry properties
      * @param attemptListener        optional attempt listener
      * @param responseCache          optional exact response cache
+     * @param admission             optional concurrency admission
      * @param tracers               optional attempt tracer
      * @param environment            environment carrying the tracing opt-in
      * @param evaluationManagers     optional gateway evaluation manager
@@ -230,6 +279,7 @@ public class AiProxyPluginConfiguration {
                                        final AiProxyRetryProperties retryProperties,
                                        final ObjectProvider<AiProxyAttemptListener> attemptListener,
                                        final ObjectProvider<AiExactResponseCache> responseCache,
+                                       final ObjectProvider<AiConcurrencyAdmission> admission,
                                        final ObjectProvider<AiAttemptTracer> tracers,
                                        final Environment environment,
                                        final ObjectProvider<AiEvaluationSampleManager> evaluationManagers) {
@@ -240,6 +290,7 @@ public class AiProxyPluginConfiguration {
                 .attemptListener(attemptListener.getIfAvailable(() -> event -> {
                 }))
                 .responseCache(responseCache.getIfAvailable())
+                .admission(admission.getIfAvailable())
                 .tracer(tracer(tracers, environment))
                 .build();
     }

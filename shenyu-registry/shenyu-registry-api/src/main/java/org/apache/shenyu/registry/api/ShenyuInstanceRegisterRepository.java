@@ -76,6 +76,14 @@ public interface ShenyuInstanceRegisterRepository {
     }
 
     /**
+     * Set a listener for registry connection recovery.
+     *
+     * @param listener recovery listener
+     */
+    default void setRecoveryListener(final Runnable listener) {
+    }
+
+    /**
      * unWatchInstances.
      *
      * @param key key

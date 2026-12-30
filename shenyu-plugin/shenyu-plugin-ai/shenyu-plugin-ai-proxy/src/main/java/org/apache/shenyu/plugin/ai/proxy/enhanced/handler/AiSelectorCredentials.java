@@ -89,7 +89,7 @@ public final class AiSelectorCredentials implements AutoCloseable {
             }
             boolean sameRevision = incoming.revision() == prior.revision();
             boolean enabled = !Boolean.FALSE.equals(selector.getEnabled());
-            if (!sameAdmission(previous.handle, handle)) {
+            if (!sameAdmission(previous.handle, handle) || !incoming.proxyKeyIdentities().equals(prior.proxyKeyIdentities())) {
                 previous.grants.replace(null);
             } else if (sameRevision && previous.enabled == enabled && Objects.nonNull(previous.routing)) {
                 previous.handle = handle;
@@ -166,7 +166,8 @@ public final class AiSelectorCredentials implements AutoCloseable {
         if (Objects.isNull(entry) || Objects.isNull(entry.routing)) {
             throw AiModelTargetCredentials.unavailable();
         }
-        if (!entry.handle.getModelRouting().equals(handle.getModelRouting()) || !sameAdmission(entry.handle, handle)) {
+        if (!entry.handle.getModelRouting().equals(handle.getModelRouting()) || !sameAdmission(entry.handle, handle)
+                || entry.handle.isModelDiscoveryEnabled() != handle.isModelDiscoveryEnabled()) {
             throw AiModelTargetCredentials.unavailable();
         }
         return entry.routing;
@@ -294,7 +295,8 @@ public final class AiSelectorCredentials implements AutoCloseable {
     }
 
     private static boolean sameAdmission(final AiProxyHandle first, final AiProxyHandle second) {
-        return Boolean.parseBoolean(first.getProxyEnabled()) == Boolean.parseBoolean(second.getProxyEnabled());
+        return Boolean.parseBoolean(first.getProxyEnabled()) == Boolean.parseBoolean(second.getProxyEnabled())
+                && first.isProxyBearerEnabled() == second.isProxyBearerEnabled();
     }
 
     private static Scope scope(final SelectorData selector) {

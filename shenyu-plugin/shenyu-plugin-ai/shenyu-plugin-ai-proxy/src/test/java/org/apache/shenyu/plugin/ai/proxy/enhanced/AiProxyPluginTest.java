@@ -68,6 +68,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
@@ -81,6 +82,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.TimeoutException;
@@ -290,12 +292,22 @@ class AiProxyPluginTest {
         }
     }
 
-    @Test
-    void testExecuteWithValidProxyApiKey() {
+    @ParameterizedTest
+    @CsvSource({"false,proxy-valid,", "false,proxy-valid,Bearer unrelated", "true,proxy-valid,",
+            "true,,bEaReR   proxy-valid", "true,proxy-valid,Bearer proxy-valid"})
+    void testExecuteWithValidProxyApiKey(final boolean bearerEnabled, final String key, final String authorization) {
         handle.setProxyEnabled("true");
+        handle.setProxyBearerEnabled(bearerEnabled);
         AiProxyApiKeyCache.getInstance().cache(ProxyApiKeyData.builder().id("internal-id").selectorId(SELECTOR_ID).proxyApiKey("proxy-valid")
                 .realApiKey("real-key").enabled(true).build());
-        exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/test").header(Constants.X_API_KEY, "proxy-valid").body(REQUEST_BODY));
+        MockServerHttpRequest.BodyBuilder builder = MockServerHttpRequest.post("/test");
+        if (Objects.nonNull(key)) {
+            builder.header(Constants.X_API_KEY, key);
+        }
+        if (Objects.nonNull(authorization)) {
+            builder.header(HttpHeaders.AUTHORIZATION, authorization);
+        }
+        exchange = MockServerWebExchange.from(builder.body(REQUEST_BODY));
         List<org.apache.shenyu.common.audit.AgentInvocationAuditEvent> audits = new java.util.concurrent.CopyOnWriteArrayList<>();
         StepVerifier.create(execute(plugin(request -> Mono.just(response(200, "ok")),
                 org.apache.shenyu.common.audit.AgentInvocationAuditBridge.ai(null, audits::add)))).verifyComplete();
@@ -312,6 +324,42 @@ class AiProxyPluginTest {
         exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/test").header(Constants.X_API_KEY, "invalid").body(REQUEST_BODY));
         StepVerifier.create(execute(plugin(request -> Mono.just(response(200, "unexpected"))))).verifyComplete();
         assertEquals(HttpStatus.UNAUTHORIZED, exchange.getResponse().getStatusCode());
+        assertTrue(requests.isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Bearer other-key", "Bearer PROXY-VALID", "Bearer", "Bearer proxy-valid extra",
+            "Bearer proxy-valid, Bearer other-key", "Basic proxy-valid", ""})
+    void rejectsConflictingOrMalformedAuthorizationBeforeReadingTheBody(final String authorization) {
+        handle.setProxyBearerEnabled(true);
+        assertRejectedCredentials(MockServerHttpRequest.post("/test")
+                .header(Constants.X_API_KEY, "proxy-valid").header(HttpHeaders.AUTHORIZATION, authorization), SELECTOR_ID);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Authorization,Bearer proxy-valid", "X-API-KEY,proxy-valid"})
+    void rejectsRepeatedProxyCredentials(final String header, final String value) {
+        handle.setProxyBearerEnabled(true);
+        assertRejectedCredentials(MockServerHttpRequest.post("/test").header(header, value, value), SELECTOR_ID);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,selector-test", "true,other-selector"})
+    void bearerKeysRequireAnOptedInSelectorWithItsOwnMapping(final boolean enabled, final String mappingSelector) {
+        handle.setProxyBearerEnabled(enabled);
+        assertRejectedCredentials(MockServerHttpRequest.post("/test").header(HttpHeaders.AUTHORIZATION, "Bearer proxy-valid"), mappingSelector);
+    }
+
+    private void assertRejectedCredentials(final MockServerHttpRequest.BodyBuilder builder, final String mappingSelector) {
+        handle.setProxyEnabled("true");
+        AiProxyApiKeyCache.getInstance().cache(ProxyApiKeyData.builder().selectorId(mappingSelector).proxyApiKey("proxy-valid")
+                .realApiKey("real-key").enabled(true).build());
+        BodyProbe body = new BodyProbe();
+        exchange = MockServerWebExchange.from(builder.body(body.flux(REQUEST_BODY)));
+        StepVerifier.create(execute(plugin(request -> Mono.just(response(200, "unexpected"))))).verifyComplete();
+        assertEquals(HttpStatus.UNAUTHORIZED, exchange.getResponse().getStatusCode());
+        StepVerifier.create(exchange.getResponse().getBody()).verifyComplete();
+        assertBodyNotSubscribed(body);
         assertTrue(requests.isEmpty());
     }
 

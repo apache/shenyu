@@ -22,6 +22,7 @@ import org.apache.shenyu.common.dto.ProxyApiKeyData;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Objects;
@@ -43,7 +44,11 @@ public final class AiProxyApiKeyCache {
 
     private static final AiProxyApiKeyCache INSTANCE = new AiProxyApiKeyCache();
 
+    // Admin uses selector.id as a global primary key. Identity bindings also verify the mapping's namespace.
     private final Map<String, ProxyApiKeyData> dataMap = new ConcurrentHashMap<>();
+
+    // Sync writers update both indexes together. Request lookups only read dataMap.
+    private final Map<MappingId, String> keysById = new HashMap<>();
 
     private AiProxyApiKeyCache() {
     }
@@ -84,18 +89,30 @@ public final class AiProxyApiKeyCache {
      *
      * @param data data
      */
-    public void cache(final ProxyApiKeyData data) {
-        if (Objects.isNull(data)) {
+    public synchronized void cache(final ProxyApiKeyData data) {
+        if (Objects.isNull(data) || Objects.isNull(data.getEnabled())) {
             return;
         }
-        if (Boolean.TRUE.equals(data.getEnabled())) {
-            dataMap.put(key(data), data);
-            if (LOG.isDebugEnabled()) {
-                LOG.debug("[AiProxyApiKeyCache] cache key={}, size={}", logKey(data), dataMap.size());
-            }
-        } else if (Boolean.FALSE.equals(data.getEnabled())) {
-            // a disabled key arrives as an UPDATE event, so the stale enabled entry must be evicted here
+        MappingId id = MappingId.of(data);
+        String key = key(data);
+        // Admin sends only the new value on rotation, including a simultaneous disable.
+        String previousKey = keysById.remove(id);
+        if (Objects.nonNull(previousKey) && !previousKey.equals(key)) {
+            dataMap.remove(previousKey);
+        }
+        if (!data.getEnabled()) {
             remove(data);
+            return;
+        }
+        ProxyApiKeyData replaced = dataMap.put(key, data);
+        if (Objects.nonNull(replaced)) {
+            keysById.remove(MappingId.of(replaced));
+        }
+        if (Objects.nonNull(id)) {
+            keysById.put(id, key);
+        }
+        if (LOG.isDebugEnabled()) {
+            LOG.debug("[AiProxyApiKeyCache] cache key={}, size={}", logKey(data), dataMap.size());
         }
     }
 
@@ -104,9 +121,16 @@ public final class AiProxyApiKeyCache {
      *
      * @param data data
      */
-    public void remove(final ProxyApiKeyData data) {
+    public synchronized void remove(final ProxyApiKeyData data) {
         if (Objects.nonNull(data) && Objects.nonNull(data.getProxyApiKey())) {
-            dataMap.remove(key(data));
+            String key = key(data);
+            ProxyApiKeyData current = dataMap.get(key);
+            MappingId id = MappingId.of(data);
+            if (Objects.isNull(current) || Objects.nonNull(id) && !id.equals(MappingId.of(current))) {
+                return;
+            }
+            dataMap.remove(key);
+            keysById.remove(MappingId.of(current));
             if (LOG.isDebugEnabled()) {
                 LOG.debug("[AiProxyApiKeyCache] remove key={}, size={}", logKey(data), dataMap.size());
             }
@@ -139,8 +163,9 @@ public final class AiProxyApiKeyCache {
     }
 
     /** Clear cache. */
-    public void refresh() {
+    public synchronized void refresh() {
         dataMap.clear();
+        keysById.clear();
         if (LOG.isDebugEnabled()) {
             LOG.debug("[AiProxyApiKeyCache] refresh clear, size=0");
         }
@@ -151,13 +176,13 @@ public final class AiProxyApiKeyCache {
      *
      * @param selectorId selector id
      */
-    public void removeBySelectorId(final String selectorId) {
+    public synchronized void removeBySelectorId(final String selectorId) {
         if (Objects.isNull(selectorId)) {
             return;
         }
-        final String prefix = selectorId + "::";
         int before = dataMap.size();
-        dataMap.keySet().removeIf(k -> k.equals(selectorId) || k.startsWith(prefix));
+        dataMap.values().removeIf(data -> selectorId.equals(data.getSelectorId()));
+        keysById.keySet().removeIf(id -> selectorId.equals(id.selectorId()));
         int after = dataMap.size();
         LOG.info("[AiProxyApiKeyCache] invalidate selectorId={}, removed={} entries", selectorId, before - after);
     }
@@ -169,5 +194,13 @@ public final class AiProxyApiKeyCache {
      */
     public int size() {
         return dataMap.size();
+    }
+
+    private record MappingId(String namespaceId, String selectorId, String id) {
+
+        private static MappingId of(final ProxyApiKeyData data) {
+            return Objects.isNull(data.getId()) || data.getId().isBlank() ? null
+                    : new MappingId(data.getNamespaceId(), data.getSelectorId(), data.getId());
+        }
     }
 }

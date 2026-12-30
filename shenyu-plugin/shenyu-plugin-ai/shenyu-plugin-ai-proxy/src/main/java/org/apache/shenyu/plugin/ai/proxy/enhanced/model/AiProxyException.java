@@ -97,6 +97,10 @@ public final class AiProxyException extends RuntimeException {
         /**
          * No eligible model target is available for this request.
          */
-        ROUTE_UNAVAILABLE
+        ROUTE_UNAVAILABLE,
+        /**
+         * A tenant or model pool denied admission before upstream dispatch.
+         */
+        ADMISSION
     }
 }
