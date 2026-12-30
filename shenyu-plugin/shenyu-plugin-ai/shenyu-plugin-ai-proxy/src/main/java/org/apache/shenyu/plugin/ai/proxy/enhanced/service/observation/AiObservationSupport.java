@@ -89,6 +89,7 @@ public final class AiObservationSupport {
         }
         if (error instanceof AiProxyException proxy) {
             return switch (proxy.getKind()) {
+                case ADMISSION -> AiCallOutcome.RATE_LIMITED;
                 case REQUEST, CONTENT, ACCESS_DENIED, ROUTE_UNAVAILABLE -> AiCallOutcome.REJECTED;
                 default -> AiCallOutcome.ERROR;
             };

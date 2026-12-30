@@ -58,6 +58,8 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProviderFactor
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAi;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiProviderOptions;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiCompatible;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmission;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmissionProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
@@ -206,6 +208,32 @@ public class AiProxyPluginConfiguration {
     }
 
     /**
+     * Opt-in concurrency admission properties, bound from
+     * {@code shenyu.plugins.ai.proxy.admission.*} (#8254).
+     *
+     * @return the bound properties
+     */
+    @Bean
+    @ConfigurationProperties("shenyu.plugins.ai.proxy.admission")
+    public AiConcurrencyAdmissionProperties aiConcurrencyAdmissionProperties() {
+        return new AiConcurrencyAdmissionProperties();
+    }
+
+    /**
+     * Opt-in concurrency admission (#8254): created only when
+     * {@code shenyu.plugins.ai.proxy.admission.enabled=true}; the bounds fail fast at
+     * construction when misconfigured.
+     *
+     * @param properties the bound admission properties
+     * @return the admission component
+     */
+    @Bean
+    @ConditionalOnProperty(prefix = "shenyu.plugins.ai.proxy.admission", name = "enabled", havingValue = "true")
+    public AiConcurrencyAdmission aiConcurrencyAdmission(final AiConcurrencyAdmissionProperties properties) {
+        return new AiConcurrencyAdmission(properties);
+    }
+
+    /**
      * Ai proxy engine.
      *
      * @param aiProxyProtocolFactory protocol factory
@@ -216,6 +244,7 @@ public class AiProxyPluginConfiguration {
      * @param retryProperties        retry properties
      * @param attemptListener        optional attempt listener
      * @param responseCache          optional exact response cache
+     * @param admission             optional concurrency admission
      * @param tracers               optional attempt tracer
      * @param environment            environment carrying the tracing opt-in
      * @param evaluationManagers     optional gateway evaluation manager
@@ -230,6 +259,7 @@ public class AiProxyPluginConfiguration {
                                        final AiProxyRetryProperties retryProperties,
                                        final ObjectProvider<AiProxyAttemptListener> attemptListener,
                                        final ObjectProvider<AiExactResponseCache> responseCache,
+                                       final ObjectProvider<AiConcurrencyAdmission> admission,
                                        final ObjectProvider<AiAttemptTracer> tracers,
                                        final Environment environment,
                                        final ObjectProvider<AiEvaluationSampleManager> evaluationManagers) {
@@ -240,6 +270,7 @@ public class AiProxyPluginConfiguration {
                 .attemptListener(attemptListener.getIfAvailable(() -> event -> {
                 }))
                 .responseCache(responseCache.getIfAvailable())
+                .admission(admission.getIfAvailable())
                 .tracer(tracer(tracers, environment))
                 .build();
     }
