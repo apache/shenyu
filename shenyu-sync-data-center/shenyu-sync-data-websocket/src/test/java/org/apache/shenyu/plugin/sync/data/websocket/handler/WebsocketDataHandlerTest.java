@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.plugin.sync.data.websocket.handler;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
@@ -25,6 +27,7 @@ import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.dto.PluginData;
@@ -175,6 +178,70 @@ public final class WebsocketDataHandlerTest {
         websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.UPDATE.name());
         List<PluginData> pluginDataList = new PluginDataHandler(pluginDataSubscriber).convert(json);
         pluginDataList.forEach(verify(pluginDataSubscriber)::onSubscribe);
+    }
+
+    @Test
+    public void testRejectedPluginUpdateIsRetriedUntilApplied() {
+        final String name = "plugin-replay";
+        final var pluginHandler = mock(org.apache.shenyu.plugin.base.handler.PluginDataHandler.class);
+        Mockito.when(pluginHandler.pluginNamed()).thenReturn(name);
+        Mockito.doThrow(new IllegalStateException("plugin rejected")).doNothing().when(pluginHandler)
+                .handlerPlugin(Mockito.any(PluginData.class));
+        final PluginDataSubscriber subscriber = new CommonPluginDataSubscriber(List.of(pluginHandler), mock(ApplicationEventPublisher.class),
+                new ShenyuConfig.SelectorMatchCache(), new ShenyuConfig.RuleMatchCache());
+        final WebsocketDataHandler handler = new WebsocketDataHandler(subscriber, List.of(), List.of(), List.of(), List.of(), List.of());
+        final BaseDataCache cache = BaseDataCache.getInstance();
+        final String json = getJson(name);
+        cache.cachePluginData(PluginData.builder().name(name).namespaceId("namespace-a").config("previous").enabled(true).build());
+        try {
+            handler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.UPDATE.name(), "namespace-a");
+            assertEquals("previous", cache.obtainPluginData(name).getConfig());
+
+            handler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.UPDATE.name(), "namespace-a");
+            assertEquals("config_test", cache.obtainPluginData(name).getConfig());
+
+            handler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.UPDATE.name(), "namespace-a");
+            verify(pluginHandler, Mockito.times(2)).handlerPlugin(Mockito.any(PluginData.class));
+        } finally {
+            cache.removePluginDataByPluginName(name);
+        }
+    }
+
+    @Test
+    public void testPluginUpdateFailsFastDuringInitialSyncAndRetriesOnRedelivery() {
+        final IllegalStateException rejection = new IllegalStateException("plugin update rejected");
+        Mockito.doAnswer(invocation -> {
+            InitialSyncApplication.register(CompletableFuture.failedFuture(rejection));
+            return null;
+        }).doNothing().when(pluginDataSubscriber).onSubscribe(Mockito.any(PluginData.class));
+        final String json = getJson();
+        final Runnable update = () -> websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.UPDATE.name(), "namespace-a");
+
+        // An already failed completion must throw before run returns a future.
+        final CompletionException failure = assertThrows(CompletionException.class, () -> InitialSyncApplication.run(update));
+        assertSame(rejection, failure.getCause());
+
+        InitialSyncApplication.run(update).join();
+        verify(pluginDataSubscriber, Mockito.times(2)).onSubscribe(Mockito.any(PluginData.class));
+    }
+
+    @Test
+    public void testPendingPluginUpdateIsRetriedOnlyAfterFailure() {
+        final CompletableFuture<Void> pending = new CompletableFuture<>();
+        Mockito.doAnswer(invocation -> {
+            InitialSyncApplication.register(pending);
+            return null;
+        }).doNothing().when(pluginDataSubscriber).onSubscribe(Mockito.any(PluginData.class));
+        final String json = getJson();
+
+        websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.UPDATE.name());
+        websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.UPDATE.name());
+        verify(pluginDataSubscriber).onSubscribe(Mockito.any(PluginData.class));
+
+        pending.completeExceptionally(new IllegalStateException("deferred plugin update rejected"));
+        websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.UPDATE.name());
+        websocketDataHandler.executor(ConfigGroupEnum.PLUGIN, json, DataEventTypeEnum.UPDATE.name());
+        verify(pluginDataSubscriber, Mockito.times(2)).onSubscribe(Mockito.any(PluginData.class));
     }
 
     @Test

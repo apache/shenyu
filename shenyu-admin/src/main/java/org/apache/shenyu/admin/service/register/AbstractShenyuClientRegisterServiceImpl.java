@@ -76,6 +76,7 @@ import java.util.Objects;
 import java.util.stream.Collectors;
 import java.util.function.Supplier;
 import java.util.function.BiConsumer;
+import java.util.regex.Pattern;
 
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 
@@ -86,6 +87,9 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
         implements ShenyuClientRegisterService, FencedRegisterService {
     
     private static final Logger LOG = LoggerFactory.getLogger(AbstractShenyuClientRegisterServiceImpl.class);
+
+    private static final Pattern PATH_VARIABLES = Pattern.compile("(?:/(?:"
+            + variablePattern("\\{", "[^{}]*", "}") + "|" + variablePattern("%7B", "(?:(?!%7[BD]).)*", "%7D") + "))+", Pattern.CASE_INSENSITIVE);
     
     /**
      * The Event publisher.
@@ -693,14 +697,24 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
     /**
      * adjustment such as '/aa/${xxx}/cc' replace to `/aa/`**`/cc` for client simpler annotation.
      * link: https://github.com/apache/shenyu/pull/3819
+     * The HTTP clients percent-encode the path they register, so a variable also arrives as '%7Bxxx%7D'.
      *
      * @param path the path
      * @return the replaced path
      */
     private String rewritePath(final String path) {
-        if (path.contains(AdminConstants.URI_VARIABLE_SUFFIX)) {
-            return path.replaceAll("(/\\{.*?})+", "/**");
-        }
-        return path;
+        return PATH_VARIABLES.matcher(path).replaceAll("/**");
+    }
+
+    /**
+     * build the pattern of a variable, whose regular expression can have braces of its own, such as '{id:\d{2}}'.
+     *
+     * @param open  the pattern of the opening brace
+     * @param text  the pattern of the text without braces
+     * @param close the pattern of the closing brace
+     * @return the pattern of the variable
+     */
+    private static String variablePattern(final String open, final String text, final String close) {
+        return open + text + "(?:" + open + text + close + text + ")*" + close;
     }
 }

@@ -19,7 +19,6 @@ package org.apache.shenyu.client.core.utils;
 
 import com.google.common.collect.ImmutableMap;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.shenyu.client.core.constant.ShenyuClientConstants;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
@@ -129,10 +128,9 @@ public class OpenApiUtils {
      */
     public static List<Parameter> generateRequestDocParameters(final String path, final Method method) {
         List<Parameter> list = new ArrayList<>();
-        Pair<Boolean, Annotation[][]> query = isQuery(method);
-        if (query.getLeft()) {
-            for (Annotation[] annotations : query.getRight()) {
-                Annotation annotation = findQueryAnnotation(annotations);
+        if (isQuery(method)) {
+            for (java.lang.reflect.Parameter methodParameter : method.getParameters()) {
+                Annotation annotation = findQueryAnnotation(methodParameter.getAnnotations());
                 if (Objects.isNull(annotation)) {
                     continue;
                 }
@@ -146,6 +144,9 @@ public class OpenApiUtils {
                     RequestPart requestPart = (RequestPart) annotation;
                     name = StringUtils.defaultIfEmpty(requestPart.name(), requestPart.value());
                     required = requestPart.required();
+                }
+                if (StringUtils.isEmpty(name) && methodParameter.isNamePresent()) {
+                    name = methodParameter.getName();
                 }
                 Parameter parameter = new Parameter();
                 parameter.setIn("query");
@@ -327,14 +328,14 @@ public class OpenApiUtils {
         return null;
     }
 
-    private static Pair<Boolean, Annotation[][]> isQuery(final Method method) {
+    private static boolean isQuery(final Method method) {
         Annotation[][] parameterAnnotations = method.getParameterAnnotations();
         for (Annotation[] parameterAnnotation : parameterAnnotations) {
             if (Objects.nonNull(findQueryAnnotation(parameterAnnotation))) {
-                return Pair.of(true, parameterAnnotations);
+                return true;
             }
         }
-        return Pair.of(false, null);
+        return false;
     }
 
     private static Annotation findQueryAnnotation(final Annotation[] annotations) {

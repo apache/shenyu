@@ -17,13 +17,7 @@
 
 package org.apache.shenyu.k8s.parser;
 
-import io.kubernetes.client.informer.cache.Indexer;
-import io.kubernetes.client.informer.cache.Lister;
 import io.kubernetes.client.openapi.apis.CoreV1Api;
-import io.kubernetes.client.openapi.models.V1EndpointAddress;
-import io.kubernetes.client.openapi.models.V1EndpointSubsetBuilder;
-import io.kubernetes.client.openapi.models.V1Endpoints;
-import io.kubernetes.client.openapi.models.V1EndpointsBuilder;
 import io.kubernetes.client.openapi.models.V1HTTPIngressPathBuilder;
 import io.kubernetes.client.openapi.models.V1Ingress;
 import io.kubernetes.client.openapi.models.V1IngressBuilder;
@@ -33,20 +27,17 @@ import io.kubernetes.client.openapi.models.V1IngressTLS;
 import io.kubernetes.client.openapi.models.V1IngressTLSBuilder;
 import io.kubernetes.client.openapi.models.V1Secret;
 import io.kubernetes.client.openapi.models.V1SecretBuilder;
-import io.kubernetes.client.openapi.models.V1Service;
-import io.kubernetes.client.openapi.models.V1ServiceBuilder;
+import io.kubernetes.client.openapi.models.V1ServiceBackendPort;
 import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
-import org.apache.shenyu.common.dto.convert.selector.WebSocketUpstream;
 import org.apache.shenyu.common.enums.OperatorEnum;
 import org.apache.shenyu.common.enums.ParamTypeEnum;
 import org.apache.shenyu.common.enums.PluginEnum;
-import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.k8s.common.BackendTarget;
+import org.apache.shenyu.k8s.common.IngressBackendPort;
 import org.apache.shenyu.k8s.common.IngressConfiguration;
-import org.apache.shenyu.k8s.common.IngressConstants;
 import org.apache.shenyu.k8s.common.ShenyuMemoryConfig;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
@@ -75,31 +66,12 @@ public class WebSocketParserTest {
 
     private static final String SERVICE_NAME = "ws-service";
 
-    private Indexer<V1Service> serviceIndexer;
-
-    private Indexer<V1Endpoints> endpointsIndexer;
-
-    private Lister<V1Service> serviceLister;
-
-    private Lister<V1Endpoints> endpointsLister;
-
-    @BeforeEach
-    @SuppressWarnings("unchecked")
-    public void setUp() {
-        serviceIndexer = mock(Indexer.class);
-        endpointsIndexer = mock(Indexer.class);
-        serviceLister = new Lister<>(serviceIndexer);
-        endpointsLister = new Lister<>(endpointsIndexer);
-    }
-
     @Test
-    public void testParseIngressRuleToWebSocketSelectorAndRule() {
-        mockEndpoints("10.0.0.1");
-
+    public void testParseIngressRuleToWebSocketSelectorRuleAndBinding() {
         V1Ingress ingress = createIngress(createRule("www.example.com", "/ws", "Prefix", SERVICE_NAME, 8001),
                 Collections.emptyMap(), null);
 
-        ShenyuMemoryConfig config = new WebSocketParser(serviceLister, endpointsLister).parse(ingress, null);
+        ShenyuMemoryConfig config = new WebSocketParser().parse(ingress, null);
 
         List<IngressConfiguration> routeConfigList = config.getRouteConfigList();
         assertNotNull(routeConfigList);
@@ -110,6 +82,7 @@ public class WebSocketParserTest {
         assertEquals(PluginEnum.WEB_SOCKET.getName(), selectorData.getPluginName());
         assertEquals(String.valueOf(PluginEnum.WEB_SOCKET.getCode()), selectorData.getPluginId());
         assertEquals("/ws", selectorData.getName());
+        assertEquals("[]", selectorData.getHandle());
         assertEquals(2, selectorData.getConditionList().size());
         assertEquals("www.example.com", selectorData.getConditionList().get(0).getParamValue());
         assertEquals(ParamTypeEnum.DOMAIN.getName(), selectorData.getConditionList().get(0).getParamType());
@@ -118,11 +91,9 @@ public class WebSocketParserTest {
         assertEquals(ParamTypeEnum.URI.getName(), selectorData.getConditionList().get(1).getParamType());
         assertEquals(OperatorEnum.STARTS_WITH.getAlias(), selectorData.getConditionList().get(1).getOperator());
 
-        List<WebSocketUpstream> upstreams = GsonUtils.getInstance().fromList(selectorData.getHandle(), WebSocketUpstream.class);
-        assertEquals(1, upstreams.size());
-        assertEquals("10.0.0.1:8001", upstreams.get(0).getUpstreamUrl());
-        assertEquals("ws://", upstreams.get(0).getProtocol());
-        assertEquals(100, upstreams.get(0).getWeight());
+        assertEquals(new BackendTarget(SERVICE_NAME, IngressBackendPort.from(new V1ServiceBackendPort().number(8001))),
+                routeConfigList.get(0).getPrimaryBackend());
+        assertNull(routeConfigList.get(0).getFallbackBackend());
 
         List<RuleData> ruleDataList = routeConfigList.get(0).getRuleDataList();
         assertEquals(1, ruleDataList.size());
@@ -133,8 +104,6 @@ public class WebSocketParserTest {
 
     @Test
     public void testPathTypeToOperatorMapping() {
-        mockEndpoints("10.0.0.1");
-
         assertEquals(OperatorEnum.EQ.getAlias(), parseFirstPathConditionOperator("Exact"));
         assertEquals(OperatorEnum.STARTS_WITH.getAlias(), parseFirstPathConditionOperator("Prefix"));
         assertEquals(OperatorEnum.MATCH.getAlias(), parseFirstPathConditionOperator("ImplementationSpecific"));
@@ -143,12 +112,10 @@ public class WebSocketParserTest {
 
     @Test
     public void testParseIngressRuleWithoutHost() {
-        mockEndpoints("10.0.0.1");
-
         V1Ingress ingress = createIngress(createRule(null, "/ws", "Prefix", SERVICE_NAME, 8001),
                 Collections.emptyMap(), null);
 
-        ShenyuMemoryConfig config = new WebSocketParser(serviceLister, endpointsLister).parse(ingress, null);
+        ShenyuMemoryConfig config = new WebSocketParser().parse(ingress, null);
 
         List<ConditionData> conditionList = config.getRouteConfigList().get(0).getSelectorData().getConditionList();
         assertEquals(1, conditionList.size());
@@ -163,7 +130,7 @@ public class WebSocketParserTest {
                 .endHttp().build();
         V1Ingress ingress = createIngress(rule, Collections.emptyMap(), null);
 
-        ShenyuMemoryConfig config = new WebSocketParser(serviceLister, endpointsLister).parse(ingress, null);
+        ShenyuMemoryConfig config = new WebSocketParser().parse(ingress, null);
 
         List<IngressConfiguration> routeConfigList = config.getRouteConfigList();
         assertNotNull(routeConfigList);
@@ -171,68 +138,27 @@ public class WebSocketParserTest {
     }
 
     @Test
-    public void testParseGlobalDefaultBackendWithServiceProtocolAnnotation() {
-        mockEndpoints("10.0.0.1", "10.0.0.2");
-        Map<String, String> serviceAnnotations = new HashMap<>();
-        serviceAnnotations.put(IngressConstants.UPSTREAMS_PROTOCOL_ANNOTATION_KEY, "ws://,wss://");
-        mockService(serviceAnnotations);
-
+    public void testParseIngressRuleRecordsFallbackBackendTarget() {
         V1Ingress ingress = new V1IngressBuilder()
                 .withNewMetadata().withName("ws-ingress").withNamespace(NAMESPACE).withAnnotations(Collections.emptyMap()).endMetadata()
                 .withNewSpec()
                 .withNewDefaultBackend().withNewService().withName(SERVICE_NAME).withNewPort().withNumber(8001).endPort().endService().endDefaultBackend()
+                .withRules(createRule(null, "/ws", "Prefix", "primary-ws", 8002))
                 .endSpec()
                 .build();
 
-        ShenyuMemoryConfig config = new WebSocketParser(serviceLister, endpointsLister).parse(ingress, null);
+        ShenyuMemoryConfig config = new WebSocketParser().parse(ingress, null);
 
-        assertNotNull(config.getGlobalDefaultBackend());
-        SelectorData selectorData = config.getGlobalDefaultBackend().getRight().getSelectorData();
-        assertEquals(PluginEnum.WEB_SOCKET.getName(), selectorData.getPluginName());
-        assertEquals("default-selector", selectorData.getName());
-
-        List<WebSocketUpstream> upstreams = GsonUtils.getInstance().fromList(selectorData.getHandle(), WebSocketUpstream.class);
-        assertEquals(2, upstreams.size());
-        assertEquals("10.0.0.1:8001", upstreams.get(0).getUpstreamUrl());
-        assertEquals("ws://", upstreams.get(0).getProtocol());
-        assertEquals("10.0.0.2:8001", upstreams.get(1).getUpstreamUrl());
-        assertEquals("wss://", upstreams.get(1).getProtocol());
-    }
-
-    @Test
-    public void testParseIngressRuleFallsBackToEmptyUpstreamWhenEndpointsMissing() {
-        V1Ingress ingress = createIngress(createRule(null, "/ws", "Prefix", SERVICE_NAME, 8001),
-                Collections.emptyMap(), null);
-
-        ShenyuMemoryConfig config = new WebSocketParser(serviceLister, endpointsLister).parse(ingress, null);
-
-        assertEquals("[]", config.getRouteConfigList().get(0).getSelectorData().getHandle());
-    }
-
-    @Test
-    public void testParseIngressRuleUsesDefaultUpstreamFromDefaultBackend() {
-        mockEndpoints("10.0.0.1");
-        mockService(Collections.emptyMap());
-
-        V1Ingress ingress = new V1IngressBuilder()
-                .withNewMetadata().withName("ws-ingress").withNamespace(NAMESPACE).withAnnotations(Collections.emptyMap()).endMetadata()
-                .withNewSpec()
-                .withNewDefaultBackend().withNewService().withName(SERVICE_NAME).withNewPort().withNumber(8001).endPort().endService().endDefaultBackend()
-                .withRules(createRule(null, "/ws", "Prefix", "unknown-service", 8002))
-                .endSpec()
-                .build();
-
-        ShenyuMemoryConfig config = new WebSocketParser(serviceLister, endpointsLister).parse(ingress, null);
-
-        List<WebSocketUpstream> upstreams = GsonUtils.getInstance()
-                .fromList(config.getRouteConfigList().get(0).getSelectorData().getHandle(), WebSocketUpstream.class);
-        assertEquals(1, upstreams.size());
-        assertEquals("10.0.0.1:8001", upstreams.get(0).getUpstreamUrl());
+        IngressConfiguration route = config.getRouteConfigList().get(0);
+        assertEquals("[]", route.getSelectorData().getHandle());
+        assertEquals(new BackendTarget("primary-ws", IngressBackendPort.from(new V1ServiceBackendPort().number(8002))),
+                route.getPrimaryBackend());
+        assertEquals(new BackendTarget(SERVICE_NAME, IngressBackendPort.from(new V1ServiceBackendPort().number(8001))),
+                route.getFallbackBackend());
     }
 
     @Test
     public void testParseTlsConfigurations() throws Exception {
-        mockEndpoints("10.0.0.1");
         CoreV1Api coreV1Api = mock(CoreV1Api.class);
         Map<String, byte[]> secretData = new HashMap<>();
         secretData.put("tls.crt", "crt".getBytes());
@@ -247,7 +173,7 @@ public class WebSocketParserTest {
                 Collections.emptyMap(),
                 new V1IngressTLSBuilder().withHosts(Arrays.asList("www.example.com")).withSecretName("ws-tls-secret").build());
 
-        ShenyuMemoryConfig config = new WebSocketParser(serviceLister, endpointsLister).parse(ingress, coreV1Api);
+        ShenyuMemoryConfig config = new WebSocketParser().parse(ingress, coreV1Api);
 
         assertNotNull(config.getTlsConfigList());
         assertEquals(1, config.getTlsConfigList().size());
@@ -260,7 +186,7 @@ public class WebSocketParserTest {
                 .withNewMetadata().withName("ws-ingress").withNamespace(NAMESPACE).endMetadata()
                 .build();
 
-        ShenyuMemoryConfig config = new WebSocketParser(serviceLister, endpointsLister).parse(ingress, null);
+        ShenyuMemoryConfig config = new WebSocketParser().parse(ingress, null);
 
         assertNull(config.getRouteConfigList());
         assertNull(config.getGlobalDefaultBackend());
@@ -269,23 +195,8 @@ public class WebSocketParserTest {
     private String parseFirstPathConditionOperator(final String pathType) {
         V1Ingress ingress = createIngress(createRule(null, "/ws", pathType, SERVICE_NAME, 8001),
                 Collections.emptyMap(), null);
-        ShenyuMemoryConfig config = new WebSocketParser(serviceLister, endpointsLister).parse(ingress, null);
+        ShenyuMemoryConfig config = new WebSocketParser().parse(ingress, null);
         return config.getRouteConfigList().get(0).getSelectorData().getConditionList().get(0).getOperator();
-    }
-
-    private void mockEndpoints(final String... ips) {
-        V1EndpointAddress[] addresses = Arrays.stream(ips).map(ip -> new V1EndpointAddress().ip(ip)).toArray(V1EndpointAddress[]::new);
-        V1Endpoints endpoints = new V1EndpointsBuilder()
-                .withNewMetadata().withNamespace(NAMESPACE).withName(SERVICE_NAME).endMetadata()
-                .withSubsets(new V1EndpointSubsetBuilder().withAddresses(addresses).build())
-                .build();
-        when(endpointsIndexer.getByKey(NAMESPACE + "/" + SERVICE_NAME)).thenReturn(endpoints);
-    }
-
-    private void mockService(final Map<String, String> annotations) {
-        when(serviceIndexer.getByKey(NAMESPACE + "/" + SERVICE_NAME)).thenReturn(new V1ServiceBuilder()
-                .withNewMetadata().withName(SERVICE_NAME).withNamespace(NAMESPACE).withAnnotations(annotations).endMetadata()
-                .withKind("Service").build());
     }
 
     private V1IngressRule createRule(final String host, final String path, final String pathType,
@@ -300,11 +211,12 @@ public class WebSocketParserTest {
     }
 
     private V1Ingress createIngress(final V1IngressRule rule, final Map<String, String> annotations, final V1IngressTLS tls) {
-        List<V1IngressTLS> tlsList = Objects.isNull(tls) ? Collections.emptyList() : Collections.singletonList(tls);
-        return new V1IngressBuilder()
+        V1IngressBuilder builder = new V1IngressBuilder()
                 .withNewMetadata().withName("ws-ingress").withNamespace(NAMESPACE).withAnnotations(annotations).endMetadata()
-                .withNewSpec().withRules(rule).withTls(tlsList).endSpec()
-                .withKind("Ingress")
-                .build();
+                .withNewSpec().withRules(rule).endSpec();
+        if (Objects.nonNull(tls)) {
+            builder.editSpec().withTls(tls).endSpec();
+        }
+        return builder.build();
     }
 }

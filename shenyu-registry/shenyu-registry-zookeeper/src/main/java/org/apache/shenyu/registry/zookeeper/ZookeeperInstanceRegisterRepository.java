@@ -100,6 +100,7 @@ public class ZookeeperInstanceRegisterRepository implements ShenyuInstanceRegist
         this.client.getClient().getConnectionStateListenable().addListener((c, newState) -> {
             if (newState == ConnectionState.RECONNECTED) {
                 nodeDataMap.forEach((k, v) -> {
+                    deleteNodeOfOldSession(k);
                     if (!client.isExist(k)) {
                         client.createOrUpdate(k, v, CreateMode.EPHEMERAL);
                         LOGGER.info("zookeeper registry client register instance success: {}", v);
@@ -122,8 +123,29 @@ public class ZookeeperInstanceRegisterRepository implements ShenyuInstanceRegist
         String realNode = InstancePathConstants.buildRealNode(instancePath, uriNodeName);
         String nodeData = GsonUtils.getInstance().toJson(instance);
         nodeDataMap.put(realNode, nodeData);
+        deleteNodeOfOldSession(realNode);
         client.createOrUpdate(realNode, nodeData, CreateMode.EPHEMERAL);
         LOGGER.info("zookeeper registry persistInstance success: {}", nodeData);
+    }
+
+    /**
+     * ZooKeeper deletes an ephemeral node together with the session that created it. A node that is left from an old session
+     * has to be created again, otherwise the instance disappears when that session expires.
+     *
+     * @param node the path of the instance node
+     */
+    private void deleteNodeOfOldSession(final String node) {
+        if (!client.isExist(node)) {
+            return;
+        }
+        try {
+            final Stat stat = client.getClient().checkExists().forPath(node);
+            if (Objects.nonNull(stat) && stat.getEphemeralOwner() != client.getClient().getZookeeperClient().getZooKeeper().getSessionId()) {
+                client.delete(node);
+            }
+        } catch (Exception e) {
+            throw new ShenyuException(e);
+        }
     }
 
     @Override

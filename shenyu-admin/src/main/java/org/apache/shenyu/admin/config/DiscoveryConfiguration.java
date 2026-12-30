@@ -66,9 +66,9 @@ public class DiscoveryConfiguration {
      * @return DiscoveryProcessor
      */
     @Bean("APDiscoveryProcessor")
-    public DiscoveryProcessor discoveryAPProcessor(final DiscoveryUpstreamMapper discoveryUpstreamMapper,
-                                                   final RegistrationFencingGuard registrationFencingGuard) {
-        return new APDiscoveryProcessor(discoveryUpstreamMapper, registrationFencingGuard);
+    public APDiscoveryProcessor discoveryAPProcessor(final DiscoveryUpstreamMapper discoveryUpstreamMapper,
+                                                     final RegistrationFencingGuard registrationFencingGuard) {
+        return new APDiscoveryProcessor(discoveryUpstreamMapper, registrationFencingGuard, false);
     }
 
     /**
@@ -82,7 +82,7 @@ public class DiscoveryConfiguration {
     @Bean
     public DiscoveryProcessorHolder discoveryProcessorHolder(@Qualifier("DefaultDiscoveryProcessor") final DiscoveryProcessor defaultDiscoveryProcessor,
                                                              @Qualifier("LocalDiscoveryProcessor") final DiscoveryProcessor localDiscoveryProcessor,
-                                                             @Qualifier("APDiscoveryProcessor") final DiscoveryProcessor eurekaDiscoveryProcessor) {
+                                                             @Qualifier("APDiscoveryProcessor") final APDiscoveryProcessor eurekaDiscoveryProcessor) {
         return new DiscoveryProcessorHolder(defaultDiscoveryProcessor, localDiscoveryProcessor, eurekaDiscoveryProcessor);
     }
 

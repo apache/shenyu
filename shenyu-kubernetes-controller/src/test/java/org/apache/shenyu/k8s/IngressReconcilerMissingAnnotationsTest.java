@@ -34,6 +34,8 @@ import io.kubernetes.client.openapi.models.V1IngressRule;
 import io.kubernetes.client.openapi.models.V1IngressRuleBuilder;
 import io.kubernetes.client.openapi.models.V1Secret;
 import io.kubernetes.client.openapi.models.V1Service;
+import io.kubernetes.client.openapi.models.V1ServiceBuilder;
+import io.kubernetes.client.openapi.models.V1ServicePort;
 import org.apache.shenyu.common.config.ssl.ShenyuSniAsyncMapping;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.k8s.cache.IngressCache;
@@ -94,6 +96,13 @@ public final class IngressReconcilerMissingAnnotationsTest {
                 .withKind("Ingress").build();
         when(ingressIndexer.getByKey(NAMESPACE + "/" + INGRESS_NAME)).thenReturn(mockedIngress);
         when(ingressInformer.getIndexer()).thenReturn(ingressIndexer);
+
+        final Indexer<V1Service> serviceIndexer = mock(Indexer.class);
+        when(serviceIndexer.getByKey(NAMESPACE + "/" + SERVICE_NAME)).thenReturn(new V1ServiceBuilder()
+                .withNewMetadata().withNamespace(NAMESPACE).withName(SERVICE_NAME).endMetadata()
+                .withNewSpec().withPorts(new V1ServicePort().port(8189).protocol("TCP")).endSpec()
+                .build());
+        when(serviceInformer.getIndexer()).thenReturn(serviceIndexer);
 
         Indexer<V1Endpoints> endpointsIndexer = mock(Indexer.class);
         V1Endpoints mockedEndpoints = new V1EndpointsBuilder().withKind("Endpoints")

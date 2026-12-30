@@ -26,6 +26,7 @@ import jakarta.validation.constraints.NotNull;
 import java.io.Serializable;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * this is plugin from by web front.
@@ -61,6 +62,16 @@ public class NamespacePluginDTO implements Serializable {
     @NotNull
     @Min(0)
     private Integer sort;
+
+    /**
+     * plugin names to sort after.
+     */
+    private Set<String> sortAfter;
+
+    /**
+     * plugin names to sort before.
+     */
+    private Set<String> sortBefore;
 
     /**
      * whether enabled.
@@ -157,6 +168,42 @@ public class NamespacePluginDTO implements Serializable {
     }
 
     /**
+     * Gets the value of sortAfter.
+     *
+     * @return the value of sortAfter
+     */
+    public Set<String> getSortAfter() {
+        return sortAfter;
+    }
+
+    /**
+     * Sets the sortAfter.
+     *
+     * @param sortAfter sortAfter
+     */
+    public void setSortAfter(final Set<String> sortAfter) {
+        this.sortAfter = sortAfter;
+    }
+
+    /**
+     * Gets the value of sortBefore.
+     *
+     * @return the value of sortBefore
+     */
+    public Set<String> getSortBefore() {
+        return sortBefore;
+    }
+
+    /**
+     * Sets the sortBefore.
+     *
+     * @param sortBefore sortBefore
+     */
+    public void setSortBefore(final Set<String> sortBefore) {
+        this.sortBefore = sortBefore;
+    }
+
+    /**
      * Gets the value of enabled.
      *
      * @return the value of enabled
@@ -240,12 +287,13 @@ public class NamespacePluginDTO implements Serializable {
         NamespacePluginDTO that = (NamespacePluginDTO) o;
         return Objects.equals(id, that.id) && Objects.equals(name, that.name) && Objects.equals(config, that.config)
                 && Objects.equals(sort, that.sort) && Objects.equals(enabled, that.enabled)
+                && Objects.equals(sortAfter, that.sortAfter) && Objects.equals(sortBefore, that.sortBefore)
                 && Objects.equals(pluginHandleList, that.pluginHandleList)
                 && Objects.equals(namespaceId, that.namespaceId);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(id, pluginId, name, config, sort, enabled, pluginHandleList, namespaceId);
+        return Objects.hash(id, pluginId, name, config, sort, enabled, sortAfter, sortBefore, pluginHandleList, namespaceId);
     }
 }

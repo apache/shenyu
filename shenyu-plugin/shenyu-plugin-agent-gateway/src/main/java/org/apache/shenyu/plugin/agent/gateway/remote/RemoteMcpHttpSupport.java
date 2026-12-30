@@ -56,11 +56,9 @@ import java.util.function.Function;
 final class RemoteMcpHttpSupport {
 
     static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
 
     static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(4);
-
-    private static final int BYTE_LIMIT = 8192;
 
     private static final int MAX_IN_FLIGHT = 64;
 
@@ -70,13 +68,16 @@ final class RemoteMcpHttpSupport {
 
     private static final int BYTE_ORDER_MARK = 0xFEFF;
 
+    private final RemoteServerBinding.Config config;
+
     private final HttpClient http;
 
     private final Set<CompletableFuture<?>> inFlight = new HashSet<>();
 
     private volatile boolean closed;
 
-    RemoteMcpHttpSupport(final HttpClient http) {
+    RemoteMcpHttpSupport(final HttpClient http, final RemoteServerBinding.Config config) {
+        this.config = config;
         this.http = http;
     }
 
@@ -91,7 +92,7 @@ final class RemoteMcpHttpSupport {
 
     Mono<HttpResponse<byte[]>> post(final HttpRequest.Builder builder, final ObjectNode message, final McpTransportContext context,
                                     final Function<byte[], HttpRequest.BodyPublisher> publisher) {
-        return post(builder, message, context, publisher, ignored -> new BoundedBody(BYTE_LIMIT));
+        return post(builder, message, context, publisher, ignored -> new BoundedBody(config.responseBytes()));
     }
 
     Mono<HttpResponse<byte[]>> post(final HttpRequest.Builder builder, final ObjectNode message, final McpTransportContext context,
@@ -102,7 +103,7 @@ final class RemoteMcpHttpSupport {
             return Mono.error(new TimeoutException("Deadline expired before upstream side effect"));
         }
         byte[] bytes = message.toString().getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > BYTE_LIMIT) {
+        if (bytes.length > config.requestBytes()) {
             return Mono.error(new IllegalArgumentException("Request byte limit"));
         }
         HttpRequest request = builder.timeout(budget)
@@ -118,7 +119,11 @@ final class RemoteMcpHttpSupport {
                 if (inFlight.size() >= MAX_IN_FLIGHT) {
                     return Mono.error(new IllegalStateException("Client concurrency limit"));
                 }
-                future = http.sendAsync(request, handler);
+                future = http.sendAsync(request, info -> {
+                    String reason = responseRejection(info.headers().allValues("Content-Encoding"),
+                            info.headers().allValues("Content-Length"), config.responseBytes());
+                    return Objects.isNull(reason) ? handler.apply(info) : BoundedBody.rejecting(reason);
+                });
                 inFlight.add(future);
             }
             return requestSignal(future).timeout(budget).doFinally(ignored -> {
@@ -128,11 +133,6 @@ final class RemoteMcpHttpSupport {
                 }
             });
         });
-    }
-
-    Mono<HttpResponse<Void>> discard(final HttpRequest request) {
-        return Mono.defer(() -> requestSignal(http.sendAsync(request, HttpResponse.BodyHandlers.discarding())))
-                .timeout(request.timeout().orElseThrow());
     }
 
     int pending() {
@@ -451,9 +451,41 @@ final class RemoteMcpHttpSupport {
         });
     }
 
+    /** Check every header occurrence before either transport requests body data. */
+    static String responseRejection(final List<String> encodings, final List<String> lengths, final int limit) {
+        if (hasNonIdentityEncoding(encodings)) {
+            return "Unsupported upstream content encoding";
+        }
+        for (String value : lengths) {
+            try {
+                int length = Integer.parseInt(value.trim());
+                if (length < 0 || length > limit) {
+                    return "Response byte limit";
+                }
+            } catch (NumberFormatException error) {
+                return "Response byte limit";
+            }
+        }
+        return null;
+    }
+
+    private static boolean hasNonIdentityEncoding(final List<String> values) {
+        for (String value : values) {
+            for (String token : value.split(",", -1)) {
+                String encoding = token.trim();
+                if (!"identity".equalsIgnoreCase(encoding)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static final class BoundedBody implements HttpResponse.BodySubscriber<byte[]> {
 
         private final int limit;
+
+        private final String rejection;
 
         private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
 
@@ -462,7 +494,16 @@ final class RemoteMcpHttpSupport {
         private Flow.Subscription subscription;
 
         private BoundedBody(final int limit) {
+            this(limit, null);
+        }
+
+        private BoundedBody(final int limit, final String rejection) {
             this.limit = limit;
+            this.rejection = rejection;
+        }
+
+        private static BoundedBody rejecting(final String reason) {
+            return new BoundedBody(0, reason);
         }
 
         @Override
@@ -473,6 +514,12 @@ final class RemoteMcpHttpSupport {
         @Override
         public void onSubscribe(final Flow.Subscription value) {
             subscription = value;
+            if (Objects.nonNull(rejection)) {
+                // Release the upstream body without requesting a single part.
+                value.cancel();
+                result.completeExceptionally(new IllegalArgumentException(rejection));
+                return;
+            }
             value.request(1);
         }
 

@@ -36,7 +36,7 @@ import reactor.core.publisher.Mono;
 /** Complete bounded remote directory with stable exposed-name lookup and native result routing. */
 public final class RemoteToolDirectory {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = RemoteMcpHttpSupport.JSON;
 
     private final Map<String, Entry> entries;
 

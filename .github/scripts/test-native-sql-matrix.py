@@ -318,9 +318,10 @@ class NativeSqlMatrixTest(unittest.TestCase):
                                 engine.check_mock_headers(upgrade=True)
 
     def test_actual_mapper_projects_metadata_and_preserves_detail_jar(self):
-        listing, detail = matrix.fragment_columns(ROOT / "shenyu-admin/src/main/resources/mappers/plugin-sqlmap.xml")
+        listing, detail, anchor = matrix.fragment_columns(ROOT / "shenyu-admin/src/main/resources/mappers/plugin-sqlmap.xml")
         self.assertNotIn("plugin_jar", listing)
         self.assertEqual(detail, listing + ["plugin_jar"])
+        self.assertEqual(anchor, ["sort_after", "sort_before"])
 
     def test_reject_list_blob_regression(self):
         xml = '<mapper><sql id="List_Column_List">id,plugin_jar</sql><sql id="Base_Column_List">id,plugin_jar</sql></mapper>'

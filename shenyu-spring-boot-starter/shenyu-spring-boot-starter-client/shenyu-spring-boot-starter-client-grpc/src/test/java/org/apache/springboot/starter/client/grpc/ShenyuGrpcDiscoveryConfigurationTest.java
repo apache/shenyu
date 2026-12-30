@@ -17,26 +17,35 @@
 
 package org.apache.springboot.starter.client.grpc;
 
+import org.apache.shenyu.client.core.disruptor.ShenyuClientRegisterEventPublisher;
 import org.apache.shenyu.client.core.register.ClientDiscoveryConfigRefreshedEventListener;
 import org.apache.shenyu.client.core.register.ClientRegisterConfig;
 import org.apache.shenyu.client.core.register.InstanceRegisterListener;
+import org.apache.shenyu.client.core.register.ShenyuClientRegisterRepositoryFactory;
+import org.apache.shenyu.client.grpc.server.GrpcServerBuilder;
+import org.apache.shenyu.client.grpc.server.GrpcServerRunner;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.register.client.http.HttpClientRegisterRepository;
 import org.apache.shenyu.register.common.config.ShenyuClientConfig;
 import org.apache.shenyu.register.common.config.ShenyuDiscoveryConfig;
 import org.apache.shenyu.register.common.dto.DiscoveryConfigRegisterDTO;
+import org.apache.shenyu.springboot.starter.client.common.config.ShenyuClientCommonBeanConfiguration;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedConstruction;
+import org.mockito.MockedStatic;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -49,6 +58,56 @@ class ShenyuGrpcDiscoveryConfigurationTest {
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(ShenyuGrpcDiscoveryConfiguration.class))
             .withPropertyValues("shenyu.register.enabled=false");
+
+    @Test
+    void testMissingClientConfiguration() {
+        ShenyuClientConfig config = new ShenyuClientConfig();
+        config.setNamespace("tenant");
+        runner.withBean("springMvcClientRegisterConfig", ClientRegisterConfig.class, () -> client)
+                .withBean(ShenyuClientConfig.class, () -> config)
+                .withBean(ShenyuDiscoveryConfig.class, () -> discovery)
+                .withPropertyValues("shenyu.discovery.register=true", "shenyu.discovery.serverList=registry:8848")
+                .run(context -> assertThat(context).hasNotFailed()
+                        .doesNotHaveBean(ShenyuGrpcDiscoveryConfiguration.class)
+                        .doesNotHaveBean(InstanceRegisterListener.class)
+                        .doesNotHaveBean(ClientDiscoveryConfigRefreshedEventListener.class));
+    }
+
+    @Test
+    void testActivatesWhenDiscoveryLoadedBeforeGrpcClientAndCommonConfiguration() {
+        final HttpClientRegisterRepository repository = mock(HttpClientRegisterRepository.class);
+        try (MockedStatic<ShenyuClientRegisterRepositoryFactory> factory = mockStatic(ShenyuClientRegisterRepositoryFactory.class);
+                MockedStatic<ShenyuClientRegisterEventPublisher> publisher = mockStatic(ShenyuClientRegisterEventPublisher.class);
+                MockedConstruction<GrpcServerRunner> serverRunner = mockConstruction(GrpcServerRunner.class)) {
+            factory.when(() -> ShenyuClientRegisterRepositoryFactory.newInstance(any())).thenReturn(repository);
+            publisher.when(ShenyuClientRegisterEventPublisher::getInstance).thenReturn(mock(ShenyuClientRegisterEventPublisher.class));
+            new ApplicationContextRunner()
+                    .withBean(HttpClientRegisterRepository.class, () -> repository, definition -> definition.setPrimary(true))
+                    .withBean(GrpcServerBuilder.class, () -> mock(GrpcServerBuilder.class))
+                    .withConfiguration(AutoConfigurations.of(ConfigurationPropertiesAutoConfiguration.class,
+                            ShenyuGrpcDiscoveryConfiguration.class, ShenyuGrpcClientConfiguration.class,
+                            ShenyuClientCommonBeanConfiguration.class))
+                    .withPropertyValues(
+                            "shenyu.register.registerType=http",
+                            "shenyu.register.serverLists=http://localhost:9095",
+                            "shenyu.client.grpc.props[contextPath]=/grpc",
+                            "shenyu.client.grpc.props[ipAndPort]=127.0.0.2:50051",
+                            "shenyu.client.grpc.props[host]=127.0.0.2",
+                            "shenyu.client.grpc.props[port]=50051",
+                            "shenyu.discovery.enable=true",
+                            "shenyu.discovery.type=nacos",
+                            "shenyu.discovery.serverList=registry:8848")
+                    .run(context -> {
+                        assertThat(context).hasNotFailed()
+                                .hasSingleBean(ShenyuGrpcDiscoveryConfiguration.class)
+                                .hasSingleBean(ClientDiscoveryConfigRefreshedEventListener.class);
+                        ArgumentCaptor<DiscoveryConfigRegisterDTO> captor = ArgumentCaptor.forClass(DiscoveryConfigRegisterDTO.class);
+                        verify(repository).doPersistDiscoveryConfig(captor.capture());
+                        assertThat(captor.getValue().getPluginName()).isEqualTo("grpc");
+                        assertThat(captor.getValue().getSelectorName()).isEqualTo("/grpc");
+                    });
+        }
+    }
 
     @Test
     void testMissingDiscoveryConfiguration() {

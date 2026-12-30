@@ -57,6 +57,8 @@ create table plugin
     date_created timestamp(3) default SYSDATE not null,
     date_updated timestamp(3) default SYSDATE not null,
     plugin_jar   BLOB,
+    sort_after   VARCHAR2(1024),
+    sort_before  VARCHAR2(1024),
     PRIMARY KEY (id)
 );
 -- Add comments to the columns
@@ -2629,6 +2631,8 @@ CREATE TABLE namespace_plugin_rel (
                                enabled NUMBER(4,0) DEFAULT 0 NOT NULL CHECK (enabled IN (0, 1)),
                                date_created      timestamp(3) default SYSDATE not null,
                                date_updated      timestamp(3) default SYSDATE not null,
+                               sort_after VARCHAR2(1024),
+                               sort_before VARCHAR2(1024),
                                CONSTRAINT pk_namespace_plugin_rel PRIMARY KEY (id)
 );
 
@@ -2640,6 +2644,8 @@ COMMENT ON COLUMN namespace_plugin_rel.sort IS 'Sort order';
 COMMENT ON COLUMN namespace_plugin_rel.enabled IS 'Whether the plugin is enabled (0 = not open, 1 = open)';
 COMMENT ON COLUMN namespace_plugin_rel.date_created IS 'Creation time';
 COMMENT ON COLUMN namespace_plugin_rel.date_updated IS 'Update time';
+COMMENT ON COLUMN namespace_plugin_rel.sort_after IS 'plugin names to sort after';
+COMMENT ON COLUMN namespace_plugin_rel.sort_before IS 'plugin names to sort before';
 
 INSERT /*+ IGNORE_ROW_ON_DUPKEY_INDEX (namespace_plugin_rel(id)) */ INTO namespace_plugin_rel (id,namespace_id,plugin_id, config, sort, enabled) VALUES ('1801816010882822145','649330b6-c2d7-4edc-be8e-8a54df9eb385','1', NULL, 20, 0);
 INSERT /*+ IGNORE_ROW_ON_DUPKEY_INDEX (namespace_plugin_rel(id)) */ INTO namespace_plugin_rel (id,namespace_id,plugin_id, config, sort, enabled) VALUES ('1801816010882822146','649330b6-c2d7-4edc-be8e-8a54df9eb385','10', NULL, 140, 0);
