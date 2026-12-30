@@ -1,0 +1,29 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# case,method,rawPath,X-Region,version,mode,sortFirst,decision,selectorId,ruleId
+regional,GET,/orders/42,eu,v2,beta,false,SELECTED,orders,regional
+other-header,GET,/orders/42,us,v2,beta,false,SELECTED,orders,fallback
+other-query,GET,/orders/42,eu,v1,beta,false,SELECTED,orders,fallback
+other-cookie,GET,/orders/42,eu,v2,stable,false,SELECTED,orders,fallback
+sort-first,GET,/orders/42,eu,v2,beta,true,SELECTED,orders,fallback
+rule-miss,DELETE,/orders/42,eu,v2,beta,false,RULE_UNMATCHED,orders,null
+selector-miss,GET,/catalog/42,eu,v2,beta,false,SELECTOR_UNMATCHED,null,null
+or-first,POST,/orders/42,us,v1,stable,false,SELECTED,orders,write
+or-second,PUT,/orders/42,us,v1,stable,false,SELECTED,orders,write
+encoded,GET,/orders/a%2Fb;v=1,eu,v2,beta,false,SELECTED,orders,regional
+default-rule,GET,/status,eu,v2,beta,false,SELECTOR_NOT_CONTINUED,orders,default_rule
+full-flow,GET,/other,us,v1,stable,true,FULL_FLOW_RULE,orders,write
+all-disabled,GET,/other,us,v1,stable,false,FULL_FLOW_NO_ENABLED_RULE,orders,null
