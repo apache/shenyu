@@ -182,6 +182,7 @@ public class WebClientPlugin extends AbstractHttpClientPlugin<ResponseEntity<Flu
         final WebClient.ResponseSpec responseSpec = requestHeadersSpec
                 .retrieve()
                 .onRawStatus(httpStatus -> shouldFailover(exchange, httpStatus), clientResponse -> clientResponse.releaseBody()
+                        .doOnSuccess(ignored -> markAttemptReceived(attempt))
                         .thenReturn(new ShenyuUpstreamStatusException(clientResponse.statusCode().value())))
                 // cover DefaultResponseSpec#DEFAULT_STATUS_HANDLER
                 .onRawStatus(httpStatus -> httpStatus >= 400, clientResponse -> Mono.empty());
@@ -216,6 +217,12 @@ public class WebClientPlugin extends AbstractHttpClientPlugin<ResponseEntity<Flu
             return Mono.empty();
         }
         return Mono.just(fluxResponseEntity);
+    }
+
+    private static void markAttemptReceived(final HttpRouteDeadline attempt) {
+        if (Objects.nonNull(attempt)) {
+            attempt.received();
+        }
     }
 
     private static void cancelUnclaimedBody(final ResponseEntity<Flux<DataBuffer>> entity) {

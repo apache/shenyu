@@ -30,6 +30,7 @@ import org.apache.shenyu.plugin.httpclient.exception.ShenyuUpstreamStatusExcepti
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
+import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.utils.DeferredRequestHeader;
@@ -455,6 +456,24 @@ public final class WebClientPluginTest {
         assertEquals(HttpStatus.GATEWAY_TIMEOUT, exchange.getResponse().getStatusCode());
         assertEquals("close", exchange.getResponse().getHeaders().getFirst(HttpHeaders.CONNECTION));
         assertFalse(exchange.getResponse().getHeaders().containsKey("X-Upstream"));
+    }
+
+    @Test
+    public void testFailoverReleaseBodyMarksAttemptReceivedToPreserveKeepAlive() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/test").build());
+        HttpRouteDeadline attempt = new HttpRouteDeadline(0L);
+        AtomicBoolean abandoned = new AtomicBoolean();
+        attempt.onAbandon(() -> abandoned.set(true));
+        exchange.getAttributes().put(HttpRouteDeadline.ATTEMPT, attempt);
+        exchange.getAttributes().put(Constants.RETRY_STRATEGY, RetryEnum.FAILOVER.getName());
+        WebClientPlugin plugin = new WebClientPlugin(mockWebClientError(), Constants.BYTES_PER_MB);
+
+        StepVerifier.create(plugin.doRequest(exchange, HttpMethod.GET.name(), URI.create("/test"), Flux.empty()))
+                .expectError(ShenyuUpstreamStatusException.class)
+                .verify();
+
+        attempt.abandon();
+        assertFalse(abandoned.get());
     }
 
     private ServerWebExchange generateServerWebExchange() {

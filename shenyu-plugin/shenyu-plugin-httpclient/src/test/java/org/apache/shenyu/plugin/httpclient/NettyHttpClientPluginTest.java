@@ -517,7 +517,12 @@ public final class NettyHttpClientPluginTest {
     }
 
     private DisposableServer headerServer() {
+        return headerServer(() -> { });
+    }
+
+    private DisposableServer headerServer(final Runnable onRequest) {
         return HttpServer.create().host("127.0.0.1").port(0).handle((request, response) -> {
+            onRequest.run();
             response.addHeader("X-Multi", "one").addHeader("x-multi", "two").addHeader("X-MULTI", "one").addHeader("X-Multi", "three");
             response.addHeader(HttpHeaders.SET_COOKIE, "a=1").addHeader(HttpHeaders.SET_COOKIE, "b=2").addHeader(HttpHeaders.SET_COOKIE, "a=1").addHeader(HttpHeaders.SET_COOKIE, "c=3");
             return response.header(HttpHeaders.CONTENT_TYPE, "text/plain").send();
@@ -625,8 +630,9 @@ public final class NettyHttpClientPluginTest {
 
     @Test
     void testNativeLateResponseCannotReplaceRestoredGatewayHeaders() {
-        DisposableServer upstream = headerServer();
-        AtomicInteger receivedHeaders = new AtomicInteger();
+        final AtomicInteger upstreamRequests = new AtomicInteger();
+        final AtomicInteger receivedHeaders = new AtomicInteger();
+        DisposableServer upstream = headerServer(upstreamRequests::incrementAndGet);
         DisposableServer gateway = HttpServer.create().host("127.0.0.1").port(0)
                 .handle(new ReactorHttpHandlerAdapter((request, response) -> {
                     response.getHeaders().set("X-Multi", "gateway-old");
@@ -637,11 +643,14 @@ public final class NettyHttpClientPluginTest {
                     exchange.getAttributes().put(HttpRouteResponseHeaders.ATTRIBUTE, headers);
                     headers.restore(exchange);
                     return nettyHttpClientPlugin.doRequest(exchange, "GET", URI.create("http://127.0.0.1:" + upstream.port() + "/test"), Flux.empty())
-                            .doOnNext(raw -> {
+                            .doOnNext(raw -> receivedHeaders.incrementAndGet())
+                            .then(Mono.defer(() -> {
                                 assertFalse(response.isCommitted());
-                                assertEquals(200, raw.status().code());
-                                receivedHeaders.incrementAndGet();
-                            }).then(Mono.defer(response::setComplete));
+                                assertNull(exchange.getAttribute(Constants.CLIENT_RESPONSE_ATTR));
+                                assertNull(exchange.getAttribute(Constants.CLIENT_RESPONSE_CONN_ATTR));
+                                assertNull(exchange.getAttribute(Constants.ORIGINAL_RESPONSE_CONTENT_TYPE_ATTR));
+                                return response.setComplete();
+                            }));
                 })).bindNow();
         try {
             HttpClient.create().get().uri("http://127.0.0.1:" + gateway.port() + "/test")
@@ -652,7 +661,8 @@ public final class NettyHttpClientPluginTest {
                         assertNull(response.responseHeaders().get(HttpHeaders.CONTENT_TYPE));
                         return body.then();
                     }).block(java.time.Duration.ofSeconds(5));
-            assertEquals(1, receivedHeaders.get());
+            assertEquals(1, upstreamRequests.get());
+            assertEquals(0, receivedHeaders.get());
         } finally {
             gateway.disposeNow();
             upstream.disposeNow();
