@@ -342,7 +342,7 @@ public class McpServerPlugin extends AbstractShenyuPlugin {
         final ShenyuStreamableHttpServerTransportProvider transportProvider =
                 shenyuMcpServerManager.getOrCreateStreamableHttpTransport(uri);
 
-        setupSessionContext(exchange, chain);
+        setupChainAndSessionContext(exchange, chain);
         final String sessionId = extractSessionId(exchange);
         if (Objects.nonNull(sessionId)) {
             transportProvider.bindExchange(sessionId, exchange);
@@ -393,18 +393,20 @@ public class McpServerPlugin extends AbstractShenyuPlugin {
     }
 
     /**
-     * Sets up session context and exchange correlation.
+     * Stores the plugin chain for tool calls, and the session id if the request has one.
+     * A request without a session id runs in a temporary session and needs the chain too.
      *
      * @param exchange the server web exchange
      * @param chain    the plugin chain
      */
-    private void setupSessionContext(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
-        // a tool call without a session id runs in a temporary session and needs the chain too
+    private void setupChainAndSessionContext(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
         exchange.getAttributes().put(Constants.CHAIN, chain);
         final String sessionId = extractSessionId(exchange);
         if (Objects.nonNull(sessionId)) {
             exchange.getAttributes().put(MCP_SESSION_ID_ATTR, sessionId);
-            LOG.debug("Set up session context for sessionId: {}", sessionId);
+            LOG.debug("Set up plugin chain and session context for sessionId: {}", sessionId);
+        } else {
+            LOG.debug("Set up plugin chain for a request without a session id");
         }
     }
 
@@ -413,7 +415,7 @@ public class McpServerPlugin extends AbstractShenyuPlugin {
                                         final ShenyuSseServerTransportProvider transportProvider) {
         final String sessionId = extractSessionId(exchange);
         if (Objects.nonNull(sessionId) && transportProvider.bindExchange(sessionId, exchange)) {
-            setupSessionContext(exchange, chain);
+            setupChainAndSessionContext(exchange, chain);
         }
     }
 

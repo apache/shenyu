@@ -421,6 +421,7 @@ class McpServerPluginTest {
 
     /**
      * A client may call a tool without a session. The transport uses a temporary session then.
+     * A request with an unknown session id takes the same path in the transport with the same exchange.
      */
     @Test
     void testStreamableHttpToolCallWithoutSession() {
@@ -443,6 +444,9 @@ class McpServerPluginTest {
         assertNotNull(body);
         assertTrue(body.contains("pong"), body);
         assertFalse(body.contains("Tool execution failed"), body);
+        final String temporarySessionId = toolCall.getAttribute("MCP_SESSION_ID");
+        assertNotNull(temporarySessionId);
+        assertNull(ShenyuMcpExchangeHolder.get(temporarySessionId));
     }
 
     /**

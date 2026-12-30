@@ -569,6 +569,8 @@ public class ShenyuStreamableHttpServerTransportProvider implements McpServerTra
 
     /**
      * Configures exchange attributes for the given session.
+     * The tool callback reads the attributes of this exchange, including {@code Constants.CHAIN},
+     * so they must survive if the exchange is ever copied here.
      *
      * @param exchange  the server web exchange
      * @param sessionId the session identifier
