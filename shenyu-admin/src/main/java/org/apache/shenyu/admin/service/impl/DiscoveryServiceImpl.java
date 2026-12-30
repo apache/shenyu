@@ -118,7 +118,7 @@ public class DiscoveryServiceImpl implements DiscoveryService {
 
     private final TransactionTemplate retryTransaction;
 
-    private volatile long eurekaTerm;
+    private volatile long discoveryTerm;
 
     private final DiscoverySyncRetryer syncRetryer;
 
@@ -548,34 +548,41 @@ public class DiscoveryServiceImpl implements DiscoveryService {
 
     @Override
     public void startEurekaDiscovery(final boolean async) {
-        if (!discoveryProcessorHolder.getEurekaProcessor().start()) {
+        if (!discoveryProcessorHolder.start()) {
             return;
         }
-        long term = eurekaTerm;
-        syncRetryer.recover(() -> restoreEureka(term), async);
+        long term = discoveryTerm;
+        syncRetryer.recover(() -> restoreExternalDiscoveries(term), async);
     }
 
-    private void restoreEureka(final long term) {
-        if (term != eurekaTerm) {
+    private void restoreExternalDiscoveries(final long term) {
+        if (term != discoveryTerm) {
             return;
         }
         int configured = 0;
         for (DiscoveryDO discovery : discoveryMapper.selectAll()) {
-            if (term != eurekaTerm) {
+            if (term != discoveryTerm) {
                 return;
             }
-            if (DiscoveryMode.EUREKA.name().equalsIgnoreCase(discovery.getDiscoveryType())) {
+            if (isExternalDiscovery(discovery.getDiscoveryType())) {
                 configured++;
                 syncRetryer.syncNow(discovery.getId());
             }
         }
-        LOG.info("Eureka recovery: configured discoveries={}, active watches={}", configured, discoveryProcessorHolder.getEurekaProcessor().watchCount());
+        LOG.info("Discovery recovery: configured discoveries={}, active watches={}", configured, discoveryProcessorHolder.watchCount());
+    }
+
+    private boolean isExternalDiscovery(final String type) {
+        return DiscoveryMode.EUREKA.name().equalsIgnoreCase(type)
+                || DiscoveryMode.NACOS.name().equalsIgnoreCase(type)
+                || DiscoveryMode.ZOOKEEPER.name().equalsIgnoreCase(type)
+                || DiscoveryMode.ETCD.name().equalsIgnoreCase(type);
     }
 
     @Override
     public void stopEurekaDiscovery() {
-        eurekaTerm++;
-        discoveryProcessorHolder.getEurekaProcessor().stop();
+        discoveryTerm++;
+        discoveryProcessorHolder.stop();
     }
 
     private void syncData(final List<DiscoveryDO> discoveryDOS) {

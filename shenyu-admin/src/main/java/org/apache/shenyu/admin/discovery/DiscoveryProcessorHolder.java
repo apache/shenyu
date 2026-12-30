@@ -46,6 +46,42 @@ public class DiscoveryProcessorHolder {
     }
 
     /**
+     * Acquire the external discovery subscriptions for this Admin.
+     *
+     * @return whether any processor needs recovery
+     */
+    public synchronized boolean start() {
+        boolean started = apDiscoveryProcessor.start();
+        if (defaultDiscoveryProcessor instanceof DefaultDiscoveryProcessor processor) {
+            started = processor.start() || started;
+        }
+        return started;
+    }
+
+    /**
+     * Retire the external subscriptions on shutdown or loss of leadership.
+     */
+    public synchronized void stop() {
+        if (defaultDiscoveryProcessor instanceof DefaultDiscoveryProcessor processor) {
+            processor.stop();
+        }
+        apDiscoveryProcessor.stop();
+    }
+
+    /**
+     * Count active external service watches.
+     *
+     * @return watch count
+     */
+    public int watchCount() {
+        int count = apDiscoveryProcessor.watchCount();
+        if (defaultDiscoveryProcessor instanceof DefaultDiscoveryProcessor processor) {
+            count += processor.watchCount();
+        }
+        return count;
+    }
+
+    /**
      * chooseProcessor.
      *
      * @param mode mode

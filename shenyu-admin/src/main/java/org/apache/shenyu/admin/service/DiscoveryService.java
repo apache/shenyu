@@ -95,14 +95,15 @@ public interface DiscoveryService {
     String delete(String discoveryId, String namespaceId);
 
     /**
-     * Restore Eureka subscriptions for this Admin.
+     * Restore persisted external discovery subscriptions for this Admin.
+     * The method name is retained for compatibility with the Eureka recovery hooks.
      *
      * @param async run off the cluster election thread
      */
     void startEurekaDiscovery(boolean async);
 
     /**
-     * Relinquish Eureka subscriptions on shutdown or loss of leadership.
+     * Relinquish external discovery subscriptions on shutdown or loss of leadership.
      */
     void stopEurekaDiscovery();
 

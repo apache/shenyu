@@ -44,7 +44,9 @@ public class DiscoveryConfiguration {
     @Bean("DefaultDiscoveryProcessor")
     public DiscoveryProcessor discoveryDefaultProcessor(final DiscoveryUpstreamMapper discoveryUpstreamMapper,
                                                         final RegistrationFencingGuard registrationFencingGuard) {
-        return new DefaultDiscoveryProcessor(discoveryUpstreamMapper, registrationFencingGuard);
+        DefaultDiscoveryProcessor processor = new DefaultDiscoveryProcessor(discoveryUpstreamMapper, registrationFencingGuard);
+        processor.stop();
+        return processor;
     }
 
     /**
