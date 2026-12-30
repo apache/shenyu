@@ -22,6 +22,9 @@ import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Mono;
 import reactor.netty.Connection;
 
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -40,5 +43,20 @@ public final class ConnectionContextTest {
         Mono<Connection> connection = context.getTcpClientConnection("127.0.0.1", new ActivityConnectionObserver("test"));
 
         assertSame(failure, assertThrows(ShenyuException.class, connection::block));
+    }
+
+    @Test
+    public void everySubscriptionShouldChooseAnUpstreamAgain() {
+        AtomicInteger choices = new AtomicInteger();
+        ConnectionContext context = new ConnectionContext(ip -> {
+            throw new ShenyuException("no upstream, choice " + choices.incrementAndGet());
+        });
+
+        Mono<Connection> connection = context.getTcpClientConnection("127.0.0.1", new ActivityConnectionObserver("test"));
+
+        assertEquals(0, choices.get());
+        assertEquals("no upstream, choice 1", assertThrows(ShenyuException.class, connection::block).getMessage());
+        assertEquals("no upstream, choice 2", assertThrows(ShenyuException.class, connection::block).getMessage());
+        assertEquals(2, choices.get());
     }
 }
