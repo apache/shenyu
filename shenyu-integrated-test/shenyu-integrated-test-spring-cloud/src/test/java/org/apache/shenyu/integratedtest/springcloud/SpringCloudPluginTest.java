@@ -17,26 +17,15 @@
 
 package org.apache.shenyu.integratedtest.springcloud;
 
-import org.apache.shenyu.common.enums.PluginEnum;
-import org.apache.shenyu.integratedtest.common.AbstractPluginDataInit;
 import org.apache.shenyu.integratedtest.common.dto.OrderDTO;
 import org.apache.shenyu.integratedtest.common.helper.HttpHelper;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-public class SpringCloudPluginTest extends AbstractPluginDataInit {
-
-    @BeforeAll
-    public static void setup() throws IOException {
-        String pluginResult = initPlugin(PluginEnum.DIVIDE.getName(), "{\"enabled\":true}");
-        assertThat(pluginResult, is("success"));
-    }
+public class SpringCloudPluginTest extends SpringCloudFixtureTest {
 
     @Test
     public void testHelloWorld() throws IOException {

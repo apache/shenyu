@@ -17,8 +17,14 @@
 
 package org.apache.shenyu.plugin.sync.data.websocket.client;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.apache.shenyu.common.dto.WebsocketSyncFrame;
+import org.apache.shenyu.common.dto.WebsocketSyncFrameV2;
+import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Channel;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
@@ -33,8 +39,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 /**
  * Tests initial synchronization readiness independently of the socket handshake.
@@ -253,6 +263,54 @@ class InitialSyncStateTest {
     }
 
     @Test
+    void testStructuredFrameAppliesParsedPayloadWithoutReEncoding() {
+        AtomicBoolean ready = new AtomicBoolean();
+        InitialSyncState state = new InitialSyncState(ready);
+        String id = state.begin();
+        JsonObject payload = JsonParser.parseString("{\"groupType\":\"PLUGIN\",\"data\":[]}").getAsJsonObject();
+        StringBuilder applied = new StringBuilder();
+        state.accept(new WebsocketSyncFrameV2(id, 0, payload),
+                value -> applied.append(value.getAsJsonObject().get("groupType").getAsString()));
+        assertEquals("PLUGIN", applied.toString());
+        assertFalse(ready.get());
+        state.accept(new WebsocketSyncFrameV2(id, 1, null), value -> { });
+        assertTrue(ready.get());
+        assertTrue(state.isComplete());
+    }
+
+    @Test
+    void testStructuredFrameKeepsSequenceAndRequestValidation() {
+        AtomicBoolean ready = new AtomicBoolean();
+        InitialSyncState state = new InitialSyncState(ready);
+        String id = state.begin();
+        JsonObject payload = JsonParser.parseString("{\"groupType\":\"PLUGIN\"}").getAsJsonObject();
+        state.accept(new WebsocketSyncFrameV2(id, 1, payload), value -> { });
+        state.accept(new WebsocketSyncFrameV2(id, 0, null), value -> { });
+        assertFalse(ready.get());
+        assertTrue(state.needsReconnect());
+        String retry = state.begin();
+        state.accept(new WebsocketSyncFrameV2(retry, 0, null), value -> { });
+        assertTrue(ready.get());
+    }
+
+    @Test
+    void testStructuredFrameSerializationRoundTrip() {
+        JsonObject payload = JsonParser.parseString("{\"groupType\":\"PLUGIN\",\"data\":[]}").getAsJsonObject();
+        String wire = GsonUtils.getInstance().toJson(new WebsocketSyncFrameV2("request", 0, payload));
+        assertFalse(wire.contains("\\\"groupType\\\""));
+        WebsocketSyncFrameV2 parsed = GsonUtils.getInstance().fromJson(wire, WebsocketSyncFrameV2.class);
+        assertEquals(WebsocketSyncFrameV2.EVENT_TYPE, GsonUtils.getInstance().fromJson(wire, com.google.gson.JsonObject.class)
+                .get("eventType").getAsString());
+        assertEquals("request", parsed.getRequestId());
+        assertEquals(0, parsed.getSequence());
+        assertEquals("PLUGIN", parsed.getPayload().getAsJsonObject().get("groupType").getAsString());
+        WebsocketSyncFrameV2 end = GsonUtils.getInstance().fromJson(
+                GsonUtils.getInstance().toJson(new WebsocketSyncFrameV2("request", 1, null)),
+                WebsocketSyncFrameV2.class);
+        assertNull(end.getPayload());
+    }
+
+    @Test
     void testCompletionWaitsForApplication() throws Exception {
         AtomicBoolean ready = new AtomicBoolean();
         InitialSyncState state = new InitialSyncState(ready);
@@ -283,5 +341,26 @@ class InitialSyncStateTest {
             release.countDown();
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void reportsCompletionOnlyAfterPendingWork() {
+        Channel channel = mock(Channel.class);
+        AtomicInteger completions = new AtomicInteger();
+        InitialSyncState state = new InitialSyncState(new AtomicBoolean(), completions::incrementAndGet, channel);
+        String attempt = state.begin();
+        CompletableFuture<Void> pending = new CompletableFuture<>();
+        state.accept(new WebsocketSyncFrame(attempt, 0, "data"), value -> InitialSyncApplication.register(pending));
+        state.accept(new WebsocketSyncFrame(attempt, 1, null), value -> { });
+        verify(channel).signal(Signal.PENDING, 0);
+        verify(channel).signal(Signal.FRAMED, 0);
+        verify(channel, never()).signal(Signal.COMPLETE, 0);
+        pending.complete(null);
+        verify(channel).signal(Signal.COMPLETE, 0);
+        assertEquals(1, completions.get());
+        String next = state.begin();
+        state.accept(new WebsocketSyncFrame(next, 3, null), value -> { });
+        verify(channel).signal(Signal.OUT_OF_SEQUENCE, 3);
+        assertFalse(state.isComplete());
     }
 }

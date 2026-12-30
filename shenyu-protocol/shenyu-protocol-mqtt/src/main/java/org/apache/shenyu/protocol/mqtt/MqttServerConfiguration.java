@@ -53,6 +53,7 @@ public class MqttServerConfiguration {
         MqttContext context = new MqttContext();
         context.setPassword(effectivePassword());
         context.setPort(getPort());
+        context.setBossGroupThreadCount(getBossGroupThreadCount());
         context.setMaxPayloadSize(getMaxPayloadSize());
         context.setUserName(getUserName());
         context.setWorkerGroupThreadCount(getWorkerGroupThreadCount());
@@ -74,6 +75,7 @@ public class MqttServerConfiguration {
             return false;
         }
         return port == other.port
+                && bossGroupThreadCount == other.bossGroupThreadCount
                 && maxPayloadSize == other.maxPayloadSize
                 && workerGroupThreadCount == other.workerGroupThreadCount
                 && Objects.equals(userName, other.userName)

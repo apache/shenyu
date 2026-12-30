@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.springboot.starter.plugin.httpclient;
 
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Metrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterEach;
@@ -33,6 +35,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -58,6 +61,7 @@ class HttpClientPoolMetricsTest {
 
     @AfterEach
     void tearDown() {
+        metrics.close();
         registry.getMeters().stream().filter(meter -> poolName.equals(meter.getId().getTag("name")))
                 .forEach(meter -> Metrics.globalRegistry.remove(meter.getId()));
         Metrics.removeRegistry(registry);
@@ -107,6 +111,71 @@ class HttpClientPoolMetricsTest {
         } finally {
             acquired.cancel(true);
         }
+    }
+
+    @Test
+    void pendingAcquiresSumsHttp1ConnectionsAndHttp2Streams() {
+        AtomicInteger h1Pending = new AtomicInteger(2);
+        AtomicInteger h2Pending = new AtomicInteger(4);
+        Gauge h1Gauge = Gauge.builder("reactor.netty.connection.provider.pending.connections", h1Pending, AtomicInteger::get)
+                .tag("name", poolName)
+                .register(Metrics.globalRegistry);
+        Gauge h2Gauge = Gauge.builder("reactor.netty.connection.provider.pending.streams", h2Pending, AtomicInteger::get)
+                .tag("name", "http2." + poolName)
+                .register(Metrics.globalRegistry);
+        try {
+            assertEquals(6L, metrics.pendingAcquires());
+            Metrics.globalRegistry.remove(h2Gauge.getId());
+            assertEquals(2L, metrics.pendingAcquires());
+        } finally {
+            Metrics.globalRegistry.remove(h1Gauge.getId());
+            Metrics.globalRegistry.remove(h2Gauge.getId());
+        }
+    }
+
+    @Test
+    void pendingAcquiresIsolatesMeterNamesAndReleasesGlobalRegistryOnClose() {
+        String h2NamedPool = "http2." + poolName;
+        HttpClientPoolMetrics h2NamedMetrics = new HttpClientPoolMetrics(h2NamedPool);
+        Gauge connFoo = Gauge.builder("reactor.netty.connection.provider.pending.connections", () -> 2)
+                .tag("name", poolName)
+                .register(Metrics.globalRegistry);
+        Gauge streamFoo = Gauge.builder("reactor.netty.connection.provider.pending.streams", () -> 9)
+                .tag("name", poolName)
+                .register(Metrics.globalRegistry);
+        Gauge streamH2Foo = Gauge.builder("reactor.netty.connection.provider.pending.streams", () -> 4)
+                .tag("name", h2NamedPool)
+                .register(Metrics.globalRegistry);
+        Gauge connH2Foo = Gauge.builder("reactor.netty.connection.provider.pending.connections", () -> 7)
+                .tag("name", h2NamedPool)
+                .register(Metrics.globalRegistry);
+        Gauge streamH2H2Foo = Gauge.builder("reactor.netty.connection.provider.pending.streams", () -> 1)
+                .tag("name", "http2." + h2NamedPool)
+                .register(Metrics.globalRegistry);
+        try {
+            long registriesBeforeClose = countSimpleMeterRegistries();
+            assertTrue(registriesBeforeClose >= 2L);
+            assertEquals(6L, metrics.pendingAcquires());
+            assertEquals(8L, h2NamedMetrics.pendingAcquires());
+
+            metrics.close();
+            h2NamedMetrics.close();
+            assertEquals(registriesBeforeClose - 1L, countSimpleMeterRegistries());
+        } finally {
+            h2NamedMetrics.close();
+            Metrics.globalRegistry.remove(connFoo.getId());
+            Metrics.globalRegistry.remove(streamFoo.getId());
+            Metrics.globalRegistry.remove(streamH2Foo.getId());
+            Metrics.globalRegistry.remove(connH2Foo.getId());
+            Metrics.globalRegistry.remove(streamH2H2Foo.getId());
+        }
+    }
+
+    private long countSimpleMeterRegistries() {
+        return Metrics.globalRegistry.getRegistries().stream()
+                .filter(SimpleMeterRegistry.class::isInstance)
+                .map(MeterRegistry.class::cast)
+                .count();
     }
 
     private long count(final String outcome) {

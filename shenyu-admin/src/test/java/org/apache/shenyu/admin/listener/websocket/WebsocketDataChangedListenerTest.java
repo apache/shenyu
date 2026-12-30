@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.shenyu.admin.service.NamespaceRevisionAssignmentService;
 import org.apache.shenyu.admin.config.WebSocketSyncConfiguration;
 import org.apache.shenyu.admin.config.properties.WebsocketSyncProperties;
 import org.apache.shenyu.common.constant.Constants;
@@ -36,6 +37,7 @@ import org.apache.shenyu.common.dto.ProxyApiKeyData;
 import org.apache.shenyu.common.dto.ProxySelectorData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.dto.WebsocketData;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.junit.jupiter.api.BeforeEach;
@@ -45,7 +47,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.mockito.stubbing.Answer;
 
 import java.sql.Timestamp;
 import java.util.ArrayList;
@@ -55,6 +56,8 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.mock;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -94,16 +97,37 @@ public final class WebsocketDataChangedListenerTest {
      * test PluginData.
      */
     @Test
+    void excludesOnlyEnrolledRewriteRowsFromIncrementalAndFullSnapshots() {
+        NamespaceRevisionAssignmentService assignments = mock(NamespaceRevisionAssignmentService.class);
+        when(assignments.isRevisionManaged("enrolled")).thenReturn(true);
+        websocketDataChangedListener.setRevisionAssignments(assignments);
+        SelectorData draft = SelectorData.builder().id("draft-selector").pluginName("rewrite").namespaceId("enrolled").build();
+        SelectorData live = SelectorData.builder().id("ordinary-selector").pluginName("divide").namespaceId("enrolled").build();
+        RuleData draftRule = new RuleData().setId("draft-rule").setNamespaceId("enrolled").setPluginName("rewrite").setHandle("draft-content");
+        RuleData other = new RuleData().setId("ordinary-rule").setNamespaceId("ordinary").setPluginName("rewrite");
+        try (MockedStatic<WebsocketCollector> collector = mockStatic(WebsocketCollector.class)) {
+            websocketDataChangedListener.onSelectorChanged(List.of(draft, live), DataEventTypeEnum.UPDATE);
+            collector.verify(() -> WebsocketCollector.sendConfiguration(eq("enrolled"), argThat(frame -> frame.getData().equals(List.of(live))), eq(DataEventTypeEnum.UPDATE)));
+            websocketDataChangedListener.onRuleChanged(List.of(draftRule, other), DataEventTypeEnum.UPDATE);
+            collector.verify(() -> WebsocketCollector.sendConfiguration(eq("ordinary"), argThat(frame -> frame.getData().equals(List.of(other))), eq(DataEventTypeEnum.UPDATE)));
+            collector.verify(() -> WebsocketCollector.sendConfiguration(eq("enrolled"), any(), eq(DataEventTypeEnum.UPDATE)), org.mockito.Mockito.times(1));
+            websocketDataChangedListener.onRuleChanged(List.of(draftRule), DataEventTypeEnum.REFRESH, "enrolled");
+            collector.verify(() -> WebsocketCollector.send(eq("enrolled"), argThat(frame -> frame.contains("\"fullSnapshot\":true")
+                    && frame.contains("\"data\":[]") && !frame.contains("draft-content")), eq(DataEventTypeEnum.REFRESH)));
+        }
+    }
+
+    @Test
     public void testOnPluginChanged() {
         String message = "{\"groupType\":\"PLUGIN\",\"eventType\":\"UPDATE\",\"data\":[{\"config\":\"{\\\\\\\"model\\\\\\\":\\\\\\\"black\\\\\\\"}\","
                 + "\"role\":\"1\",\"id\":\"2\",\"name\":\"waf\",\"enabled\":true,\"namespaceId\":\"649330b6-c2d7-4edc-be8e-8a54df9eb385\"}],\"fullSnapshot\":false}";
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
-            mockedStatic.when(() -> WebsocketCollector.send(anyString(), anyString(), any()))
+            mockedStatic.when(() -> WebsocketCollector.sendConfiguration(anyString(), any(), any()))
                 .thenAnswer(invocation -> null);
             websocketDataChangedListener.onPluginChanged(pluginDataList, DataEventTypeEnum.UPDATE);
-            mockedStatic.verify(() -> WebsocketCollector.send(
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(
                 eq(Constants.SYS_DEFAULT_NAMESPACE_ID),
-                argThat(actualMsg -> jsonEquals(message, actualMsg)),
+                argThat(actualData -> dataEquals(message, actualData)),
                 eq(DataEventTypeEnum.UPDATE)
             ));
         }
@@ -116,7 +140,7 @@ public final class WebsocketDataChangedListenerTest {
     public void testOnPluginChangedEmptyList() {
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
             websocketDataChangedListener.onPluginChanged(Collections.emptyList(), DataEventTypeEnum.UPDATE);
-            mockedStatic.verify(() -> WebsocketCollector.send(anyString(), anyString(), any()), never());
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(anyString(), any(), any()), never());
         }
     }
 
@@ -126,12 +150,12 @@ public final class WebsocketDataChangedListenerTest {
     @Test
     public void testOnSelectorChanged() {
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
-            mockedStatic.when(() -> WebsocketCollector.send(anyString(), anyString(), any()))
+            mockedStatic.when(() -> WebsocketCollector.sendConfiguration(anyString(), any(), any()))
                 .thenAnswer(invocation -> null);
             websocketDataChangedListener.onSelectorChanged(selectorDataList, DataEventTypeEnum.UPDATE);
-            mockedStatic.verify(() -> WebsocketCollector.send(
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(
                 eq(Constants.SYS_DEFAULT_NAMESPACE_ID),
-                anyString(),
+                any(),
                 eq(DataEventTypeEnum.UPDATE)
             ));
         }
@@ -144,7 +168,7 @@ public final class WebsocketDataChangedListenerTest {
     public void testOnSelectorChangedEmptyList() {
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
             websocketDataChangedListener.onSelectorChanged(Collections.emptyList(), DataEventTypeEnum.DELETE);
-            mockedStatic.verify(() -> WebsocketCollector.send(anyString(), anyString(), any()), never());
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(anyString(), any(), any()), never());
         }
     }
 
@@ -154,12 +178,12 @@ public final class WebsocketDataChangedListenerTest {
     @Test
     public void testOnRuleChanged() {
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
-            mockedStatic.when(() -> WebsocketCollector.send(anyString(), anyString(), any()))
+            mockedStatic.when(() -> WebsocketCollector.sendConfiguration(anyString(), any(), any()))
                 .thenAnswer(invocation -> null);
             websocketDataChangedListener.onRuleChanged(ruleDataList, DataEventTypeEnum.UPDATE);
-            mockedStatic.verify(() -> WebsocketCollector.send(
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(
                 eq(Constants.SYS_DEFAULT_NAMESPACE_ID),
-                anyString(),
+                any(),
                 eq(DataEventTypeEnum.UPDATE)
             ));
         }
@@ -172,7 +196,7 @@ public final class WebsocketDataChangedListenerTest {
     public void testOnRuleChangedEmptyList() {
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
             websocketDataChangedListener.onRuleChanged(Collections.emptyList(), DataEventTypeEnum.DELETE);
-            mockedStatic.verify(() -> WebsocketCollector.send(anyString(), anyString(), any()), never());
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(anyString(), any(), any()), never());
         }
     }
 
@@ -186,12 +210,10 @@ public final class WebsocketDataChangedListenerTest {
                 + "\"enabled\":true,\"paramDataList\":[{\"appName\":\"axiba\",\"appParam\":\"123\"}]"
                 + ",\"pathDataList\":[{\"appName\":\"alibaba\",\"path\":\"/1\",\"enabled\":true}],\"namespaceId\":\"649330b6-c2d7-4edc-be8e-8a54df9eb385\"}],\"fullSnapshot\":false}";
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
-            mockedStatic.when(() -> WebsocketCollector.send(Constants.SYS_DEFAULT_NAMESPACE_ID, message, DataEventTypeEnum.UPDATE))
-                .thenAnswer((Answer<Void>) invocation -> null);
             websocketDataChangedListener.onAppAuthChanged(appAuthDataList, DataEventTypeEnum.UPDATE);
-            mockedStatic.verify(() -> WebsocketCollector.send(
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(
                 eq(Constants.SYS_DEFAULT_NAMESPACE_ID),
-                argThat(actualMsg -> jsonEquals(message, actualMsg)),
+                argThat(actualData -> dataEquals(message, actualData)),
                 eq(DataEventTypeEnum.UPDATE)
             ));
         }
@@ -204,6 +226,21 @@ public final class WebsocketDataChangedListenerTest {
     public void testOnAppAuthChangedEmptyList() {
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
             websocketDataChangedListener.onAppAuthChanged(Collections.emptyList(), DataEventTypeEnum.DELETE);
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(anyString(), any(), any()), never());
+        }
+    }
+
+    /**
+     * test an empty metadata list of a namespace is sent as a plain empty frame, not as a namespace snapshot.
+     */
+    @Test
+    public void testOnMetaDataChangedSendsAnEmptyNamespaceFrame() {
+        String namespaceId = "namespace-id";
+        try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
+            websocketDataChangedListener.onMetaDataChanged(Collections.emptyList(), DataEventTypeEnum.REFRESH, namespaceId);
+            websocketDataChangedListener.onMetaDataChanged(Collections.emptyList(), DataEventTypeEnum.MYSELF, namespaceId);
+            verifyEmptySnapshot(mockedStatic, namespaceId, "META_DATA", DataEventTypeEnum.REFRESH);
+            verifyEmptySnapshot(mockedStatic, namespaceId, "META_DATA", DataEventTypeEnum.MYSELF);
             mockedStatic.verify(() -> WebsocketCollector.send(anyString(), anyString(), any()), never());
         }
     }
@@ -257,16 +294,10 @@ public final class WebsocketDataChangedListenerTest {
     @Test
     public void testRefreshWithoutNamespaceKeepsPayloadScopedMessage() {
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
-            mockedStatic.when(() -> WebsocketCollector.send(anyString(), anyString(), any()))
-                .thenAnswer(invocation -> null);
             websocketDataChangedListener.onSelectorChanged(selectorDataList, DataEventTypeEnum.REFRESH, null);
-            mockedStatic.verify(() -> WebsocketCollector.send(
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(
                 eq(Constants.SYS_DEFAULT_NAMESPACE_ID),
-                argThat(actualMsg -> {
-                    JsonObject frame = JsonParser.parseString(actualMsg).getAsJsonObject();
-                    return "REFRESH".equals(frame.get("eventType").getAsString())
-                            && !frame.get("fullSnapshot").getAsBoolean();
-                }),
+                argThat(frame -> "REFRESH".equals(frame.getEventType()) && !frame.isFullSnapshot()),
                 eq(DataEventTypeEnum.REFRESH)
             ));
         }
@@ -281,14 +312,33 @@ public final class WebsocketDataChangedListenerTest {
                 + "\"path\":\"/test/execute\",\"rpcType\":\"http\",\"serviceName\":\"execute\",\"methodName\":"
                 + "\"execute\",\"parameterTypes\":\"int\",\"rpcExt\":\"{}\",\"enabled\":true,\"namespaceId\":\"649330b6-c2d7-4edc-be8e-8a54df9eb385\"}],\"fullSnapshot\":false}";
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
-            mockedStatic.when(() -> WebsocketCollector.send(anyString(), anyString(), any()))
+            mockedStatic.when(() -> WebsocketCollector.sendConfiguration(anyString(), any(), any()))
                 .thenAnswer(invocation -> null);
             websocketDataChangedListener.onMetaDataChanged(metaDataList, DataEventTypeEnum.CREATE);
-            mockedStatic.verify(() -> WebsocketCollector.send(
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(
                 eq(Constants.SYS_DEFAULT_NAMESPACE_ID),
-                argThat(actualMsg -> jsonEquals(message, actualMsg)),
+                argThat(actualData -> dataEquals(message, actualData)),
                 eq(DataEventTypeEnum.CREATE)
             ));
+        }
+    }
+
+    /**
+     * test a non-empty metadata list of a namespace keeps the legacy frame, since gateways have no metadata snapshot handler.
+     */
+    @Test
+    public void testOnMetaDataChangedSendsANonEmptyNamespaceListAsALegacyFrame() {
+        String message = "{\"groupType\":\"META_DATA\",\"eventType\":\"REFRESH\",\"data\":[{\"appName\":\"axiba\","
+                + "\"path\":\"/test/execute\",\"rpcType\":\"http\",\"serviceName\":\"execute\",\"methodName\":"
+                + "\"execute\",\"parameterTypes\":\"int\",\"rpcExt\":\"{}\",\"enabled\":true,\"namespaceId\":\"649330b6-c2d7-4edc-be8e-8a54df9eb385\"}],\"fullSnapshot\":false}";
+        try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
+            websocketDataChangedListener.onMetaDataChanged(metaDataList, DataEventTypeEnum.REFRESH, Constants.SYS_DEFAULT_NAMESPACE_ID);
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(
+                eq(Constants.SYS_DEFAULT_NAMESPACE_ID),
+                argThat(actualData -> dataEquals(message, actualData)),
+                eq(DataEventTypeEnum.REFRESH)
+            ));
+            mockedStatic.verify(() -> WebsocketCollector.send(anyString(), anyString(), any()), never());
         }
     }
 
@@ -299,7 +349,7 @@ public final class WebsocketDataChangedListenerTest {
     public void testOnMetaDataChangedEmptyList() {
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
             websocketDataChangedListener.onMetaDataChanged(Collections.emptyList(), DataEventTypeEnum.DELETE);
-            mockedStatic.verify(() -> WebsocketCollector.send(anyString(), anyString(), any()), never());
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(anyString(), any(), any()), never());
         }
     }
 
@@ -316,12 +366,12 @@ public final class WebsocketDataChangedListenerTest {
         List<ProxySelectorData> list = Collections.singletonList(data);
 
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
-            mockedStatic.when(() -> WebsocketCollector.send(anyString(), anyString(), any()))
+            mockedStatic.when(() -> WebsocketCollector.sendConfiguration(anyString(), any(), any()))
                 .thenAnswer(invocation -> null);
             websocketDataChangedListener.onProxySelectorChanged(list, DataEventTypeEnum.UPDATE);
-            mockedStatic.verify(() -> WebsocketCollector.send(
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(
                 eq(Constants.SYS_DEFAULT_NAMESPACE_ID),
-                anyString(),
+                any(),
                 eq(DataEventTypeEnum.UPDATE)
             ));
         }
@@ -334,7 +384,7 @@ public final class WebsocketDataChangedListenerTest {
     public void testOnProxySelectorChangedEmptyList() {
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
             websocketDataChangedListener.onProxySelectorChanged(Collections.emptyList(), DataEventTypeEnum.DELETE);
-            mockedStatic.verify(() -> WebsocketCollector.send(anyString(), anyString(), any()), never());
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(anyString(), any(), any()), never());
         }
     }
 
@@ -351,12 +401,12 @@ public final class WebsocketDataChangedListenerTest {
         List<ProxyApiKeyData> list = Collections.singletonList(data);
 
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
-            mockedStatic.when(() -> WebsocketCollector.send(anyString(), anyString(), any()))
+            mockedStatic.when(() -> WebsocketCollector.sendConfiguration(anyString(), any(), any()))
                 .thenAnswer(invocation -> null);
             websocketDataChangedListener.onAiProxyApiKeyChanged(list, DataEventTypeEnum.CREATE);
-            mockedStatic.verify(() -> WebsocketCollector.send(
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(
                 eq(Constants.SYS_DEFAULT_NAMESPACE_ID),
-                anyString(),
+                any(),
                 eq(DataEventTypeEnum.CREATE)
             ));
         }
@@ -369,7 +419,7 @@ public final class WebsocketDataChangedListenerTest {
     public void testOnAiProxyApiKeyChangedEmptyList() {
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
             websocketDataChangedListener.onAiProxyApiKeyChanged(Collections.emptyList(), DataEventTypeEnum.DELETE);
-            mockedStatic.verify(() -> WebsocketCollector.send(anyString(), anyString(), any()), never());
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(anyString(), any(), any()), never());
         }
     }
 
@@ -386,12 +436,12 @@ public final class WebsocketDataChangedListenerTest {
         List<DiscoverySyncData> list = Collections.singletonList(data);
 
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
-            mockedStatic.when(() -> WebsocketCollector.send(anyString(), anyString(), any()))
+            mockedStatic.when(() -> WebsocketCollector.sendConfiguration(anyString(), any(), any()))
                 .thenAnswer(invocation -> null);
             websocketDataChangedListener.onDiscoveryUpstreamChanged(list, DataEventTypeEnum.UPDATE);
-            mockedStatic.verify(() -> WebsocketCollector.send(
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(
                 eq(Constants.SYS_DEFAULT_NAMESPACE_ID),
-                anyString(),
+                any(),
                 eq(DataEventTypeEnum.UPDATE)
             ));
         }
@@ -505,6 +555,13 @@ public final class WebsocketDataChangedListenerTest {
                         messages.add(invocation.<java.util.function.Supplier<String>>getArgument(2).get());
                         return null;
                     });
+            // the non-compact path routes through sendConfiguration, which serializes the
+            // message itself; capture what it would have handed to send()
+            collector.when(() -> WebsocketCollector.sendConfiguration(eq(data.getNamespaceId()), any(), eq(eventType)))
+                    .thenAnswer(invocation -> {
+                        messages.add(GsonUtils.getInstance().toJson(invocation.getArgument(1)));
+                        return null;
+                    });
             listener.onDiscoveryUpstreamChanged(Collections.singletonList(data), eventType);
         }
         assertEquals(1, messages.size());
@@ -540,7 +597,7 @@ public final class WebsocketDataChangedListenerTest {
     public void testOnDiscoveryUpstreamChangedEmptyList() {
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
             websocketDataChangedListener.onDiscoveryUpstreamChanged(Collections.emptyList(), DataEventTypeEnum.DELETE);
-            mockedStatic.verify(() -> WebsocketCollector.send(anyString(), anyString(), any()), never());
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(anyString(), any(), any()), never());
         }
     }
 
@@ -556,15 +613,19 @@ public final class WebsocketDataChangedListenerTest {
         List<PluginData> list = Collections.singletonList(data);
 
         try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
-            mockedStatic.when(() -> WebsocketCollector.send(anyString(), anyString(), any()))
+            mockedStatic.when(() -> WebsocketCollector.sendConfiguration(anyString(), any(), any()))
                 .thenAnswer(invocation -> null);
             websocketDataChangedListener.onPluginChanged(list, DataEventTypeEnum.DELETE);
-            mockedStatic.verify(() -> WebsocketCollector.send(
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(
                 eq(Constants.SYS_DEFAULT_NAMESPACE_ID),
-                anyString(),
+                any(),
                 eq(DataEventTypeEnum.DELETE)
             ));
         }
+    }
+
+    private boolean dataEquals(final String expected, final WebsocketData<?> actual) {
+        return jsonEquals(expected, GsonUtils.getInstance().toJson(actual));
     }
 
     private boolean jsonEquals(final String expected, final String actual) {
@@ -582,8 +643,8 @@ public final class WebsocketDataChangedListenerTest {
                                      final String groupType, final DataEventTypeEnum eventType) {
         String message = String.format(
                 "{\"groupType\":\"%s\",\"eventType\":\"%s\",\"data\":[],\"fullSnapshot\":false}", groupType, eventType.name());
-        mockedStatic.verify(() -> WebsocketCollector.send(
-                eq(namespaceId), argThat(actualMsg -> jsonEquals(message, actualMsg)), eq(eventType)));
+        mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(
+                eq(namespaceId), argThat(actualData -> dataEquals(message, actualData)), eq(eventType)));
     }
 
     private void verifyNamespaceSnapshot(final MockedStatic<WebsocketCollector> mockedStatic, final String namespaceId,

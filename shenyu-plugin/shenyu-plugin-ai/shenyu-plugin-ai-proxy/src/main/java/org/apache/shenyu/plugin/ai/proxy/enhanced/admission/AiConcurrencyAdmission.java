@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced.admission;
 
+import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.MonoSink;
 
@@ -94,6 +95,24 @@ public final class AiConcurrencyAdmission {
     public Mono<AdmissionResult> acquireTarget(final String model, final long deadlineNanos) {
         return acquire(MODEL_PREFIX + (Objects.isNull(model) || model.isBlank() ? ANONYMOUS : model),
                 properties.getModelMaxInflight(), properties.getModelMaxWaiting(), deadlineNanos);
+    }
+
+    /**
+     * Release before the next retry or fallback starts, including on cancellation.
+     *
+     * @param acquisition tenant or target pool acquisition
+     * @param work deferred work covered by this permit
+     * @param <T> result type
+     * @return the admitted work or a local rejection
+     */
+    public <T> Mono<T> withPermit(final Mono<AdmissionResult> acquisition, final Mono<T> work) {
+        return acquisition.flatMap(result -> {
+            if (result.outcome() != AdmissionOutcome.ACQUIRED) {
+                return Mono.error(new AiProxyException(AiProxyException.Kind.ADMISSION,
+                        "AI concurrency admission rejected: " + result.outcome(), null));
+            }
+            return Mono.using(result::ticket, ticket -> work, this::release, true);
+        });
     }
 
     /**
@@ -400,11 +419,5 @@ public final class AiConcurrencyAdmission {
      * @param ticket the permit when {@code ACQUIRED}, otherwise {@code null}
      */
     public record AdmissionResult(AdmissionOutcome outcome, AdmissionTicket ticket) {
-
-        /**
-         * The shared no-op result for a disabled pipeline.
-         */
-        public static final AdmissionResult ADMITTED =
-                new AdmissionResult(AdmissionOutcome.ACQUIRED, null);
     }
 }

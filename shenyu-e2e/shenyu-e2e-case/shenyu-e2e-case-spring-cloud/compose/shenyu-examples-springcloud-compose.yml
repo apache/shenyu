@@ -34,16 +34,15 @@ services:
     networks:
       - shenyu
   
-  shenyu-examples-springcloud:
-    image: shenyu-examples-springcloud:latest
-    container_name: shenyu-examples-springcloud
+  shenyu-examples-springcloud-fixture:
+    image: shenyu-examples-springcloud-fixture:latest
+    container_name: shenyu-examples-springcloud-fixture
     environment:
-      - shenyu.register.serverLists=http://shenyu-admin:9095
       - eureka.client.serviceUrl.defaultZone=http://shenyu-examples-eureka:8761/eureka/
     ports:
       - "30884:8884"
     healthcheck:
-      test: [ "CMD-SHELL", "wget -q -O - http://localhost:8884/actuator/health | grep UP || exit 1" ]
+      test: [ "CMD-SHELL", "wget -q -O - http://localhost:8884/springcloud/actuator/health | grep UP || exit 1" ]
       interval: 10s
       timeout: 5s
       retries: 3

@@ -17,79 +17,35 @@
 
 package org.apache.shenyu.plugin.agent.gateway.remote;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import java.io.InputStream;
-import java.net.URI;
-import java.nio.file.Files;
+import org.apache.shenyu.plugin.api.credential.OutboundCredentialTarget;
+import org.apache.shenyu.plugin.api.credential.OutboundCredentialTarget.Capability;
+import org.apache.shenyu.plugin.api.credential.PreparedOutboundCredential;
+import org.apache.shenyu.plugin.base.credential.MountedOutboundCredentialProvider;
+
 import java.nio.file.Path;
-import java.util.HashSet;
-import java.util.Set;
 
 /** Versioned, operator-mounted credential files with independent target binding. */
 public final class FileRemoteServiceCredentialResolver implements RemoteServiceCredentialResolver {
 
-    private static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-
-    private final Path directory;
+    private final MountedOutboundCredentialProvider source;
 
     /**
-     * File Remote Service Credential Resolver.
-     * @param directory trusted directory value
+     * Create a resolver for the existing managed MCP document format.
+     * @param directory trusted directory
      */
     public FileRemoteServiceCredentialResolver(final Path directory) {
-        try {
-            this.directory = directory.toRealPath();
-            if (!Files.isDirectory(this.directory)) {
-                throw new IllegalArgumentException("Missing credential directory");
-            }
-        } catch (Exception error) {
-            throw new IllegalArgumentException("Cannot access credential directory");
-        }
+        source = new MountedOutboundCredentialProvider(directory);
     }
 
     @Override
     public RemoteServerBinding.Credential resolve(final RemoteServerBinding.Config target) {
         try {
-            Path file = directory
-                .resolve(target.credentialRef())
-                .resolve(target.credentialVersion() + ".json")
-                .normalize();
-            if (!file.startsWith(directory) || !file.toRealPath().startsWith(directory)) {
-                throw new SecurityException("Credential file outside mounted directory");
+            OutboundCredentialTarget binding = new OutboundCredentialTarget(Capability.MCP_BEARER, "", target.name(), target.endpoint(),
+                    target.credentialRef(), target.credentialVersion());
+            try (PreparedOutboundCredential prepared = source.prepare(binding); PreparedOutboundCredential.Lease lease = prepared.acquire(binding)) {
+                return lease.apply(value -> new RemoteServerBinding.Credential(target, value));
             }
-            JsonNode value;
-            try (InputStream input = Files.newInputStream(file)) {
-                byte[] bytes = input.readNBytes(4097);
-                if (bytes.length > 4096) {
-                    throw new SecurityException("Credential file byte limit");
-                }
-                value = JSON.readTree(bytes);
-            }
-            Set<String> fields = new HashSet<>();
-            value.fieldNames().forEachRemaining(fields::add);
-            if (!value.isObject() || !fields.equals(Set.of("name", "endpoint", "credentialRef", "credentialVersion", "bearerToken"))) {
-                throw new SecurityException("Invalid credential file fields");
-            }
-            for (String field : fields) {
-                if (!value.get(field).isTextual()) {
-                    throw new SecurityException("Invalid credential file value");
-                }
-            }
-            RemoteServerBinding.Config bound = new RemoteServerBinding.Config(
-                value.get("name").textValue(),
-                URI.create(value.get("endpoint").textValue()),
-                value.get("credentialRef").textValue(),
-                value.get("credentialVersion").textValue()
-            );
-            if (!target.equals(bound)) {
-                throw new SecurityException("Credential target binding mismatch");
-            }
-            return new RemoteServerBinding.Credential(bound, value.get("bearerToken").textValue());
-        } catch (Exception error) {
-            // Never expose raw file contents, parser text, tokens, or a secret-store cause.
+        } catch (RuntimeException error) {
             throw new SecurityException("Service credential resolution failed");
         }
     }

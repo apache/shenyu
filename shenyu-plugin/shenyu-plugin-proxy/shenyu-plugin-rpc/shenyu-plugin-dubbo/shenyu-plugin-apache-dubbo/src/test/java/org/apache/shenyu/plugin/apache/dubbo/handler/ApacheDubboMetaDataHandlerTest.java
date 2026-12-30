@@ -17,17 +17,35 @@
 
 package org.apache.shenyu.plugin.apache.dubbo.handler;
 
+import com.google.common.cache.LoadingCache;
+import org.apache.dubbo.config.ReferenceConfig;
+import org.apache.dubbo.rpc.service.GenericService;
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
+import org.apache.shenyu.plugin.apache.dubbo.cache.ApacheDubboConfigCache;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 /**
  * The Test Case For ApacheDubboMetaDataHandler.
@@ -52,6 +70,76 @@ public final class ApacheDubboMetaDataHandlerTest {
         metaData.setRpcType(RpcTypeEnum.DUBBO.getName());
         metaData.setRpcExt("{\"group\":\"Group\",\"version\":\"2.7.5\",\"loadbalance\":\"Balance\",\"url\":\"http://192.168.55.113/dubbo\"}");
         metaData.setParameterTypes("parameterTypes");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @SuppressWarnings("unchecked")
+    public void testMetadataChangeInvalidatesNamespacedReferences(final boolean update) {
+        ApacheDubboConfigCache configCache = new ApacheDubboConfigCache();
+        LoadingCache<String, ReferenceConfig<GenericService>> references =
+                (LoadingCache<String, ReferenceConfig<GenericService>>) ReflectionTestUtils.getField(configCache, "cache");
+        List<String> affectedKeys = List.of(metaData.getPath(), "tenant-a:" + metaData.getPath(), "tenant-b:" + metaData.getPath(),
+                "|selector|rule|" + metaData.getId() + "|registry|");
+        List<String> unrelatedKeys = List.of(metaData.getPath() + "Extra", "tenant-a:" + metaData.getPath() + "Extra",
+                "/other:" + metaData.getPath(), "|selector|rule|other-metadata|registry|");
+        List<ReferenceConfig<GenericService>> affected = new ArrayList<>();
+        ReferenceConfig<GenericService> unrelated = mock(ReferenceConfig.class);
+        for (String key : affectedKeys) {
+            ReferenceConfig<GenericService> reference = mock(ReferenceConfig.class);
+            references.put(key, reference);
+            affected.add(reference);
+        }
+        unrelatedKeys.forEach(key -> references.put(key, unrelated));
+        try (MockedStatic<ApacheDubboConfigCache> singleton = mockStatic(ApacheDubboConfigCache.class)) {
+            singleton.when(ApacheDubboConfigCache::getInstance).thenReturn(configCache);
+            if (update) {
+                // No registry is configured: rebuilding cannot hide stale cache entries or open network connections.
+                apacheDubboMetaDataHandler.updateReference(metaData);
+            } else {
+                apacheDubboMetaDataHandler.remove(metaData);
+            }
+            for (String key : affectedKeys) {
+                assertNull(references.getIfPresent(key), key);
+            }
+            for (String key : unrelatedKeys) {
+                assertSame(unrelated, references.getIfPresent(key), key);
+            }
+            // Repeated removal must not destroy the same retired reference twice.
+            apacheDubboMetaDataHandler.remove(metaData);
+            affected.forEach(reference -> verify(reference).destroy());
+            verify(unrelated, never()).destroy();
+        } finally {
+            configCache.invalidateAll();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testMetadataUpdateKeepsRebuiltDefaultReference() {
+        ApacheDubboConfigCache configCache = spy(new ApacheDubboConfigCache());
+        LoadingCache<String, ReferenceConfig<GenericService>> references =
+                (LoadingCache<String, ReferenceConfig<GenericService>>) ReflectionTestUtils.getField(configCache, "cache");
+        ReferenceConfig<GenericService> original = mock(ReferenceConfig.class);
+        ReferenceConfig<GenericService> namespaced = mock(ReferenceConfig.class);
+        ReferenceConfig<GenericService> replacement = mock(ReferenceConfig.class);
+        references.put(metaData.getPath(), original);
+        references.put("tenant-a:" + metaData.getPath(), namespaced);
+        doAnswer(invocation -> {
+            references.put(metaData.getPath(), replacement);
+            return replacement;
+        }).when(configCache).build(metaData, "");
+        try (MockedStatic<ApacheDubboConfigCache> singleton = mockStatic(ApacheDubboConfigCache.class)) {
+            singleton.when(ApacheDubboConfigCache::getInstance).thenReturn(configCache);
+            apacheDubboMetaDataHandler.updateReference(metaData);
+            assertSame(replacement, references.getIfPresent(metaData.getPath()));
+            assertNull(references.getIfPresent("tenant-a:" + metaData.getPath()));
+            verify(original).destroy();
+            verify(namespaced).destroy();
+            verify(replacement, never()).destroy();
+        } finally {
+            configCache.invalidateAll();
+        }
     }
 
     @Test

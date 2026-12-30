@@ -49,6 +49,7 @@
         <module>shenyu-examples-https</module>
         <module>shenyu-examples-dubbo</module>
         <module>shenyu-examples-springcloud</module>
+        <module>shenyu-examples-springcloud-fixture</module>
         <module>shenyu-examples-eureka</module>
         <module>shenyu-examples-grpc</module>
         <module>shenyu-examples-plugin</module>

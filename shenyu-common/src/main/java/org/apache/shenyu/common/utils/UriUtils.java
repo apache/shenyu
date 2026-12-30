@@ -20,7 +20,9 @@ package org.apache.shenyu.common.utils;
 import org.apache.commons.lang3.StringUtils;
 
 import java.net.URI;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * uri util.
@@ -28,6 +30,53 @@ import java.util.Objects;
 public class UriUtils {
 
     private static final String PRE_FIX = "/";
+
+    private static final String SCHEME_DELIMITER = "://";
+
+    private static final String HTTP_SCHEME = "http";
+
+    private static final String HTTPS_SCHEME = "https";
+
+    private static final String WS_SCHEME = "ws";
+
+    private static final String WSS_SCHEME = "wss";
+
+    private static final Set<String> SUPPORTED_SCHEMES = Set.of(HTTP_SCHEME, HTTPS_SCHEME, WS_SCHEME, WSS_SCHEME);
+
+    private static final int DEFAULT_HTTP_PORT = 80;
+
+    private static final int DEFAULT_HTTPS_PORT = 443;
+
+    private static final int MAX_PORT = 65535;
+
+    /**
+     * Parse an HTTP(S) upstream base URL without user info, a query or a fragment.
+     *
+     * @param baseUrl configured base URL
+     * @return parsed endpoint, preserving the raw path
+     * @throws IllegalArgumentException with an input-free reason when the URL is invalid
+     */
+    public static URI parseHttpEndpoint(final String baseUrl) {
+        if (StringUtils.isBlank(baseUrl)) {
+            throw new IllegalArgumentException("baseUrl.invalidEndpoint");
+        }
+        final URI uri;
+        try {
+            uri = URI.create(baseUrl);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("baseUrl.invalidSyntax");
+        }
+        if (!isHttpOrigin(uri) || Objects.nonNull(uri.getRawQuery()) || Objects.nonNull(uri.getRawFragment())) {
+            throw new IllegalArgumentException("baseUrl.invalidEndpoint");
+        }
+        return uri;
+    }
+
+    private static boolean isHttpOrigin(final URI uri) {
+        boolean http = "http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme());
+        boolean validPort = uri.getPort() != 0 && uri.getPort() <= MAX_PORT;
+        return http && validPort && Objects.nonNull(uri.getHost()) && Objects.isNull(uri.getRawUserInfo());
+    }
 
     /**
      * create URI {@link URI}.
@@ -97,11 +146,21 @@ public class UriUtils {
      * @return {@link String}
      */
     public static String appendScheme(final String url, final String scheme) {
-        String schemeUrl = url;
-        if (!schemeUrl.startsWith("http://") && !schemeUrl.startsWith("https://")) {
-            schemeUrl = scheme + "://" + schemeUrl;
+        if (StringUtils.isBlank(url) || StringUtils.isBlank(scheme)) {
+            return url;
         }
-        return schemeUrl;
+        if (hasSchemePrefix(url, scheme)) {
+            return url;
+        }
+        return scheme + SCHEME_DELIMITER + url;
+    }
+
+    private static boolean hasSchemePrefix(final String url, final String scheme) {
+        if (StringUtils.startsWithIgnoreCase(url, scheme + SCHEME_DELIMITER)) {
+            return true;
+        }
+        return SUPPORTED_SCHEMES.stream()
+                .anyMatch(known -> StringUtils.startsWithIgnoreCase(url, known + SCHEME_DELIMITER));
     }
 
     /**
@@ -112,16 +171,18 @@ public class UriUtils {
      * @return {@link int}
      */
     public static int getActualPort(final String scheme, final Integer port) {
-        Integer actualPort = port;
-        if (Objects.isNull(port) || port < 0) {
-            if (!"http".equals(scheme) && !"ws".equals(scheme)) {
-                if ("https".equals(scheme) || "wss".equals(scheme)) {
-                    actualPort = 443;
-                }
-            } else {
-                actualPort = 80;
+        if (Objects.nonNull(port) && port >= 0) {
+            return port;
+        }
+        if (StringUtils.isNotBlank(scheme)) {
+            String normalizedScheme = scheme.toLowerCase(Locale.ROOT);
+            if (HTTP_SCHEME.equals(normalizedScheme) || WS_SCHEME.equals(normalizedScheme)) {
+                return DEFAULT_HTTP_PORT;
+            }
+            if (HTTPS_SCHEME.equals(normalizedScheme) || WSS_SCHEME.equals(normalizedScheme)) {
+                return DEFAULT_HTTPS_PORT;
             }
         }
-        return actualPort;
+        return Objects.isNull(port) ? -1 : port;
     }
 }

@@ -569,6 +569,19 @@ public final class ApacheDubboConfigCache extends DubboConfigCache {
     }
 
     /**
+     * Invalidate default and dynamically namespaced references for one metadata path.
+     *
+     * @param path the metadata path
+     */
+    public void invalidateWithMetadataPath(final String path) {
+        final String suffix = ":" + path;
+        cache.asMap().keySet().stream()
+                .filter(key -> key.equals(path) || !key.startsWith(Constants.PATH_SEPARATOR) && key.endsWith(suffix))
+                .collect(Collectors.toSet())
+                .forEach(cache::invalidate);
+    }
+
+    /**
      * Invalidate all.
      */
     public void invalidateAll() {

@@ -76,6 +76,16 @@ public interface ResourceMapper extends ExistProvider {
     List<ResourceDO> selectByUserName(@Param("userName") String userName);
     
     /**
+     * select resource by user name and namespace id.<br>
+     * Get all resources with permissions granted by the roles bound to the specified user in the namespace.
+     *
+     * @param userName user name
+     * @param namespaceId namespace id
+     * @return {@link ResourceDO} list
+     */
+    List<ResourceDO> selectByUserNameAndNamespaceId(@Param("userName") String userName, @Param("namespaceId") String namespaceId);
+
+    /**
      * select resource by id batch.
      *
      * @param resourceIds resourceId is the primary key

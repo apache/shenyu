@@ -28,13 +28,19 @@ import jakarta.websocket.Session;
 import org.apache.shenyu.admin.config.properties.ClusterProperties;
 import org.apache.shenyu.admin.mode.cluster.service.ClusterSelectMasterService;
 import org.apache.shenyu.admin.model.event.instance.InstanceInfoReportEvent;
+import org.apache.shenyu.admin.service.NamespaceRevisionAssignmentService;
 import org.apache.shenyu.admin.service.SyncDataService;
 import org.apache.shenyu.admin.service.publish.InstanceInfoReportEventPublisher;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
 import org.apache.shenyu.admin.utils.ThreadLocalUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.constant.InstanceTypeConstants;
+import org.apache.shenyu.common.dto.MetaData;
+import org.apache.shenyu.common.dto.NamespaceConfigRevision;
+import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.dto.WebsocketData;
 import org.apache.shenyu.common.dto.WebsocketSyncFrame;
+import org.apache.shenyu.common.dto.WebsocketSyncFrameV2;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
@@ -58,9 +64,12 @@ import org.slf4j.LoggerFactory;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -165,22 +174,44 @@ public final class WebsocketCollectorTest {
     }
 
     @Test
-    public void testNestedApiKeysAreRedacted() {
-        String message = "{\"data\":[{\"proxyApiKey\":\"proxy-secret\","
-                + "\"nested\":{\"realApiKey\":\"real-secret\",\"apiKey\":\"api-secret\"}}]}";
-        String masked = ReflectionTestUtils.invokeMethod(WebsocketCollector.class, "maskSensitive", message);
-        assertFalse(masked.contains("proxy-secret"));
-        assertFalse(masked.contains("real-secret"));
-        assertFalse(masked.contains("api-secret"));
-        assertTrue(masked.contains("******"));
-    }
-
-    @Test
     void testOnOpen() {
         websocketCollector.onOpen(session);
         assertEquals(1L, getSessionSetSize());
         doNothing().when(loggerSpy).warn(anyString(), anyString());
         websocketCollector.onClose(session);
+    }
+
+    @Test
+    void revisionReplayUsesOnlyTheAssignmentOfTheNegotiatedTarget() {
+        String namespace = Constants.SYS_DEFAULT_NAMESPACE_ID;
+        session.getUserProperties().put(NamespaceConfigRevision.TARGET_HEADER, "blue");
+        Session unassigned = mock(Session.class);
+        when(unassigned.isOpen()).thenReturn(true);
+        when(unassigned.getUserProperties()).thenReturn(Map.of(Constants.SHENYU_NAMESPACE_ID, namespace, NamespaceConfigRevision.TARGET_HEADER, "green"));
+        RemoteEndpoint.Async blue = mockSuccessfulAsyncRemote(session);
+        RemoteEndpoint.Async green = mockSuccessfulAsyncRemote(unassigned);
+        NamespaceRevisionAssignmentService assignments = mock(NamespaceRevisionAssignmentService.class);
+        when(SpringBeanUtils.getInstance().getBean(NamespaceRevisionAssignmentService.class)).thenReturn(assignments);
+        when(assignments.findAssignedRevision(namespace, "blue")).thenReturn(Optional.of(new NamespaceConfigRevision(namespace, 2L, 1L, "digest", "full-content")));
+        websocketCollector.onOpen(session);
+        websocketCollector.onOpen(unassigned);
+        try {
+            WebsocketCollector.refreshConfigRevision(namespace);
+            websocketCollector.onMessage(NamespaceConfigRevision.EVENT_TYPE, session);
+            ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
+            verify(blue, times(2)).sendText(messages.capture(), any(SendHandler.class));
+            for (String message : messages.getAllValues()) {
+                JsonObject frame = GsonUtils.getInstance().fromJson(message, JsonObject.class);
+                assertEquals("blue", frame.get("target").getAsString());
+                assertEquals(2L, frame.get("revision").getAsLong());
+                assertEquals("full-content", frame.get("payload").getAsString());
+                assertEquals(NamespaceConfigRevision.EVENT_TYPE, frame.get("eventType").getAsString());
+            }
+            verify(green, never()).sendText(anyString(), any(SendHandler.class));
+        } finally {
+            websocketCollector.onClose(session);
+            websocketCollector.onClose(unassigned);
+        }
     }
 
     @Test
@@ -242,6 +273,140 @@ public final class WebsocketCollectorTest {
                 () -> websocketCollector.onMessage(WebsocketSyncFrame.REQUEST_PREFIX + UUID.randomUUID(), session));
         verify(async, never()).sendText(anyString(), any(SendHandler.class));
         assertNull(ThreadLocalUtils.get("sessionKey"));
+    }
+
+    @Test
+    void testStructuredInitialSyncEmbedsConfigurationAsJsonValue() {
+        when(SpringBeanUtils.getInstance().getBean(ClusterProperties.class)).thenReturn(new ClusterProperties());
+        when(SpringBeanUtils.getInstance().getBean(SyncDataService.class)).thenReturn(syncDataService);
+        final RemoteEndpoint.Async async = mockSuccessfulAsyncRemote(session);
+        websocketCollector.onOpen(session);
+        websocketCollector.onMessage(WebsocketSyncFrame.STRUCTURED_SYNC_CAPABILITY, session);
+        String id = UUID.randomUUID().toString();
+        when(syncDataService.syncAllByNamespaceId(DataEventTypeEnum.MYSELF, Constants.SYS_DEFAULT_NAMESPACE_ID))
+                .thenAnswer(invocation -> {
+                    WebsocketData<PluginData> data = new WebsocketData<>("PLUGIN", "MYSELF",
+                            Collections.singletonList(new PluginData()));
+                    data.setFullSnapshot(true);
+                    WebsocketCollector.sendConfiguration(Constants.SYS_DEFAULT_NAMESPACE_ID, data, DataEventTypeEnum.MYSELF);
+                    return true;
+                });
+        websocketCollector.onMessage(WebsocketSyncFrame.REQUEST_PREFIX + id, session);
+
+        ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
+        verify(async, times(2)).sendText(messages.capture(), any(SendHandler.class));
+        String dataWire = messages.getAllValues().get(0);
+        assertTrue(dataWire.contains("\"payload\":{\"groupType\":\"PLUGIN\""));
+        assertFalse(dataWire.contains("\\\"groupType\\\""));
+        WebsocketSyncFrameV2 data = GsonUtils.getInstance().fromJson(dataWire, WebsocketSyncFrameV2.class);
+        assertEquals(id, data.getRequestId());
+        assertEquals(0, data.getSequence());
+        assertEquals("PLUGIN", data.getPayload().getAsJsonObject().get("groupType").getAsString());
+        assertTrue(data.getPayload().getAsJsonObject().get("data").isJsonArray());
+
+        WebsocketSyncFrameV2 end = GsonUtils.getInstance().fromJson(messages.getAllValues().get(1), WebsocketSyncFrameV2.class);
+        assertEquals(id, end.getRequestId());
+        assertEquals(1, end.getSequence());
+        assertNull(end.getPayload());
+        websocketCollector.onClose(session);
+    }
+
+    @Test
+    void testStructuredInitialSyncAlsoCoversRefreshSnapshots() {
+        when(SpringBeanUtils.getInstance().getBean(ClusterProperties.class)).thenReturn(new ClusterProperties());
+        when(SpringBeanUtils.getInstance().getBean(SyncDataService.class)).thenReturn(syncDataService);
+        final RemoteEndpoint.Async async = mockSuccessfulAsyncRemote(session);
+        websocketCollector.onOpen(session);
+        websocketCollector.onMessage(WebsocketSyncFrame.STRUCTURED_SYNC_CAPABILITY, session);
+        String id = UUID.randomUUID().toString();
+        when(syncDataService.syncAllByNamespaceId(DataEventTypeEnum.MYSELF, Constants.SYS_DEFAULT_NAMESPACE_ID))
+                .thenAnswer(invocation -> {
+                    WebsocketData<MetaData> metaData = new WebsocketData<>("META_DATA", "REFRESH",
+                            Collections.singletonList(new MetaData()));
+                    WebsocketCollector.sendConfiguration(Constants.SYS_DEFAULT_NAMESPACE_ID, metaData,
+                            DataEventTypeEnum.REFRESH);
+                    return true;
+                });
+        websocketCollector.onMessage(WebsocketSyncFrame.REQUEST_PREFIX + id, session);
+
+        ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
+        verify(async, times(2)).sendText(messages.capture(), any(SendHandler.class));
+        WebsocketSyncFrameV2 data = GsonUtils.getInstance().fromJson(messages.getAllValues().get(0), WebsocketSyncFrameV2.class);
+        assertEquals("META_DATA", data.getPayload().getAsJsonObject().get("groupType").getAsString());
+        WebsocketSyncFrameV2 end = GsonUtils.getInstance().fromJson(messages.getAllValues().get(1), WebsocketSyncFrameV2.class);
+        assertNull(end.getPayload());
+        websocketCollector.onClose(session);
+    }
+
+    @Test
+    void testRefreshOnAnotherSessionKeepsLegacyEnvelope() {
+        Session other = mock(Session.class);
+        when(other.isOpen()).thenReturn(true);
+        Map<String, Object> otherProperties = new HashMap<>();
+        otherProperties.put(Constants.SHENYU_NAMESPACE_ID, Constants.SYS_DEFAULT_NAMESPACE_ID);
+        when(other.getUserProperties()).thenReturn(otherProperties);
+        final RemoteEndpoint.Async otherAsync = mockSuccessfulAsyncRemote(other);
+        websocketCollector.onOpen(other);
+        websocketCollector.onMessage(WebsocketSyncFrame.STRUCTURED_SYNC_CAPABILITY, other);
+
+        when(SpringBeanUtils.getInstance().getBean(ClusterProperties.class)).thenReturn(new ClusterProperties());
+        when(SpringBeanUtils.getInstance().getBean(SyncDataService.class)).thenReturn(syncDataService);
+        mockSuccessfulAsyncRemote(session);
+        websocketCollector.onOpen(session);
+        websocketCollector.onMessage(WebsocketSyncFrame.STRUCTURED_SYNC_CAPABILITY, session);
+        when(syncDataService.syncAllByNamespaceId(DataEventTypeEnum.MYSELF, Constants.SYS_DEFAULT_NAMESPACE_ID))
+                .thenAnswer(invocation -> {
+                    // published by another connection's refresh while this session syncs
+                    ThreadLocalUtils.put("sessionKey", other);
+                    WebsocketCollector.sendConfiguration(Constants.SYS_DEFAULT_NAMESPACE_ID,
+                            new WebsocketData<>("PLUGIN", "REFRESH", Collections.emptyList()), DataEventTypeEnum.REFRESH);
+                    ThreadLocalUtils.put("sessionKey", session);
+                    return true;
+                });
+        websocketCollector.onMessage(WebsocketSyncFrame.REQUEST_PREFIX + UUID.randomUUID(), session);
+
+        ArgumentCaptor<String> otherMessages = ArgumentCaptor.forClass(String.class);
+        verify(otherAsync).sendText(otherMessages.capture(), any(SendHandler.class));
+        assertTrue(otherMessages.getValue().contains("\"eventType\":\"REFRESH\""));
+        assertFalse(otherMessages.getValue().contains("INITIAL_SYNC_V2"));
+        websocketCollector.onClose(session);
+        websocketCollector.onClose(other);
+        ThreadLocalUtils.remove("sessionKey");
+    }
+
+    @Test
+    void testStructuredCapabilityIsDroppedWhenSessionCloses() {
+        websocketCollector.onOpen(session);
+        websocketCollector.onMessage(WebsocketSyncFrame.STRUCTURED_SYNC_CAPABILITY, session);
+        Set<Session> structured = (Set<Session>) ReflectionTestUtils.getField(
+                WebsocketCollector.class, "STRUCTURED_SYNC_SESSIONS");
+        assertTrue(structured.contains(session));
+        websocketCollector.onClose(session);
+        assertFalse(structured.contains(session));
+    }
+
+    @Test
+    void testInitialSyncWithoutCapabilityKeepsStringPayload() {
+        when(SpringBeanUtils.getInstance().getBean(ClusterProperties.class)).thenReturn(new ClusterProperties());
+        when(SpringBeanUtils.getInstance().getBean(SyncDataService.class)).thenReturn(syncDataService);
+        final RemoteEndpoint.Async async = mockSuccessfulAsyncRemote(session);
+        websocketCollector.onOpen(session);
+        String id = UUID.randomUUID().toString();
+        when(syncDataService.syncAllByNamespaceId(DataEventTypeEnum.MYSELF, Constants.SYS_DEFAULT_NAMESPACE_ID))
+                .thenAnswer(invocation -> {
+                    WebsocketCollector.sendConfiguration(Constants.SYS_DEFAULT_NAMESPACE_ID,
+                            new WebsocketData<>("PLUGIN", "MYSELF", Collections.emptyList()), DataEventTypeEnum.MYSELF);
+                    return true;
+                });
+        websocketCollector.onMessage(WebsocketSyncFrame.REQUEST_PREFIX + id, session);
+
+        ArgumentCaptor<String> messages = ArgumentCaptor.forClass(String.class);
+        verify(async, times(2)).sendText(messages.capture(), any(SendHandler.class));
+        assertTrue(messages.getAllValues().get(0).contains("\"eventType\":\"INITIAL_SYNC_V1\""));
+        WebsocketSyncFrame data = GsonUtils.getInstance().fromJson(messages.getAllValues().get(0), WebsocketSyncFrame.class);
+        assertEquals("{\"groupType\":\"PLUGIN\",\"eventType\":\"MYSELF\",\"data\":[],\"fullSnapshot\":false}",
+                data.getPayload());
+        websocketCollector.onClose(session);
     }
 
     @Test
@@ -334,6 +499,25 @@ public final class WebsocketCollectorTest {
         verify(async, times(1)).sendText(anyString(), any(SendHandler.class));
         websocketCollector.onClose(session);
         ThreadLocalUtils.remove("sessionKey");
+    }
+
+    @Test
+    void runningModeInquiryDoesNotLeakTheSessionThreadLocal() {
+        ClusterProperties clusterProperties = mock(ClusterProperties.class);
+        when(clusterProperties.isEnabled()).thenReturn(false);
+        when(SpringBeanUtils.getInstance().getBean(ClusterProperties.class)).thenReturn(clusterProperties);
+
+        mockSuccessfulAsyncRemote(session);
+
+        websocketCollector.onOpen(session);
+        websocketCollector.onMessage(DataEventTypeEnum.RUNNING_MODE.name(), session);
+
+        // The RUNNING_MODE branch must clean up after itself exactly like the MYSELF
+        // and initial-sync paths: a stale thread-local session would divert later
+        // MYSELF-typed sends on this container thread to the wrong gateway.
+        assertNull(ThreadLocalUtils.get("sessionKey"),
+                "the RUNNING_MODE branch must clear the session thread local");
+        websocketCollector.onClose(session);
     }
 
     @Test
@@ -640,10 +824,21 @@ public final class WebsocketCollectorTest {
 
     @Test
     void testSendWithNamespaceIdLogsBoundedMetadataNotThePayload() {
+        final String message = JsonUtils.toJson(Map.of("groupType", "PLUGIN", "eventType", "UPDATE",
+                "data", List.of(Map.of("name", "cache", "config", "{\"password\":\"redis-test-secret\"}"))));
+        assertOnlyDeliveryMetadataLogged(message, "redis-test-secret");
+    }
+
+    @Test
+    void testNestedApiKeysAreRedacted() {
+        final String message = JsonUtils.toJson(Map.of("groupType", "AI_PROXY_API_KEY", "eventType", "UPDATE",
+                "data", List.of(Map.of("proxyApiKey", "proxy-secret", "nested", Map.of("realApiKey", "real-secret", "apiKey", "api-secret")))));
+        assertOnlyDeliveryMetadataLogged(message, "proxy-secret", "real-secret", "api-secret");
+    }
+
+    private void assertOnlyDeliveryMetadataLogged(final String message, final String... secrets) {
         final RemoteEndpoint.Async async = mockSuccessfulAsyncRemote(session);
         websocketCollector.onOpen(session);
-        // a realistic envelope carrying a secret; the collector must log bounded metadata, never the payload
-        final String message = "{\"groupType\":\"AI_PROXY_API_KEY\",\"eventType\":\"UPDATE\",\"data\":[{\"apiKey\":\"api-secret\"}]}";
         // Attach to the root logger: the collector's events reach it through additivity whether the collector's
         // static LOG is the real logger or the @BeforeAll spy, whose copied parent chain still points at the root.
         final ch.qos.logback.classic.Logger root =
@@ -651,7 +846,7 @@ public final class WebsocketCollectorTest {
         final ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
         final Level original = root.getLevel();
-        root.setLevel(Level.INFO);
+        root.setLevel(Level.DEBUG);
         root.addAppender(appender);
         try {
             WebsocketCollector.send(Constants.SYS_DEFAULT_NAMESPACE_ID, message, DataEventTypeEnum.CREATE);
@@ -661,7 +856,6 @@ public final class WebsocketCollectorTest {
         }
         // delivery is preserved even though the diagnostic no longer serializes the payload
         verify(async, times(1)).sendText(eq(message), any(SendHandler.class));
-        // exactly one bounded INFO diagnostic is emitted, and no DEBUG redaction/serialization runs at INFO
         final String collectorName = WebsocketCollector.class.getName();
         assertEquals(1L, appender.list.stream()
                 .filter(event -> collectorName.equals(event.getLoggerName()))
@@ -676,8 +870,44 @@ public final class WebsocketCollectorTest {
         assertTrue(logged.contains(String.valueOf(message.length())), logged);
         // neither the payload shape, nor the secret, nor the redaction marker may be serialized into the log
         assertFalse(logged.contains("groupType"), logged);
-        assertFalse(logged.contains("api-secret"), logged);
+        for (String secret : secrets) {
+            assertFalse(logged.contains(secret), logged);
+        }
         assertFalse(logged.contains("******"), logged);
+    }
+
+    @Test
+    void testSendAtDebugDoesNotLogPayload() {
+        final RemoteEndpoint.Async async = mockSuccessfulAsyncRemote(session);
+        websocketCollector.onOpen(session);
+        final String message = "{\"groupType\":\"PLUGIN\",\"eventType\":\"UPDATE\",\"data\":[{\"password\":\"fake-password\"}]}";
+        final ch.qos.logback.classic.Logger root =
+                (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME);
+        final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        final Level original = root.getLevel();
+        final ch.qos.logback.classic.Logger collectorLogger = (ch.qos.logback.classic.Logger) loggerSpy;
+        final Level originalCollector = collectorLogger.getLevel();
+        root.setLevel(Level.DEBUG);
+        collectorLogger.setLevel(Level.DEBUG);
+        root.addAppender(appender);
+        try {
+            WebsocketCollector.send(Constants.SYS_DEFAULT_NAMESPACE_ID, message, DataEventTypeEnum.CREATE);
+        } finally {
+            root.detachAppender(appender);
+            root.setLevel(original);
+            collectorLogger.setLevel(originalCollector);
+        }
+        verify(async, times(1)).sendText(eq(message), any(SendHandler.class));
+        final String collectorName = WebsocketCollector.class.getName();
+        assertEquals(1L, appender.list.stream()
+                .filter(event -> collectorName.equals(event.getLoggerName()))
+                .count(), "DEBUG must not add a payload diagnostic");
+        final String logged = appender.list.stream()
+                .filter(event -> collectorName.equals(event.getLoggerName()))
+                .map(ILoggingEvent::getFormattedMessage)
+                .collect(java.util.stream.Collectors.joining("\n"));
+        assertFalse(logged.contains("fake-password"), logged);
     }
 
     @Test

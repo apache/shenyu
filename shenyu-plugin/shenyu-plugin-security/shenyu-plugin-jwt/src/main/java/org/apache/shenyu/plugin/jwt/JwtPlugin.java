@@ -58,7 +58,7 @@ public class JwtPlugin extends AbstractShenyuPlugin {
         String authorization = exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
         String token = exchange.getRequest().getHeaders().getFirst(TOKEN);
         // check secreteKey
-        if (StringUtils.isEmpty(jwtConfig.getSecretKey())) {
+        if (Objects.isNull(jwtConfig) || StringUtils.isEmpty(jwtConfig.getSecretKey())) {
             Object error = ShenyuResultWrap.error(exchange, ShenyuResultEnum.SECRET_KEY_MUST_BE_CONFIGURED);
             return WebFluxResultUtils.result(exchange, error);
         }
@@ -121,7 +121,7 @@ public class JwtPlugin extends AbstractShenyuPlugin {
     }
 
     private boolean isAuth2(final String authorization) {
-        return authorization.startsWith(AUTH2_TOKEN + " ");
+        return StringUtils.startsWithIgnoreCase(authorization, AUTH2_TOKEN + " ");
     }
 
     /**

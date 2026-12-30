@@ -38,7 +38,6 @@ import org.apache.shenyu.register.common.utils.RegisterUtils;
 import org.apache.shenyu.register.common.config.ShenyuClientConfig;
 import org.apache.shenyu.register.common.config.ShenyuClientConfig.ClientPropertiesConfig;
 import org.apache.shenyu.register.common.config.ShenyuRegisterCenterConfig;
-import org.junit.Assert;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -54,6 +53,7 @@ import org.springframework.context.ApplicationContext;
 import org.springframework.context.event.ContextRefreshedEvent;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.core.env.Environment;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -120,7 +120,7 @@ public class SpringMvcClientEventListenerTest {
         when(env.getProperty("shenyu.discovery.type", ShenyuClientConstants.DISCOVERY_LOCAL_MODE)).thenReturn("local");
         contextRefreshedEvent = new ContextRefreshedEvent(applicationContext);
         ShenyuClientConfig shenyuClientConfig = mock(ShenyuClientConfig.class);
-        Assert.assertThrows(ShenyuClientIllegalArgumentException.class, () -> new SpringMvcClientEventListener(shenyuClientConfig, mock(ShenyuClientRegisterRepository.class), env));
+        Assertions.assertThrows(ShenyuClientIllegalArgumentException.class, () -> new SpringMvcClientEventListener(shenyuClientConfig, mock(ShenyuClientRegisterRepository.class), env));
     }
 
     @Test
@@ -183,6 +183,10 @@ public class SpringMvcClientEventListenerTest {
     }
 
     private SpringMvcClientEventListener buildSpringMvcClientEventListener(final boolean full, final boolean port) {
+        return buildSpringMvcClientEventListener(full, port, env);
+    }
+
+    private SpringMvcClientEventListener buildSpringMvcClientEventListener(final boolean full, final boolean port, final Environment environment) {
         Properties properties = new Properties();
         properties.setProperty("contextPath", "/mvc");
         properties.setProperty("isFull", String.valueOf(full));
@@ -203,7 +207,7 @@ public class SpringMvcClientEventListenerTest {
         Map<String, ClientPropertiesConfig> client = new HashMap<>();
         client.put("http", config);
         shenyuClientConfig.setClient(client);
-        return new SpringMvcClientEventListener(shenyuClientConfig, ShenyuClientRegisterRepositoryFactory.newInstance(mockRegisterCenter), env);
+        return new SpringMvcClientEventListener(shenyuClientConfig, ShenyuClientRegisterRepositoryFactory.newInstance(mockRegisterCenter), environment);
     }
 
     @Test
@@ -225,7 +229,7 @@ public class SpringMvcClientEventListenerTest {
     public void testOnApplicationEventError() {
         init();
         SpringMvcClientEventListener springMvcClientEventListener = buildSpringMvcClientEventListener(false, false);
-        Assert.assertThrows(ShenyuException.class, () -> springMvcClientEventListener.onApplicationEvent(contextRefreshedEvent));
+        Assertions.assertThrows(ShenyuException.class, () -> springMvcClientEventListener.onApplicationEvent(contextRefreshedEvent));
         registerUtilsMockedStatic.close();
     }
 
@@ -339,6 +343,48 @@ public class SpringMvcClientEventListenerTest {
             // superPath="/multi-a" should NOT suppress "/greet" (different path)
             String apiPath = listener.buildApiPath(method, "/multi-a", methodAnnotation);
             Assertions.assertEquals("/mvc/multi-a/greet", apiPath);
+        } finally {
+            registerUtilsMockedStatic.close();
+        }
+    }
+
+    @Test
+    public void testPropertyPlaceholdersAreResolvedLikeSpringMvcDoes() {
+        List<DataTypeParent> events = registerWithPlaceholders(new SpringMvcPlaceholderTestBean());
+
+        Assertions.assertEquals(List.of("/mvc/catalog/items", "/mvc/catalog/items/%7Bid%7D"), metaDataPaths(events));
+        Assertions.assertEquals(List.of("/mvc/catalog/items", "/mvc/catalog/items/{id}"), events.stream()
+                .filter(ApiDocRegisterDTO.class::isInstance).map(event -> ((ApiDocRegisterDTO) event).getApiPath()).sorted().collect(Collectors.toList()));
+    }
+
+    @Test
+    public void testPlaceholdersOfTheShenyuAnnotationOnTheClass() {
+        List<DataTypeParent> events = registerWithPlaceholders(new SpringMvcClassPlaceholderTestBean());
+
+        // the default value is used, and an unknown property does not stop the registration of the other paths
+        Assertions.assertEquals(List.of("/mvc/catalog/$%7Bapi.unknown%7D", "/mvc/catalog/small"), metaDataPaths(events));
+    }
+
+    private List<String> metaDataPaths(final List<DataTypeParent> events) {
+        return events.stream().filter(MetaDataRegisterDTO.class::isInstance).map(event -> ((MetaDataRegisterDTO) event).getPath()).sorted().collect(Collectors.toList());
+    }
+
+    private List<DataTypeParent> registerWithPlaceholders(final Object bean) {
+        MockEnvironment environment = new MockEnvironment().withProperty("api.prefix", "catalog").withProperty("api.item", "items");
+        when(applicationContext.getBeansWithAnnotation(any())).thenReturn(Map.of("placeholderBean", bean));
+        when(applicationContext.getEnvironment()).thenReturn(environment);
+        when(applicationContext.getAutowireCapableBeanFactory()).thenReturn(beanFactory);
+        try (MockedStatic<ShenyuClientRegisterEventPublisher> publishers = mockStatic(ShenyuClientRegisterEventPublisher.class);
+             MockedStatic<PortUtils> ports = mockStatic(PortUtils.class)) {
+            ShenyuClientRegisterEventPublisher publisher = mock(ShenyuClientRegisterEventPublisher.class);
+            publishers.when(ShenyuClientRegisterEventPublisher::getInstance).thenReturn(publisher);
+            ports.when(() -> PortUtils.findPort(beanFactory)).thenReturn(8080);
+
+            buildSpringMvcClientEventListener(false, false, environment).onApplicationEvent(new ContextRefreshedEvent(applicationContext));
+
+            ArgumentCaptor<DataTypeParent> captor = ArgumentCaptor.forClass(DataTypeParent.class);
+            verify(publisher, atLeastOnce()).publishEvent(captor.capture());
+            return captor.getAllValues();
         } finally {
             registerUtilsMockedStatic.close();
         }
@@ -603,6 +649,43 @@ public class SpringMvcClientEventListenerTest {
 
         @GetMapping({"/m-a", "/m-b"})
         public String greet() {
+            return "ok";
+        }
+    }
+
+    @RestController
+    @RequestMapping("/${api.prefix}")
+    @ShenyuSpringMvcClient(path = "")
+    @ApiModule(value = "placeholders")
+    static class SpringMvcPlaceholderTestBean {
+
+        @GetMapping("/${api.item}")
+        @ApiDoc(desc = "native mapping")
+        public String list() {
+            return "ok";
+        }
+
+        @GetMapping("/${api.item}/{id}")
+        @ShenyuSpringMvcClient(path = "/${api.item}/{id}")
+        @ApiDoc(desc = "explicit path")
+        public String item() {
+            return "ok";
+        }
+    }
+
+    @RestController
+    @RequestMapping("/native")
+    @ShenyuSpringMvcClient(path = "/${api.prefix}")
+    static class SpringMvcClassPlaceholderTestBean {
+
+        @GetMapping("/${api.size:small}")
+        public String defaultValue() {
+            return "ok";
+        }
+
+        @GetMapping("/unknown")
+        @ShenyuSpringMvcClient(path = "/${api.unknown}")
+        public String unknownProperty() {
             return "ok";
         }
     }

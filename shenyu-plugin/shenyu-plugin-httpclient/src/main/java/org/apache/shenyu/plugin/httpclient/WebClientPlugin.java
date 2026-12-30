@@ -24,6 +24,8 @@ import org.apache.shenyu.common.enums.ResultEnum;
 import org.apache.shenyu.common.enums.UniqueHeaderEnum;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
+import org.apache.shenyu.plugin.base.utils.DeferredRequestHeader;
+import org.apache.shenyu.plugin.base.utils.GatewayResponseCookies;
 import org.apache.shenyu.plugin.base.utils.MediaTypeUtils;
 import org.apache.shenyu.plugin.httpclient.config.UpstreamPoolGroupRegistry;
 import org.apache.shenyu.plugin.httpclient.exception.ShenyuUpstreamStatusException;
@@ -39,9 +41,12 @@ import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import org.reactivestreams.Subscription;
+import reactor.core.Disposable;
+import reactor.core.Disposables;
 import reactor.core.publisher.BaseSubscriber;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.netty.Connection;
 
 import java.net.URI;
 import java.util.Objects;
@@ -110,6 +115,11 @@ public class WebClientPlugin extends AbstractHttpClientPlugin<ResponseEntity<Flu
     }
     
     @Override
+    protected String upstreamContentType(final ResponseEntity<Flux<DataBuffer>> response) {
+        return response.getHeaders().getFirst(HttpHeaders.CONTENT_TYPE);
+    }
+
+    @Override
     protected Mono<ResponseEntity<Flux<DataBuffer>>> doRequest(final ServerWebExchange exchange, final String httpMethod,
                                              final URI uri, final Flux<DataBuffer> body) {
         // springWebflux5.3 mark #exchange() deprecated. because #echange maybe make memory leak.
@@ -126,16 +136,34 @@ public class WebClientPlugin extends AbstractHttpClientPlugin<ResponseEntity<Flu
         WebClient.RequestBodySpec requestBodySpec = client.method(method).uri(uri)
                 .headers(headers -> {
                     headers.addAll(exchange.getRequest().getHeaders());
+                    DeferredRequestHeader.applyDeferred(exchange, headers);
                     this.duplicateHeaders(exchange, headers, UniqueHeaderEnum.REQ_UNIQUE_HEADER);
+                    String host = headers.getFirst(HttpHeaders.HOST);
                     headers.remove(HttpHeaders.HOST);
                     Boolean preserveHost = exchange.getAttributeOrDefault(Constants.PRESERVE_HOST, Boolean.FALSE);
                     if (preserveHost) {
-                        headers.add(HttpHeaders.HOST, request.getHeaders().getFirst(HttpHeaders.HOST));
+                        headers.add(HttpHeaders.HOST, host);
                     }
                     // the headers of the client have been copied by now, so the trace context of the
                     // gateway wins and the upstream continues the trace of the gateway span
                     this.injectTraceContext(exchange, new HttpHeadersTraceContextCarrier(headers));
                 });
+        HttpRouteDeadline attempt = exchange.getAttribute(HttpRouteDeadline.ATTEMPT);
+        Disposable.Swap operation = Objects.nonNull(attempt) && exchange.getAttributes().containsKey(Constants.STREAM_IDLE_TIMEOUT)
+                ? Disposables.swap() : null;
+        if (Objects.nonNull(operation)) {
+            requestBodySpec.httpRequest(httpRequest -> {
+                if (httpRequest.getNativeRequest() instanceof Connection connection) {
+                    // Spring may already subscribe to drain the body on cancellation. Dispose the
+                    // original operation instead of racing it with a second inbound subscription.
+                    if (Objects.isNull(operation.get())) {
+                        attempt.onAbandon(operation::dispose);
+                    }
+                    // Reactor Netty can transparently retry a connection reset before headers.
+                    operation.replace(connection);
+                }
+            });
+        }
         WebClient.RequestHeadersSpec<?> requestHeadersSpec = requestBodySpec;
         // Do not attach a request body for GET/HEAD to avoid unexpected transfer encoding.
         if (isRequestBodyRequired(httpMethod)) {
@@ -154,9 +182,8 @@ public class WebClientPlugin extends AbstractHttpClientPlugin<ResponseEntity<Flu
                         .thenReturn(new ShenyuUpstreamStatusException(clientResponse.statusCode().value())))
                 // cover DefaultResponseSpec#DEFAULT_STATUS_HANDLER
                 .onRawStatus(httpStatus -> httpStatus >= 400, clientResponse -> Mono.empty());
-        HttpRouteDeadline attempt = exchange.getAttribute(HttpRouteDeadline.ATTEMPT);
         return responseSpec.toEntityFlux(DataBuffer.class)
-                .map(entity -> Objects.isNull(attempt) ? entity : ownResponse(entity, attempt))
+                .map(entity -> Objects.isNull(attempt) ? entity : ownResponse(entity, attempt, Objects.nonNull(operation) && Objects.nonNull(operation.get())))
                 .flatMap(fluxResponseEntity -> {
                     if (fluxResponseEntity.getStatusCode().is2xxSuccessful()) {
                         exchange.getAttributes().put(Constants.CLIENT_RESPONSE_RESULT_TYPE, ResultEnum.SUCCESS.getName());
@@ -164,9 +191,10 @@ public class WebClientPlugin extends AbstractHttpClientPlugin<ResponseEntity<Flu
                         exchange.getAttributes().put(Constants.CLIENT_RESPONSE_RESULT_TYPE, ResultEnum.ERROR.getName());
                     }
                     HttpRouteResponseHeaders.apply(exchange, () -> {
-                        HttpHeaders headers = exchange.getResponse().getHeaders();
+                        HttpHeaders headers = new HttpHeaders();
                         headers.putAll(fluxResponseEntity.getHeaders());
                         this.duplicateHeaders(exchange, headers, UniqueHeaderEnum.RESP_UNIQUE_HEADER);
+                        GatewayResponseCookies.copyResponseHeaders(exchange, exchange.getResponse(), headers);
                         exchange.getResponse().setStatusCode(fluxResponseEntity.getStatusCode());
                     });
                     exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, fluxResponseEntity);
@@ -174,11 +202,15 @@ public class WebClientPlugin extends AbstractHttpClientPlugin<ResponseEntity<Flu
                 });
     }
 
-    private ResponseEntity<Flux<DataBuffer>> ownResponse(final ResponseEntity<Flux<DataBuffer>> entity, final HttpRouteDeadline attempt) {
+    private ResponseEntity<Flux<DataBuffer>> ownResponse(final ResponseEntity<Flux<DataBuffer>> entity, final HttpRouteDeadline attempt,
+                                                         final boolean ownsConnection) {
         Flux<DataBuffer> body = entity.getBody();
         if (Objects.isNull(body)) {
             attempt.received();
             return entity;
+        }
+        if (ownsConnection) {
+            return new ResponseEntity<>(body.doOnComplete(attempt::received), entity.getHeaders(), entity.getStatusCode());
         }
         AtomicBoolean claimed = new AtomicBoolean();
         attempt.onAbandon(() -> {

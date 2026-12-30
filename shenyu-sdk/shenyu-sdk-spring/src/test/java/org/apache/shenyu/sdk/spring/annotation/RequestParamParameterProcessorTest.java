@@ -20,10 +20,12 @@ package org.apache.shenyu.sdk.spring.annotation;
 import com.google.common.collect.Maps;
 import java.lang.reflect.Method;
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Map;
 import org.apache.shenyu.sdk.core.ShenyuRequest;
 import org.apache.shenyu.sdk.core.common.RequestTemplate;
 import org.apache.shenyu.sdk.spring.factory.AnnotatedParameterProcessor;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.BeforeEach;
@@ -129,6 +131,23 @@ public class RequestParamParameterProcessorTest {
         assertTrue(request.getUrl().contains("id=32"), "param resolve failed.");
         assertTrue(request.getUrl().contains("name=nameValue"), "param resolve failed.");
         assertTrue(request.getUrl().contains("price=1"), "param resolve failed.");
+    }
+
+    @Test
+    public void processArgumentRepeatsListAndArrayValuesTest() {
+        final String expected = "/dev/url/param/path?tag=red&tag=north%20%26%20south%3Deast&tag=%E8%8C%B6&tag=red&tag=C%2B%2B";
+        final List<String> tags = List.of("red", "north & south=east", "茶", "red", "C++");
+        final Object[] values = new Object[] {tags, new String[] {"red", "north & south=east", "茶", "red", "C++"}};
+        for (Object value : values) {
+            RequestTemplate template = new RequestTemplate(Void.class, method1, "method1", "/dev/url/param", "", "/path", ShenyuRequest.HttpMethod.GET, null, null, null);
+            this.request = ShenyuRequest.create(ShenyuRequest.HttpMethod.POST, template.getUrl() + template.getPath(), Maps.newHashMap(), "", "test", template);
+            final RequestParam param = spy(RequestParam.class);
+            when(param.value()).thenReturn("tag");
+
+            processor.processArgument(request, param, value);
+
+            assertEquals(expected, request.getUrl());
+        }
     }
 
     public interface Controller {

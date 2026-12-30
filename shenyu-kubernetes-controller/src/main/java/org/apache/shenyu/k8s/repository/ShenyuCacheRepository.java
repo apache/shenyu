@@ -25,6 +25,7 @@ import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.selector.DivideUpstream;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
@@ -58,6 +59,8 @@ import java.util.stream.Collectors;
 public class ShenyuCacheRepository {
 
     private static final Logger LOG = LoggerFactory.getLogger(ShenyuCacheRepository.class);
+
+    private static final String EMPTY_HANDLE = "[]";
 
     private final CommonPluginDataSubscriber subscriber;
 
@@ -126,6 +129,15 @@ public class ShenyuCacheRepository {
      * @param selectorData SelectorData
      */
     public void saveOrUpdateSelectorData(final SelectorData selectorData) {
+        if (isRuleHandleSelector(selectorData.getPluginName())) {
+            if (selectorData.equals(findSelectorData(selectorData.getPluginName(), selectorData.getId()))) {
+                return;
+            }
+            subscriber.onSelectorSubscribe(selectorData);
+            LOG.info("Published {} selector {} for HTTPRoute coordinates {}", selectorData.getPluginName(),
+                    selectorData.getId(), selectorData.getName());
+            return;
+        }
         List<DiscoveryUpstreamData> upstreamDataList = new ArrayList<>(convert(selectorData.getPluginName(), selectorData.getHandle()));
         Set<String> newKeys = upstreamDataList.stream().map(ShenyuCacheRepository::upstreamKey).collect(Collectors.toSet());
         List<Upstream> cachedUpstreams = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId(selectorData.getId());
@@ -144,11 +156,7 @@ public class ShenyuCacheRepository {
         if (!selectorChanged && !upstreamsChanged) {
             return;
         }
-        DiscoverySyncData discoverySyncData = new DiscoverySyncData();
-        discoverySyncData.setSelectorName(selectorData.getName());
-        discoverySyncData.setSelectorId(selectorData.getId());
-        discoverySyncData.setPluginName(selectorData.getPluginName());
-        discoverySyncData.setUpstreamDataList(upstreamDataList);
+        DiscoverySyncData discoverySyncData = buildDiscoverySyncData(selectorData, upstreamDataList);
         saveOrUpdateDiscoveryUpstreamData(discoverySyncData);
         if (upstreamsChanged) {
             LOG.info("Resolved {} upstream(s) for selector {}", newKeys.size(), selectorData.getId());
@@ -157,6 +165,70 @@ public class ShenyuCacheRepository {
             subscriber.onSelectorSubscribe(selectorData);
             LOG.info("Published divide selector {} for HTTPRoute coordinates {}", selectorData.getId(), selectorData.getName());
         }
+    }
+
+    /**
+     * Save a selector with an empty upstream handle and explicitly clear all discovery upstreams
+     * (healthy pool, unhealthy pool, and circuit-breaker state) for that selector.
+     *
+     * @param selectorData selector data to save with an empty handle
+     */
+    public void saveSelectorWithoutUpstreams(final SelectorData selectorData) {
+        SelectorData emptySelector = EMPTY_HANDLE.equals(selectorData.getHandle())
+                ? selectorData
+                : copySelectorWithHandle(selectorData, EMPTY_HANDLE);
+        List<Upstream> cachedUpstreams = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId(emptySelector.getId());
+        SelectorData cachedSelector = findSelectorData(emptySelector.getPluginName(), emptySelector.getId());
+        boolean selectorChanged = !emptySelector.equals(cachedSelector);
+        if (!selectorChanged && CollectionUtils.isEmpty(cachedUpstreams)) {
+            return;
+        }
+        saveOrUpdateDiscoveryUpstreamData(buildDiscoverySyncData(emptySelector, Collections.emptyList()));
+        if (selectorChanged) {
+            subscriber.onSelectorSubscribe(emptySelector);
+        }
+    }
+
+    /**
+     * Copy a {@link SelectorData} preserving all fields except replacing its handle.
+     *
+     * @param selectorData source selector
+     * @param handle replacement handle JSON
+     * @return copied selector with the new handle
+     */
+    public static SelectorData copySelectorWithHandle(final SelectorData selectorData, final String handle) {
+        return SelectorData.builder()
+                .id(selectorData.getId())
+                .pluginId(selectorData.getPluginId())
+                .pluginName(selectorData.getPluginName())
+                .name(selectorData.getName())
+                .matchMode(selectorData.getMatchMode())
+                .type(selectorData.getType())
+                .sort(selectorData.getSort())
+                .enabled(selectorData.getEnabled())
+                .logged(selectorData.getLogged())
+                .continued(selectorData.getContinued())
+                .handle(handle)
+                .conditionList(selectorData.getConditionList())
+                .beforeConditionList(selectorData.getBeforeConditionList())
+                .matchRestful(selectorData.getMatchRestful())
+                .namespaceId(selectorData.getNamespaceId())
+                .build();
+    }
+
+    private static DiscoverySyncData buildDiscoverySyncData(final SelectorData selectorData,
+                                                            final List<DiscoveryUpstreamData> upstreamDataList) {
+        DiscoverySyncData discoverySyncData = new DiscoverySyncData();
+        discoverySyncData.setSelectorName(selectorData.getName());
+        discoverySyncData.setSelectorId(selectorData.getId());
+        discoverySyncData.setPluginName(selectorData.getPluginName());
+        discoverySyncData.setUpstreamDataList(upstreamDataList);
+        return discoverySyncData;
+    }
+
+    /** Request and redirect selectors carry no upstream list; their rule handle is an object, not a DivideUpstream array. */
+    private static boolean isRuleHandleSelector(final String pluginName) {
+        return PluginEnum.REQUEST.getName().equals(pluginName) || PluginEnum.REDIRECT.getName().equals(pluginName);
     }
 
     /**
@@ -218,11 +290,22 @@ public class ShenyuCacheRepository {
             Properties properties = new Properties();
             properties.setProperty("warmup", String.valueOf(up.getWarmup()));
             properties.setProperty("upstreamHost", String.valueOf(up.getUpstreamHost()));
-            upstreamData.setDateUpdated(Optional.of(up.getTimestamp()).map(Timestamp::new).orElse(new Timestamp(System.currentTimeMillis())));
+            upstreamData.setDateUpdated(registeredAt(up));
             upstreamData.setProps(GsonUtils.getInstance().toJson(properties));
-            upstreamData.setDateCreated(Optional.of(up.getTimestamp()).map(Timestamp::new).orElse(new Timestamp(System.currentTimeMillis())));
+            upstreamData.setDateCreated(registeredAt(up));
             return upstreamData;
         }).collect(Collectors.toList());
+    }
+
+    /**
+     * The timestamp of an upstream is a primitive long, so an upstream without one, such as those built by
+     * {@code HttpRouteParser}, arrives with 0.
+     *
+     * @param upstream the upstream of the selector handle
+     * @return the time the upstream was registered, or the current time when it has none
+     */
+    private static Timestamp registeredAt(final DivideUpstream upstream) {
+        return upstream.getTimestamp() > 0 ? new Timestamp(upstream.getTimestamp()) : new Timestamp(System.currentTimeMillis());
     }
 
     /**

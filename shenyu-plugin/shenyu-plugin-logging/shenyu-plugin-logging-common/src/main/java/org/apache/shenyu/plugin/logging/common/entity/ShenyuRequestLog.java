@@ -53,6 +53,8 @@ public class ShenyuRequestLog {
 
     private String requestBody;
 
+    private transient boolean omitRequestBody;
+
     private String requestUri;
 
     private String responseBody;
@@ -74,6 +76,8 @@ public class ShenyuRequestLog {
     private String module;
 
     private String traceId;
+
+    private String requestId;
 
     private String selectorId;
 
@@ -333,8 +337,18 @@ public class ShenyuRequestLog {
      *
      * @param requestBody requestBody
      */
-    public void setRequestBody(final String requestBody) {
-        this.requestBody = requestBody;
+    public synchronized void setRequestBody(final String requestBody) {
+        if (!omitRequestBody) {
+            this.requestBody = requestBody;
+        }
+    }
+
+    /**
+     * Omit the body even if the request publisher terminates after the response.
+     */
+    public synchronized void omitRequestBody() {
+        omitRequestBody = true;
+        requestBody = null;
     }
 
     /**
@@ -464,6 +478,24 @@ public class ShenyuRequestLog {
     }
 
     /**
+     * get AI request id.
+     *
+     * @return AI request id
+     */
+    public String getRequestId() {
+        return requestId;
+    }
+
+    /**
+     * set AI request id.
+     *
+     * @param requestId AI request id
+     */
+    public void setRequestId(final String requestId) {
+        this.requestId = requestId;
+    }
+
+    /**
      * get request path.
      *
      * @return request path
@@ -557,6 +589,7 @@ public class ShenyuRequestLog {
                 + ", host=" + host
                 + ", module=" + module
                 + ", traceId=" + traceId
+                + ", requestId=" + requestId
                 + ", path=" + path
                 + ", selectorId=" + selectorId
                 + ", ruleId=" + ruleId

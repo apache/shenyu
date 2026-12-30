@@ -27,8 +27,13 @@ import java.util.Iterator;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Accounting coverage for seeded and bulk removals on {@link MemoryLimitedLinkedBlockingQueue}.
@@ -81,6 +86,95 @@ public class MemoryLimitedLinkedBlockingQueueAccountingTest {
         iterator.remove();
         assertEquals(1, queue.size());
         assertEquals(itemSize, queue.getCurrentMemory());
+    }
+
+    @Test
+    void testStaleIteratorDoesNotReleasePolledEntryTwice() {
+        Object first = new Object();
+        Object second = new Object();
+        long itemSize = instrumentation.getObjectSize(first);
+        MemoryLimitedLinkedBlockingQueue<Object> queue = new MemoryLimitedLinkedBlockingQueue<>(
+                List.of(first, second), itemSize * 2 + 1, instrumentation);
+        Iterator<Object> iterator = queue.iterator();
+        assertSame(first, iterator.next());
+        assertSame(first, queue.poll());
+        iterator.remove();
+        assertSame(second, queue.peek());
+        assertEquals(itemSize, queue.getCurrentMemory());
+        assertTrue(queue.offer(first));
+        assertFalse(queue.offer(first));
+    }
+
+    @Test
+    void testTwoIteratorsAndReofferedReference() {
+        Object value = new Object();
+        long itemSize = instrumentation.getObjectSize(value);
+        MemoryLimitedLinkedBlockingQueue<Object> queue = new MemoryLimitedLinkedBlockingQueue<>(
+                List.of(value, value), itemSize * 3 + 1, instrumentation);
+        Iterator<Object> first = queue.iterator();
+        Iterator<Object> stale = queue.iterator();
+        assertThrows(IllegalStateException.class, stale::remove);
+        assertSame(value, first.next());
+        assertSame(value, stale.next());
+        first.remove();
+        assertTrue(queue.offer(value));
+        stale.remove();
+        assertThrows(IllegalStateException.class, stale::remove);
+        assertEquals(2, queue.size());
+        assertEquals(itemSize * 2, queue.getCurrentMemory());
+    }
+
+    @Test
+    void testRemoveIfReportsOnlyEntriesItRemoves() {
+        Object first = new Object();
+        Object second = new Object();
+        long itemSize = instrumentation.getObjectSize(first);
+        MemoryLimitedLinkedBlockingQueue<Object> queue = new MemoryLimitedLinkedBlockingQueue<>(
+                List.of(first, second), itemSize * 3, instrumentation);
+        assertFalse(queue.removeIf(value -> {
+            if (value == first) {
+                assertSame(first, queue.poll());
+                return true;
+            }
+            return false;
+        }));
+        assertSame(second, queue.peek());
+        assertEquals(itemSize, queue.getCurrentMemory());
+    }
+
+    @Test
+    void testIteratorRemovesTheLastVisitedOccurrence() {
+        Object repeated = new Object();
+        Object middle = new Object();
+        long itemSize = instrumentation.getObjectSize(repeated);
+        MemoryLimitedLinkedBlockingQueue<Object> queue = new MemoryLimitedLinkedBlockingQueue<>(
+                List.of(repeated, middle, repeated), itemSize * 4, instrumentation);
+        Iterator<Object> iterator = queue.iterator();
+        assertSame(repeated, iterator.next());
+        assertSame(middle, iterator.next());
+        assertSame(repeated, iterator.next());
+        iterator.remove();
+        assertEquals(itemSize * 2, queue.getCurrentMemory());
+        assertSame(repeated, queue.poll());
+        assertSame(middle, queue.poll());
+    }
+
+    @Test
+    void testEqualLookupReleasesTheStoredValueBeforeClear() {
+        List<Integer> stored = new ArrayList<>(List.of(1));
+        List<Integer> lookup = List.of(1);
+        Object remaining = new Object();
+        Instrumentation sizes = mock(Instrumentation.class);
+        when(sizes.getObjectSize(any())).thenAnswer(call -> call.getArgument(0) == stored ? 32L : 16L);
+        MemoryLimitedLinkedBlockingQueue<Object> queue = new MemoryLimitedLinkedBlockingQueue<>(
+                List.of(stored, remaining), 64, sizes);
+        Iterator<Object> stale = queue.iterator();
+        assertSame(stored, stale.next());
+        assertTrue(queue.remove(lookup));
+        stale.remove();
+        assertEquals(16, queue.getCurrentMemory());
+        queue.clear();
+        assertEquals(0, queue.getCurrentMemory());
     }
 
     @Test

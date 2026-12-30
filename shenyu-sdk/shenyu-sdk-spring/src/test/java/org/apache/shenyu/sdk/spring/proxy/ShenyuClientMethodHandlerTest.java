@@ -41,6 +41,8 @@ import org.springframework.web.client.HttpClientErrorException;
  */
 public class ShenyuClientMethodHandlerTest extends AbstractProxyTest {
 
+    private static final char BYTE_ORDER_MARK = 0xFEFF;
+
     @Test
     @DisabledForJreRange(min = JRE.JAVA_16)
     public void handlerTest() throws IOException, IllegalAccessException {
@@ -79,6 +81,59 @@ public class ShenyuClientMethodHandlerTest extends AbstractProxyTest {
         final ShenyuResponse response = response(500, "server error");
         final ShenyuClientMethodHandler handler = newHandler();
         assertSame(response, ReflectionTestUtils.invokeMethod(handler, "handlerResponse", response, ShenyuResponse.class));
+    }
+
+    @Test
+    public void handlerResponseReturnsABodyThatIsNotAJsonStringAsItIs() {
+        for (String body : Arrays.asList("<p>hello</p>", "{\"id\":1}", " [1, 2]\n", "42 apples", "\"hi\" there", "\"not closed", BYTE_ORDER_MARK + "<p>hello</p>")) {
+            assertEquals(body, handlerResponse(200, body, String.class));
+        }
+    }
+
+    @Test
+    public void handlerResponseDecodesAJsonString() {
+        for (String body : Arrays.asList("\"hi\"", " \"hi\"\n", "'hi'", "/*c*/\"hi\"", BYTE_ORDER_MARK + "\"hi\"")) {
+            assertEquals("hi", handlerResponse(200, body, String.class), body);
+        }
+        assertEquals("", handlerResponse(200, "\"\"", String.class));
+    }
+
+    @Test
+    public void handlerResponseReturnsNullForJsonNull() {
+        for (String body : Arrays.asList("null", " null\n", "/*c*/null", BYTE_ORDER_MARK + "null")) {
+            assertNull(handlerResponse(200, body, String.class), body);
+        }
+    }
+
+    @Test
+    public void handlerResponseKeepsTheTextOfJsonNumbersAndBooleans() {
+        assertEquals("42", handlerResponse(200, "42\n", String.class));
+        assertEquals("1.10", handlerResponse(200, "/*c*/1.10", String.class));
+        assertEquals("true", handlerResponse(200, " true", String.class));
+    }
+
+    @Test
+    public void invokesTypedMethodForUnlistedSuccessfulStatus() throws IOException {
+        assertEquals(42, invokeWithStatus(299, Integer.class));
+    }
+
+    @Test
+    public void preservesUnlistedFailureStatusForTypedAndVoidMethods() {
+        for (Class<?> returnType : Arrays.asList(Integer.class, void.class)) {
+            final HttpClientErrorException exception = assertThrows(HttpClientErrorException.class, () -> invokeWithStatus(524, returnType));
+            assertEquals(524, exception.getStatusCode().value());
+        }
+    }
+
+    private Object invokeWithStatus(final int status, final Class<?> returnType) throws IOException {
+        final RequestTemplate template = new RequestTemplate();
+        template.setHttpMethod(ShenyuRequest.HttpMethod.GET);
+        template.setUrl("http://localhost/test");
+        template.setParamMetadataList(Collections.emptyList());
+        template.setReturnType(returnType);
+        final ShenyuClientMethodHandler handler = new ShenyuClientMethodHandler(null, template,
+                request -> new ShenyuResponse(status, "", Collections.emptyMap(), "42", request), Collections.emptyMap());
+        return handler.invoke(new Object[0]);
     }
 
     private Object handlerResponse(final int status, final String body, final Class<?> returnType) {

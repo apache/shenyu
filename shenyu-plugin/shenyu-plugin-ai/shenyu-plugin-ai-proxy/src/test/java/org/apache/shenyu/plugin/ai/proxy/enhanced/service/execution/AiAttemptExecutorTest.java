@@ -30,6 +30,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.model.ShenyuAiRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProtocolResponseInspector;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptEvent;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptOutcome;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptPlan;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.planning.AiPreparedExchange;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
@@ -42,6 +43,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -58,7 +60,7 @@ class AiAttemptExecutorTest {
         AiAttemptExecutor executor = executor();
         AtomicReference<MonoSink<AiAttemptOutcome>> completion = new AtomicReference<>();
 
-        StepVerifier.create(executor.execute(lifecycle, prepared(), 0, AiProxyAttemptEvent.Phase.PRIMARY,
+        StepVerifier.create(executor.execute(lifecycle, plan(), 0,
                         (response, observation) -> Mono.create(completion::set)))
                 .then(() -> {
                     assertNotNull(completion.get());
@@ -78,8 +80,8 @@ class AiAttemptExecutorTest {
         List<AiAttemptEvent> attempts = new ArrayList<>();
         RuntimeException failure = new RuntimeException("fixture");
 
-        StepVerifier.create(executor().execute(lifecycle(attempts), prepared(), 0,
-                        AiProxyAttemptEvent.Phase.PRIMARY, (response, observation) -> Mono.error(failure)))
+        StepVerifier.create(executor().execute(lifecycle(attempts), plan(), 0,
+                        (response, observation) -> Mono.error(failure)))
                 .expectErrorMatches(error -> error == failure)
                 .verify();
 
@@ -92,8 +94,7 @@ class AiAttemptExecutorTest {
         List<AiAttemptEvent> attempts = new ArrayList<>();
         AtomicBoolean cancelled = new AtomicBoolean();
 
-        StepVerifier.create(executor().execute(lifecycle(attempts), prepared(), 0,
-                        AiProxyAttemptEvent.Phase.PRIMARY,
+        StepVerifier.create(executor().execute(lifecycle(attempts), plan(), 0,
                         (response, observation) -> Mono.<AiAttemptOutcome>never()
                                 .doOnCancel(() -> cancelled.set(true))))
                 .thenCancel()
@@ -106,7 +107,7 @@ class AiAttemptExecutorTest {
 
     private static AiAttemptExecutor executor() {
         return new AiAttemptExecutor(request -> Mono.just(
-                new AiUpstreamResponse(200, Map.of(), Flux.empty())), null);
+                new AiUpstreamResponse(200, Map.of(), Flux.empty())));
     }
 
     private static AiExecutionState.AttemptLifecycle lifecycle(final List<AiAttemptEvent> attempts) {
@@ -126,11 +127,16 @@ class AiAttemptExecutorTest {
                 new AiRequestObservation(observer, context));
     }
 
+    private static AiAttemptPlan plan() {
+        return new AiAttemptPlan(null, prepared(), Optional.empty(),
+                new AiAttemptPlan.RetryBudget(0, 0), AiProxyAttemptEvent.Phase.PRIMARY, null);
+    }
+
     private static AiPreparedExchange prepared() {
         AiUpstreamRequest request = new AiUpstreamRequest();
         request.setBody("{\"model\":\"test-model\"}".getBytes(StandardCharsets.UTF_8));
         return new AiPreparedExchange(request, AiResponseAdapter.identity(), AiProtocolResponseInspector.identity(),
                 "openai-chat", "openai-chat", false, true, ShenyuAiRequest.Operation.CHAT_COMPLETION,
-                true, "openai", "test-model", false, "test-model");
+                true, "openai", "test-model", "test-model", false, "test-model");
     }
 }

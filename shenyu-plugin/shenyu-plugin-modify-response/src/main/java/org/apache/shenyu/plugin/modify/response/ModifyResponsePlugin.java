@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.modify.response;
 
 import com.jayway.jsonpath.DocumentContext;
 import com.jayway.jsonpath.JsonPath;
+import com.jayway.jsonpath.PathNotFoundException;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.collections4.MapUtils;
 import org.apache.shenyu.common.constant.Constants;
@@ -37,25 +38,43 @@ import org.reactivestreams.Publisher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpResponseDecorator;
 import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.util.annotation.NonNull;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.zip.GZIPInputStream;
 
 /**
  * ModifyResponse plugin.
  */
 public class ModifyResponsePlugin extends AbstractShenyuPlugin {
+
+    /**
+     * A rejected oversized response is logged at most once per interval, so a rule that
+     * matches every request cannot flood the log.
+     */
+    private static final long REJECT_LOG_INTERVAL_MS = 60_000L;
+
+    private static final AtomicLong LAST_REJECT_LOG_MS = new AtomicLong();
 
     private static final Logger LOG = LoggerFactory.getLogger(ModifyResponsePlugin.class);
 
@@ -68,7 +87,7 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
             return chain.execute(exchange);
         }
         return chain.execute(exchange.mutate()
-                .response(new ModifyResponseDecorator(exchange, ruleHandle)).build());
+                .response(new ModifyResponseDecorator(exchange, ruleHandle, CacheKeyUtils.INST.getKey(rule))).build());
     }
 
     @Override
@@ -87,34 +106,115 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
 
         private final ModifyResponseRuleHandle ruleHandle;
 
+        private final String ruleKey;
+
         ModifyResponseDecorator(final ServerWebExchange exchange,
                                 final ModifyResponseRuleHandle ruleHandle) {
+            this(exchange, ruleHandle, null);
+        }
+
+        ModifyResponseDecorator(final ServerWebExchange exchange,
+                                final ModifyResponseRuleHandle ruleHandle,
+                                final String ruleKey) {
             super(exchange.getResponse());
             this.exchange = exchange;
             this.ruleHandle = ruleHandle;
+            this.ruleKey = ruleKey;
         }
 
         @Override
         @NonNull
         public Mono<Void> writeWith(@NonNull final Publisher<? extends DataBuffer> body) {
+            // Header rules can replace the charset before the first upstream buffer arrives.
+            final String upstreamType = getHeaders().getFirst(HttpHeaders.CONTENT_TYPE);
+            final boolean gzip = "gzip".equalsIgnoreCase(getHeaders().getFirst(HttpHeaders.CONTENT_ENCODING));
             modifyResponseHeadersAndStatus();
             if (!hasBodyModifications()) {
                 return super.writeWith(body);
             }
-            final Mono<DataBuffer> dataBufferMono = DataBufferUtils.join(body);
-            return dataBufferMono.flatMap(dataBuffer -> {
-                byte[] bytes = new byte[dataBuffer.readableByteCount()];
-                dataBuffer.read(bytes);
-                DataBufferUtils.release(dataBuffer);
+            // Server-sent events stream forever, so buffering them would prevent the client from ever seeing a frame.
+            if (isEventStream(upstreamType)) {
+                LOG.debug("Bypassing body rewriting for an event-stream response");
+                return super.writeWith(body);
+            }
+            // Flux.from forces the bounded collect path; DataBufferUtils.join skips the limit for a Mono body.
+            final long maxBodySize = this.ruleHandle.getMaxBodySize();
+            final Mono<DataBuffer> joined = maxBodySize > 0
+                    ? DataBufferUtils.join(Flux.from(body), (int) Math.min(maxBodySize, Integer.MAX_VALUE))
+                    : DataBufferUtils.join(body);
+            return joined.flatMap(buffer -> {
+                byte[] bytes = new byte[buffer.readableByteCount()];
+                try {
+                    buffer.read(bytes);
+                } finally {
+                    DataBufferUtils.release(buffer);
+                }
+                return rewriteBody(bytes, upstreamType, gzip);
+            }).onErrorResume(DataBufferLimitException.class, error -> rejectOversizedBody());
+        }
+
+        private Mono<Void> rejectOversizedBody() {
+            final long now = System.currentTimeMillis();
+            final long previous = LAST_REJECT_LOG_MS.get();
+            if (now - previous >= REJECT_LOG_INTERVAL_MS && LAST_REJECT_LOG_MS.compareAndSet(previous, now)) {
+                LOG.warn("Response body exceeds the {} byte rewrite limit, rejecting it (rule {})",
+                        this.ruleHandle.getMaxBodySize(), this.ruleKey);
+            }
+            // The upstream entity headers describe the body that is no longer written.
+            final HttpHeaders responseHeaders = this.getDelegate().getHeaders();
+            responseHeaders.remove(HttpHeaders.CONTENT_LENGTH);
+            responseHeaders.remove(HttpHeaders.TRANSFER_ENCODING);
+            responseHeaders.remove(HttpHeaders.CONTENT_ENCODING);
+            if (!setStatusCode(HttpStatus.PAYLOAD_TOO_LARGE)) {
+                LOG.debug("Response is already committed, keeping its status for an oversized rewrite");
+            }
+            return super.writeWith(Flux.empty());
+        }
+
+        private static boolean isEventStream(final String contentType) {
+            if (Objects.isNull(contentType)) {
+                return false;
+            }
+            try {
+                return MediaType.TEXT_EVENT_STREAM.isCompatibleWith(MediaType.parseMediaType(contentType));
+            } catch (IllegalArgumentException ex) {
+                return false;
+            }
+        }
+
+        private Mono<Void> rewriteBody(final byte[] bytes, final String upstreamType, final boolean gzip) {
+            final String modified;
+            try {
+                String input = inputCharset(upstreamType).newDecoder().decode(ByteBuffer.wrap(gzip ? gunzip(bytes) : bytes)).toString();
+                modified = modifyBody(input);
+            } catch (Exception ex) {
                 if (isJsonResponse()) {
-                    return WebFluxResultUtils.result(this.exchange, modifyBody(bytes));
+                    return Mono.error(new ShenyuException("response modify failure. " + ex.getLocalizedMessage(), ex));
                 }
-                byte[] modifiedBody = tryModifyBody(bytes);
-                if (Objects.isNull(modifiedBody)) {
-                    return super.writeWith(Mono.just(this.getDelegate().bufferFactory().wrap(bytes)));
-                }
-                return WebFluxResultUtils.result(this.exchange, modifiedBody);
-            });
+                return super.writeWith(Mono.just(bufferFactory().wrap(bytes)));
+            }
+            if (gzip) {
+                // The rewritten body is sent without compression.
+                getHeaders().remove(HttpHeaders.CONTENT_ENCODING);
+            }
+            // Removing an absent header must still allow the framework default.
+            return WebFluxResultUtils.rewrittenResult(exchange, modified, Objects.isNull(upstreamType));
+        }
+
+        private static byte[] gunzip(final byte[] bytes) throws IOException {
+            try (GZIPInputStream input = new GZIPInputStream(new ByteArrayInputStream(bytes))) {
+                return input.readAllBytes();
+            }
+        }
+
+        private Charset inputCharset(final String upstreamType) {
+            try {
+                return Optional.ofNullable(upstreamType).map(MediaType::parseMediaType)
+                        .map(MediaType::getCharset).orElse(StandardCharsets.UTF_8);
+            } catch (IllegalArgumentException ex) {
+                // A header rule may be repairing an unsupported or empty upstream charset.
+                return StandardCharsets.UTF_8;
+            }
         }
 
         @Override
@@ -178,45 +278,35 @@ public class ModifyResponsePlugin extends AbstractShenyuPlugin {
         }
 
         private boolean isJsonResponse() {
-            MediaType contentType = this.getHeaders().getContentType();
-            return Objects.isNull(contentType)
-                    || MediaType.APPLICATION_JSON.isCompatibleWith(contentType)
-                    || contentType.getSubtype().endsWith("+json");
-        }
-
-        private byte[] modifyBody(final byte[] responseBody) {
-            try {
-                String bodyStr = modifyBody(new String(responseBody, StandardCharsets.UTF_8));
-                LOG.info("the body string {}", bodyStr);
-                return bodyStr.getBytes(StandardCharsets.UTF_8);
-            } catch (Exception e) {
-                LOG.error("modify response error", e);
-                throw new ShenyuException(String.format("response modify failure. %s", e.getLocalizedMessage()));
+            String value = getHeaders().getFirst(HttpHeaders.CONTENT_TYPE);
+            if (Objects.isNull(value)) {
+                return false;
             }
+            // Charset errors must not hide a malformed JSON response.
+            MediaType contentType = MediaType.parseMediaType(value.split(";", 2)[0]);
+            return MediaType.APPLICATION_JSON.isCompatibleWith(contentType)
+                    || contentType.getSubtype().endsWith("+json");
         }
 
         private String modifyBody(final String jsonValue) {
             DocumentContext context = JsonPath.parse(jsonValue);
             if (CollectionUtils.isNotEmpty(this.ruleHandle.getAddBodyKeys())) {
-                this.ruleHandle.getAddBodyKeys().forEach(info -> context.put(info.getPath(), info.getKey(), info.getValue()));
+                this.ruleHandle.getAddBodyKeys().forEach(info -> applyIfPathExists(() -> context.put(info.getPath(), info.getKey(), info.getValue())));
             }
             if (CollectionUtils.isNotEmpty(this.ruleHandle.getReplaceBodyKeys())) {
-                this.ruleHandle.getReplaceBodyKeys().forEach(info -> context.renameKey(info.getPath(), info.getKey(), info.getValue()));
+                this.ruleHandle.getReplaceBodyKeys().forEach(info -> applyIfPathExists(() -> context.renameKey(info.getPath(), info.getKey(), info.getValue())));
             }
             if (CollectionUtils.isNotEmpty(this.ruleHandle.getRemoveBodyKeys())) {
-                this.ruleHandle.getRemoveBodyKeys().forEach(context::delete);
+                this.ruleHandle.getRemoveBodyKeys().forEach(path -> applyIfPathExists(() -> context.delete(path)));
             }
             return context.jsonString();
         }
 
-        private byte[] tryModifyBody(final byte[] responseBody) {
+        private static void applyIfPathExists(final Runnable change) {
             try {
-                String bodyStr = modifyBody(new String(responseBody, StandardCharsets.UTF_8));
-                LOG.info("the body string {}", bodyStr);
-                return bodyStr.getBytes(StandardCharsets.UTF_8);
-            } catch (Exception e) {
-                LOG.debug("skip modify response body because response content type is not json", e);
-                return null;
+                change.run();
+            } catch (PathNotFoundException ignored) {
+                // Leave the body as it is, as a header rule does for a missing header.
             }
         }
     }

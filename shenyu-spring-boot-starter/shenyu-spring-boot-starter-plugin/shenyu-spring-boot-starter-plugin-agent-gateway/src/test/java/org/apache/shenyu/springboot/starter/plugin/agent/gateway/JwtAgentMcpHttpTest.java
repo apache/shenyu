@@ -19,7 +19,6 @@ package org.apache.shenyu.springboot.starter.plugin.agent.gateway;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import org.apache.shenyu.common.dto.AgentGatewayMcpConfig;
 import org.apache.shenyu.plugin.agent.gateway.AgentTrafficContext;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpExecutionContext;
@@ -29,15 +28,6 @@ import org.apache.shenyu.plugin.agent.gateway.tool.AgentToolRegistry;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.server.reactive.ReactorHttpHandlerAdapter;
-import org.springframework.security.config.web.server.ServerHttpSecurity;
-import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
-import org.springframework.security.oauth2.jwt.JwtClaimsSet;
-import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
-import org.springframework.security.oauth2.jwt.JwtValidators;
-import org.springframework.security.oauth2.jwt.JwsHeader;
-import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
-import org.springframework.security.oauth2.jwt.NimbusReactiveJwtDecoder;
-import org.springframework.security.web.server.WebFilterChainProxy;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.server.adapter.WebHttpHandlerBuilder;
@@ -47,7 +37,6 @@ import reactor.netty.DisposableServer;
 import reactor.netty.http.server.HttpServer;
 import reactor.netty.resources.LoopResources;
 
-import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -56,6 +45,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.apache.shenyu.springboot.starter.plugin.agent.gateway.SignedJwtTestFixture.ISSUER;
+import static org.apache.shenyu.springboot.starter.plugin.agent.gateway.SignedJwtTestFixture.KEY;
+import static org.apache.shenyu.springboot.starter.plugin.agent.gateway.SignedJwtTestFixture.token;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -67,17 +59,13 @@ import static org.mockito.Mockito.when;
  */
 class JwtAgentMcpHttpTest {
 
-    private static final String ISSUER = "https://issuer.example";
-
-    private static final byte[] KEY = "jwt-mcp-test-only-key-never-use-in-production".getBytes(StandardCharsets.UTF_8);
-
     @ParameterizedTest
     @ValueSource(strings = {"json", "sse"})
     void missingBearerRetainsCsrfProtectionAndRequiresAuthentication(final String mode) {
         try (Fixture fixture = new Fixture(mode, "explicit-default")) {
             fixture.request(null, "tools/call").header("X-Tenant-Id", "forged").header("X-Agent-Subject", "agent")
-                    .exchange().expectStatus().isForbidden();
-            fixture.client.get().uri("/").exchange().expectStatus().isUnauthorized();
+                    .exchange().expectStatus().isForbidden().expectBody().returnResult();
+            fixture.client.get().uri("/").exchange().expectStatus().isUnauthorized().expectBody().returnResult();
             assertEquals(0, fixture.calls.get());
         }
     }
@@ -92,7 +80,7 @@ class JwtAgentMcpHttpTest {
                     .value(body -> assertTrue(body.contains("\"name\":\"read\"")));
             fixture.request(denied, "tools/list").exchange().expectStatus().isOk().expectBody(String.class)
                     .value(body -> assertTrue(body.contains("\"tools\":[]")));
-            fixture.request(denied, "tools/call").exchange().expectStatus().isForbidden();
+            fixture.request(denied, "tools/call").exchange().expectStatus().isForbidden().expectBody().returnResult();
             assertEquals(0, fixture.calls.get());
             fixture.request(allowed, "tools/call").exchange().expectStatus().isOk().expectBody(String.class)
                     .value(body -> assertTrue(body.contains("\"tenant\":\"tenant-a\"")));
@@ -116,15 +104,15 @@ class JwtAgentMcpHttpTest {
     void forgedExpiredWrongIssuerAndWrongAudienceNeverReachTool(final String mode) {
         try (Fixture fixture = new Fixture(mode, "explicit-default")) {
             fixture.request(token(Map.of("tool_grants", List.of("read")), "another-untrusted-test-key-at-least-32-bytes".getBytes(StandardCharsets.UTF_8), ISSUER),
-                    "tools/call").exchange().expectStatus().isUnauthorized();
+                    "tools/call").exchange().expectStatus().isUnauthorized().expectBody().returnResult();
             fixture.request(token(Map.of("tool_grants", List.of("read")), KEY, "https://untrusted.example"), "tools/call")
-                    .exchange().expectStatus().isUnauthorized();
+                    .exchange().expectStatus().isUnauthorized().expectBody().returnResult();
             fixture.request(token(Map.of("aud", List.of("other"), "tool_grants", List.of("read")), KEY, ISSUER), "tools/call")
-                    .exchange().expectStatus().isUnauthorized();
+                    .exchange().expectStatus().isUnauthorized().expectBody().returnResult();
             fixture.request(token(Map.of("exp", Instant.now().minusSeconds(120), "tool_grants", List.of("read")), KEY, ISSUER), "tools/call")
-                    .exchange().expectStatus().isUnauthorized();
+                    .exchange().expectStatus().isUnauthorized().expectBody().returnResult();
             fixture.request(token(Map.of("tenant_id", "", "tool_grants", List.of("read")), KEY, ISSUER), "tools/call")
-                    .exchange().expectStatus().isUnauthorized();
+                    .exchange().expectStatus().isUnauthorized().expectBody().returnResult();
             assertEquals(0, fixture.calls.get());
             fixture.request(token(Map.of("tool_grants", List.of("read")), KEY, ISSUER), "tools/call")
                     .exchange().expectStatus().isOk().expectBody(String.class)
@@ -137,14 +125,14 @@ class JwtAgentMcpHttpTest {
     void ruleIntersectionAndMissingTenantCannotBeBypassed(final String mode) {
         try (Fixture fixture = new Fixture(mode, null)) {
             fixture.request(token(Map.of("tool_grants", List.of("read")), KEY, ISSUER), "tools/call")
-                    .exchange().expectStatus().isUnauthorized();
+                    .exchange().expectStatus().isUnauthorized().expectBody().returnResult();
             assertEquals(0, fixture.calls.get());
         }
         try (Fixture fixture = new Fixture(mode, null, "[]")) {
             String allowed = token(Map.of("tenant_id", "tenant-a", "tool_grants", List.of("read")), KEY, ISSUER);
             fixture.request(allowed, "tools/list").exchange().expectStatus().isOk().expectBody(String.class)
                     .value(body -> assertTrue(body.contains("\"tools\":[]")));
-            fixture.request(allowed, "tools/call").exchange().expectStatus().isForbidden();
+            fixture.request(allowed, "tools/call").exchange().expectStatus().isForbidden().expectBody().returnResult();
             assertEquals(0, fixture.calls.get());
         }
     }
@@ -183,17 +171,8 @@ class JwtAgentMcpHttpTest {
             String missing = token(Map.of("tool_grants", List.of("local_status")), KEY, ISSUER);
             ResourceMcpTestFixture.assertResources((method, uri) -> fixture.resourceRequest(missing, method, uri).exchange(), false);
             String malformed = token(Map.of("resource_grants", "local_status"), KEY, ISSUER);
-            fixture.resourceRequest(malformed, "resources/list", "").exchange().expectStatus().isUnauthorized();
+            fixture.resourceRequest(malformed, "resources/list", "").exchange().expectStatus().isUnauthorized().expectBody().returnResult();
         }
-    }
-
-    private String token(final Map<String, Object> claims, final byte[] key, final String issuer) {
-        Instant now = Instant.now();
-        JwtClaimsSet.Builder builder = JwtClaimsSet.builder().issuer(issuer).subject("agent").audience(List.of("mcp"))
-                .issuedAt(now.minusSeconds(180)).expiresAt(now.plusSeconds(300));
-        claims.forEach(builder::claim);
-        return new NimbusJwtEncoder(new ImmutableSecret<>(key)).encode(
-                JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), builder.build())).getTokenValue();
     }
 
     private static String body(final String method) {
@@ -235,16 +214,9 @@ class JwtAgentMcpHttpTest {
                     new JwtAgentMcpSecurityResolver(ISSUER, "mcp", defaultTenant));
             AgentGatewayMcpConfig config = AgentGatewayMcpConfig.parse(JsonParser.parseString(
                     "{\"allowedResources\":" + ResourceMcpTestFixture.RULE + ",\"allowedTools\":" + allowedTools + ",\"responseMode\":\"" + mode + "\"}"), true);
-            NimbusReactiveJwtDecoder decoder = NimbusReactiveJwtDecoder.withSecretKey(new SecretKeySpec(KEY, "HmacSHA256"))
-                    .macAlgorithm(MacAlgorithm.HS256).build();
-            decoder.setJwtValidator(JwtValidators.createDefaultWithIssuer(ISSUER));
-            // Resource Server handles bearer requests; retain default CSRF protection for requests without a bearer token.
-            var security = ServerHttpSecurity.http()
-                    .authorizeExchange(exchanges -> exchanges.anyExchange().authenticated())
-                    .oauth2ResourceServer(resource -> resource.jwt(jwt -> jwt.jwtDecoder(decoder))).build();
             var httpHandler = WebHttpHandlerBuilder.webHandler(exchange -> handler.handle(exchange, config,
                     new AgentTrafficContext("fixture-request", "mcp", "selector", "rule"), 1))
-                    .filter(new WebFilterChainProxy(security)).build();
+                    .filter(SignedJwtTestFixture.filter()).build();
             server = HttpServer.create().host("127.0.0.1").port(0).runOn(loops).handle(new ReactorHttpHandlerAdapter(httpHandler)).bindNow();
             url = "http://127.0.0.1:" + server.port();
             client = WebTestClient.bindToServer().baseUrl(url).responseTimeout(Duration.ofSeconds(10)).build();

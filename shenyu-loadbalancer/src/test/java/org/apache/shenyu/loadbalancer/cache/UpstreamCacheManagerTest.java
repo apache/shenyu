@@ -18,8 +18,10 @@
 package org.apache.shenyu.loadbalancer.cache;
 
 import org.apache.shenyu.common.config.ShenyuConfig;
-import org.apache.shenyu.common.utils.Singleton;
+import org.apache.shenyu.loadbalancer.entity.LoadBalanceData;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
+import org.apache.shenyu.loadbalancer.entity.UpstreamIdentity;
+import org.apache.shenyu.loadbalancer.factory.LoadBalancerFactory;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Test;
@@ -27,13 +29,23 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.stream.Collectors;
 
 /**
  * The type UpstreamCacheManager check task test.
@@ -43,16 +55,36 @@ public class UpstreamCacheManagerTest {
 
     private static final String SELECTOR_ID = "SELECTOR_ID";
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void testOfflineUpstreamRecoversFromSyncWithoutLocalProbes(final boolean initiallyOnline) {
+        final UpstreamCacheManager manager = new UpstreamCacheManager(new ShenyuConfig.UpstreamCheck());
+        final String selectorId = "ADMIN_UPSTREAM_RECOVERY";
+        final String url = "upstream.example:9081";
+        try {
+            if (initiallyOnline) {
+                manager.submit(selectorId, List.of(Upstream.builder().url(url).status(true).build()));
+                Assertions.assertTrue(poolContainsUrl(manager.findUpstreamListBySelectorId(selectorId), url));
+            }
+            final Upstream offline = Upstream.builder().url(url).status(false).build();
+            manager.submit(selectorId, List.of(offline));
+            Assertions.assertFalse(poolContainsUrl(manager.findUpstreamListBySelectorId(selectorId), url));
+            // Admin can report the node offline several times before it recovers.
+            manager.submit(selectorId, List.of(offline));
+            Assertions.assertFalse(poolContainsUrl(manager.findUpstreamListBySelectorId(selectorId), url));
+
+            final Upstream recovered = Upstream.builder().url(url).status(true).build();
+            manager.submit(selectorId, List.of(recovered));
+            Assertions.assertEquals(List.of(recovered), manager.findUpstreamListBySelectorId(selectorId));
+        } finally {
+            manager.removeByKey(selectorId);
+        }
+    }
+
     @Test
     @Order(1)
-    public void initUpstreamCacheManagerTest() throws InterruptedException {
-        final ShenyuConfig shenyuConfig = new ShenyuConfig();
-        shenyuConfig.getUpstreamCheck().setEnabled(true);
-        shenyuConfig.getUpstreamCheck().setPrintEnabled(true);
-        shenyuConfig.getUpstreamCheck().setPrintInterval(1);
-        Singleton.INST.single(ShenyuConfig.class, shenyuConfig);
+    public void initUpstreamCacheManagerTest() {
         Assertions.assertNotNull(UpstreamCacheManager.getInstance());
-        Thread.sleep(3);
     }
 
     @Test
@@ -135,7 +167,7 @@ public class UpstreamCacheManagerTest {
     @Test
     @Order(6)
     public void testSubmitWithStatusFalsePreservesUnhealthyState() {
-        final UpstreamCacheManager upstreamCacheManager = UpstreamCacheManager.getInstance();
+        final UpstreamCacheManager upstreamCacheManager = newManagerWithLocalChecksEnabled();
         final String testSelectorId = "PRESERVE_UNHEALTHY_TEST";
 
         // First, submit healthy upstreams to establish baseline
@@ -200,7 +232,7 @@ public class UpstreamCacheManagerTest {
     @Test
     @Order(7)
     public void testSubmitWithNewOfflineUpstreamAddedToUnhealthy() {
-        final UpstreamCacheManager upstreamCacheManager = UpstreamCacheManager.getInstance();
+        final UpstreamCacheManager upstreamCacheManager = newManagerWithLocalChecksEnabled();
         final String testSelectorId = "NEW_OFFLINE_UNHEALTHY_TEST";
 
         // Submit a list with a new upstream having status=false
@@ -230,7 +262,7 @@ public class UpstreamCacheManagerTest {
     @Test
     @Order(8)
     public void testSubmitPreservesUnhealthyForValidUpstream() {
-        final UpstreamCacheManager upstreamCacheManager = UpstreamCacheManager.getInstance();
+        final UpstreamCacheManager upstreamCacheManager = newManagerWithLocalChecksEnabled();
         final String testSelectorId = "PRESERVE_UNHEALTHY_VALID_TEST";
 
         // First submit and mark an upstream as unhealthy
@@ -343,7 +375,7 @@ public class UpstreamCacheManagerTest {
     @Test
     @Order(11)
     public void testSubmitEmptyEventClearsUnhealthyState() {
-        final UpstreamCacheManager upstreamCacheManager = UpstreamCacheManager.getInstance();
+        final UpstreamCacheManager upstreamCacheManager = newManagerWithLocalChecksEnabled();
         final String testSelectorId = "EMPTY_EVENT_CLEARS_UNHEALTHY_TEST";
 
         List<Upstream> offlineList = new ArrayList<>(1);
@@ -386,7 +418,7 @@ public class UpstreamCacheManagerTest {
 
     @Test
     public void testSnapshotRemovesMissingHealthyAndUnhealthyUpstreams() {
-        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final UpstreamCacheManager manager = newManagerWithLocalChecksEnabled();
         final String selectorId = "SNAPSHOT_REMOVAL_TEST";
         Upstream kept = Upstream.builder().protocol("http://").url("kept:8080").status(true).build();
         Upstream deletedHealthy = Upstream.builder().protocol("http://").url("deleted:8080").status(true).build();
@@ -465,7 +497,7 @@ public class UpstreamCacheManagerTest {
 
     @Test
     public void testSnapshotPreservesRemainingUnhealthyUpstream() {
-        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final UpstreamCacheManager manager = newManagerWithLocalChecksEnabled();
         final String selectorId = "SNAPSHOT_UNHEALTHY_TEST";
         Upstream unhealthy = Upstream.builder().protocol("http://").url("kept:8080").status(false).build();
         Upstream deleted = Upstream.builder().protocol("http://").url("deleted:8080").status(true).build();
@@ -491,7 +523,7 @@ public class UpstreamCacheManagerTest {
     @Test
     @Order(13)
     public void testSubmitKeepsUnhealthyLogicalUpstreamsSeparate() throws ReflectiveOperationException {
-        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final UpstreamCacheManager manager = newManagerWithLocalChecksEnabled();
         final UpstreamCheckTask task = getUpstreamCheckTask(manager);
         Assertions.assertNotNull(task);
         final String selectorId = "LOGICAL_UNHEALTHY_IDENTITY";
@@ -634,8 +666,277 @@ public class UpstreamCacheManagerTest {
         }
     }
 
+    private UpstreamCacheManager newManagerWithLocalChecksEnabled() {
+        final ShenyuConfig.UpstreamCheck config = new ShenyuConfig.UpstreamCheck();
+        config.setEnabled(true);
+        return new UpstreamCacheManager(config);
+    }
+
     private boolean poolContainsUrl(final List<Upstream> pool, final String url) {
         return Objects.nonNull(pool) && pool.stream().anyMatch(upstream -> url.equals(upstream.getUrl()));
+    }
+
+    @Test
+    @Order(14)
+    public void testDiscoveryUpdatesConfigurationAndPreservesRuntimeState() {
+        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final String selectorId = "DISCOVERY_CONFIGURATION_TEST";
+        final Upstream existing = Upstream.builder().protocol("http://").url("discovery:8080")
+                .weight(10).warmup(10).timestamp(123).healthCheckEnabled(false).build();
+        existing.setMetadata(Map.of("az", "old", "removed", "old"));
+        existing.getInflight().set(16);
+        final Upstream other = Upstream.builder().protocol("http://").url("other:8080").healthCheckEnabled(false).build();
+        manager.submitDiscovery(selectorId, List.of(existing, other));
+        existing.buildSelectorKey(selectorId);
+        final Upstream updated = Upstream.builder().protocol("https://").url(existing.getUrl())
+                .weight(20).warmup(30).gray(true).timestamp(999).healthCheckEnabled(false).build();
+        updated.setMetadata(new HashMap<>(Map.of("az", "new")));
+
+        manager.submitDiscovery(selectorId, List.of(updated, other));
+        updated.getMetadata().put("az", "later");
+
+        final List<Upstream> result = manager.findAllUpstreamListBySelectorId(selectorId);
+        Assertions.assertEquals(2, result.size());
+        final Map<String, Upstream> byUrl = result.stream().collect(Collectors.toMap(Upstream::getUrl, upstream -> upstream));
+        Assertions.assertSame(existing, byUrl.get(existing.getUrl()));
+        Assertions.assertSame(other, byUrl.get(other.getUrl()));
+        Assertions.assertEquals("https://", existing.getProtocol());
+        Assertions.assertEquals("https://discovery:8080", existing.buildDomain());
+        Assertions.assertEquals(selectorId + ":https://discovery:8080", existing.buildSelectorKey(selectorId));
+        Assertions.assertEquals(20, existing.getWeight());
+        Assertions.assertEquals(30, existing.getWarmup());
+        Assertions.assertTrue(existing.isGray());
+        Assertions.assertEquals(Map.of("az", "new"), existing.getMetadata());
+        Assertions.assertEquals(123, existing.getTimestamp());
+        Assertions.assertEquals(16, existing.getInflight().get());
+        manager.removeByKey(selectorId);
+    }
+
+    @Test
+    @Order(15)
+    public void testDiscoveryUpdatesUnhealthyInstanceWithoutRecoveringIt() {
+        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final String selectorId = "DISCOVERY_UNHEALTHY_UPDATE_TEST";
+        final Upstream existing = Upstream.builder().protocol("http://").url("unhealthy:8080").weight(10).timestamp(123).build();
+        manager.submitDiscovery(selectorId, List.of(existing));
+        final UpstreamCheckTask task = getUpstreamCheckTask(manager);
+        Assertions.assertNotNull(task);
+        existing.setHealthy(false);
+        existing.setLastUnhealthyTimestamp(12);
+        task.putToMap(task.getUnhealthyUpstream(), selectorId, existing);
+        task.removeFromMap(task.getHealthyUpstream(), selectorId, existing);
+        final Upstream updated = Upstream.builder().protocol("https://").url(existing.getUrl())
+                .weight(20).build();
+
+        manager.submitDiscovery(selectorId, List.of(updated));
+
+        final List<Upstream> unhealthy = task.getUnhealthyUpstream().get(selectorId);
+        Assertions.assertEquals(1, unhealthy.size());
+        Assertions.assertSame(existing, unhealthy.get(0));
+        Assertions.assertEquals("https://", existing.getProtocol());
+        Assertions.assertEquals(20, existing.getWeight());
+        Assertions.assertFalse(existing.isHealthy());
+        Assertions.assertEquals(12, existing.getLastUnhealthyTimestamp());
+        Assertions.assertTrue(manager.findUpstreamListBySelectorId(selectorId).isEmpty());
+        manager.removeByKey(selectorId);
+    }
+
+    @Test
+    @Order(16)
+    public void testDiscoveryPreservesExplicitProtocolDeletion() {
+        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final String selectorId = "DISCOVERY_PROTOCOL_DELETION_TEST";
+        for (boolean deletionFirst : List.of(true, false)) {
+            final Upstream existing = Upstream.builder().protocol("http://").url("protocol:8080").build();
+            manager.submitDiscovery(selectorId, List.of(existing));
+            final Upstream deleted = Upstream.builder().protocol("http://").url(existing.getUrl()).status(false).build();
+            final Upstream added = Upstream.builder().protocol("https://").url(existing.getUrl()).build();
+
+            manager.submitDiscovery(selectorId, deletionFirst ? List.of(deleted, added) : List.of(added, deleted));
+
+            final List<Upstream> result = manager.findUpstreamListBySelectorId(selectorId);
+            Assertions.assertEquals(1, result.size());
+            Assertions.assertSame(added, result.get(0));
+            final UpstreamCheckTask task = getUpstreamCheckTask(manager);
+            Assertions.assertNotNull(task);
+            Assertions.assertFalse(task.getUnhealthyUpstream().getOrDefault(selectorId, List.of()).contains(deleted));
+            manager.removeByKey(selectorId);
+        }
+    }
+
+    @Test
+    @Order(17)
+    public void testSubmitPreservesDistinctProtocolsAtSameUrl() {
+        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final String selectorId = "DISTINCT_PROTOCOLS_TEST";
+        final Upstream http = Upstream.builder().protocol("http://").url("shared:8080").healthCheckEnabled(false).build();
+        final Upstream https = Upstream.builder().protocol("https://").url(http.getUrl()).healthCheckEnabled(false).build();
+        manager.submit(selectorId, List.of(http));
+        manager.submit(selectorId, List.of(http, https));
+        final List<Upstream> result = manager.findUpstreamListBySelectorId(selectorId);
+        Assertions.assertEquals(2, result.size());
+        Assertions.assertTrue(result.containsAll(List.of(http, https)));
+        manager.removeByKey(selectorId);
+
+        manager.submitDiscovery(selectorId, List.of(http, https));
+        final Upstream updated = Upstream.builder().protocol("https://").url(http.getUrl()).weight(20).healthCheckEnabled(false).build();
+        manager.submitDiscovery(selectorId, List.of(http, updated));
+        Assertions.assertEquals(2, manager.findUpstreamListBySelectorId(selectorId).size());
+        Assertions.assertEquals("http://", http.getProtocol());
+        Assertions.assertEquals(50, http.getWeight());
+        Assertions.assertEquals("https://", https.getProtocol());
+        Assertions.assertEquals(20, https.getWeight());
+        manager.removeByKey(selectorId);
+    }
+
+    @Test
+    @Order(18)
+    public void testDiscoveryPublishesSnapshotOnce() {
+        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final String selectorId = "DISCOVERY_SINGLE_PUBLICATION_TEST";
+        final Upstream removed = Upstream.builder().protocol("http://").url("removed:8080").healthCheckEnabled(false).build();
+        final Upstream kept = Upstream.builder().protocol("http://").url("kept:8080").healthCheckEnabled(false).build();
+        manager.submitDiscovery(selectorId, List.of(removed, kept));
+
+        final List<Integer> observedSizes = new ArrayList<>();
+        final Upstream keptUpdate = Upstream.builder().protocol("http://").url("kept:8080").healthCheckEnabled(false).build();
+        // The metadata copy runs after stale upstreams are removed and before new ones are added.
+        keptUpdate.setMetadata(new HashMap<>() {
+            @Override
+            public int size() {
+                observedSizes.add(manager.findUpstreamListBySelectorId(selectorId).size());
+                return super.size();
+            }
+        });
+        final Upstream added = Upstream.builder().protocol("http://").url("added:8080").healthCheckEnabled(false).build();
+        manager.submitDiscovery(selectorId, List.of(keptUpdate, added));
+
+        Assertions.assertFalse(observedSizes.isEmpty());
+        observedSizes.forEach(size -> Assertions.assertEquals(2, size));
+        Assertions.assertEquals(2, manager.findUpstreamListBySelectorId(selectorId).size());
+        manager.removeByKey(selectorId);
+    }
+
+    @Test
+    @Order(19)
+    public void testDiscoverySameProtocolKeepsCachedIdentity() {
+        final UpstreamCacheManager manager = UpstreamCacheManager.getInstance();
+        final String selectorId = "DISCOVERY_SAME_PROTOCOL_IDENTITY_TEST";
+        final Upstream existing = Upstream.builder().protocol("http://").url("same-proto:8080")
+                .weight(10).healthCheckEnabled(false).build();
+        manager.submitDiscovery(selectorId, List.of(existing));
+        final UpstreamIdentity initialIdentity = existing.identity();
+
+        final Upstream updated = Upstream.builder().protocol("http://").url("same-proto:8080")
+                .weight(25).healthCheckEnabled(false).build();
+        manager.submitDiscovery(selectorId, List.of(updated));
+
+        Assertions.assertSame(initialIdentity, existing.identity());
+        Assertions.assertEquals(25, existing.getWeight());
+        manager.removeByKey(selectorId);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"roundRobin", "random"})
+    @Order(20)
+    public void testAPassedProbeAndTheStatusOfAdminAreBothNeeded(final String loadBalance) throws Exception {
+        final UpstreamCacheManager manager = newManagerWithLocalChecksEnabled();
+        final String selectorId = "OFFLINE_STATUS_TEST_" + loadBalance;
+        try (ServerSocket steadyServer = loopbackServer(); ServerSocket changingServer = loopbackServer()) {
+            final String steady = urlOf(steadyServer);
+            final String changing = urlOf(changingServer);
+
+            // first seen offline: the passed probe alone does not make it selectable
+            manager.submit(selectorId, List.of(upstream(steady, true), upstream(changing, false)));
+            runHealthCheck(manager);
+            Assertions.assertEquals(2, manager.findUpstreamListBySelectorId(selectorId).size());
+            Assertions.assertEquals(Set.of(steady), selectedUrls(manager, selectorId, loadBalance));
+
+            manager.submit(selectorId, List.of(upstream(steady, true), upstream(changing, true)));
+            Assertions.assertEquals(Set.of(steady, changing), selectedUrls(manager, selectorId, loadBalance));
+
+            // offline again after the recovery, reported more than once
+            for (int i = 0; i < 3; i++) {
+                manager.submit(selectorId, List.of(upstream(steady, true), upstream(changing, false)));
+                runHealthCheck(manager);
+                Assertions.assertEquals(Set.of(steady), selectedUrls(manager, selectorId, loadBalance));
+            }
+
+            manager.submit(selectorId, List.of(upstream(steady, true), upstream(changing, true)));
+            runHealthCheck(manager);
+            Assertions.assertEquals(Set.of(steady, changing), selectedUrls(manager, selectorId, loadBalance));
+        } finally {
+            manager.removeByKey(selectorId);
+        }
+    }
+
+    @Test
+    @Order(21)
+    public void testStatusOfAnUnhealthyInstanceFollowsAdminInBothDirections() {
+        final UpstreamCacheManager manager = newManagerWithLocalChecksEnabled();
+        final String selectorId = "UNHEALTHY_STATUS_TEST";
+        manager.submit(selectorId, List.of(upstream("changing:8080", false)));
+        final Upstream cached = getUpstreamCheckTask(manager).getUnhealthyUpstream().get(selectorId).get(0);
+
+        manager.submit(selectorId, List.of(upstream("changing:8080", true)));
+        Assertions.assertTrue(cached.isStatus());
+        manager.submit(selectorId, List.of(upstream("changing:8080", false)));
+        Assertions.assertFalse(cached.isStatus());
+
+        Assertions.assertEquals(List.of(cached), getUpstreamCheckTask(manager).getUnhealthyUpstream().get(selectorId));
+        manager.removeByKey(selectorId);
+    }
+
+    @Test
+    @Order(22)
+    public void testStatusOfTheOnlyInstanceIsUpdatedAfterAPassedProbe() throws Exception {
+        final UpstreamCacheManager manager = newManagerWithLocalChecksEnabled();
+        final String selectorId = "ONLY_INSTANCE_STATUS_TEST";
+        try (ServerSocket server = loopbackServer()) {
+            manager.submit(selectorId, List.of(upstream(urlOf(server), false)));
+            runHealthCheck(manager);
+            manager.submit(selectorId, List.of(upstream(urlOf(server), true)));
+
+            final List<Upstream> candidates = manager.findUpstreamListBySelectorId(selectorId);
+            Assertions.assertEquals(1, candidates.size());
+            Assertions.assertTrue(candidates.get(0).isStatus());
+        } finally {
+            manager.removeByKey(selectorId);
+        }
+    }
+
+    private static ServerSocket loopbackServer() throws IOException {
+        return new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
+    }
+
+    private static String urlOf(final ServerSocket server) {
+        return server.getInetAddress().getHostAddress() + ":" + server.getLocalPort();
+    }
+
+    private void runHealthCheck(final UpstreamCacheManager manager) throws ReflectiveOperationException {
+        final UpstreamCheckTask task = getUpstreamCheckTask(manager);
+        final ExecutorService probes = Executors.newSingleThreadExecutor();
+        final java.lang.reflect.Field executor = UpstreamCheckTask.class.getDeclaredField("executor");
+        executor.setAccessible(true);
+        executor.set(task, probes);
+        try {
+            task.run();
+        } finally {
+            probes.shutdownNow();
+        }
+    }
+
+    private static Set<String> selectedUrls(final UpstreamCacheManager manager, final String selectorId, final String loadBalance) {
+        final List<Upstream> candidates = manager.findUpstreamListBySelectorId(selectorId);
+        final Set<String> selected = new HashSet<>();
+        for (int i = 0; i < 100; i++) {
+            selected.add(LoadBalancerFactory.selector(candidates, loadBalance, new LoadBalanceData()).getUrl());
+        }
+        return selected;
+    }
+
+    private static Upstream upstream(final String url, final boolean status) {
+        return Upstream.builder().protocol("http://").url(url).weight(50).status(status).healthCheckEnabled(true).build();
     }
 
     /**

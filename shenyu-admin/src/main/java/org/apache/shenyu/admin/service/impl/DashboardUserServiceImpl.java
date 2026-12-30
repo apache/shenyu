@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.admin.service.impl;
 
+import org.apache.shenyu.admin.utils.AdminSecurityAudit;
+import org.apache.shenyu.admin.exception.ValidFailException;
 import org.apache.shenyu.admin.aspect.annotation.Pageable;
 
 import com.google.common.collect.Lists;
@@ -28,6 +30,7 @@ import org.apache.shenyu.admin.config.properties.JwtProperties;
 import org.apache.shenyu.admin.config.properties.LdapProperties;
 import org.apache.shenyu.admin.config.properties.SecretProperties;
 import org.apache.shenyu.admin.mapper.DashboardUserMapper;
+import org.apache.shenyu.admin.mapper.NamespaceUserRoleMapper;
 import org.apache.shenyu.admin.mapper.RoleMapper;
 import org.apache.shenyu.admin.mapper.UserRoleMapper;
 import org.apache.shenyu.admin.model.dto.DashboardUserDTO;
@@ -97,6 +100,8 @@ public class DashboardUserServiceImpl implements DashboardUserService {
 
     private final UserRoleMapper userRoleMapper;
 
+    private final NamespaceUserRoleMapper namespaceUserRoleMapper;
+
     private final RoleMapper roleMapper;
 
     @Nullable
@@ -119,6 +124,7 @@ public class DashboardUserServiceImpl implements DashboardUserService {
 
     public DashboardUserServiceImpl(final DashboardUserMapper dashboardUserMapper,
                                     final UserRoleMapper userRoleMapper,
+                                    final NamespaceUserRoleMapper namespaceUserRoleMapper,
                                     final RoleMapper roleMapper,
                                     @Nullable final LdapProperties ldapProperties,
                                     @Nullable final LdapTemplate ldapTemplate,
@@ -130,6 +136,7 @@ public class DashboardUserServiceImpl implements DashboardUserService {
                                     final PasswordHashService passwordHashService) {
         this.dashboardUserMapper = dashboardUserMapper;
         this.userRoleMapper = userRoleMapper;
+        this.namespaceUserRoleMapper = namespaceUserRoleMapper;
         this.roleMapper = roleMapper;
         this.ldapProperties = ldapProperties;
         this.ldapTemplate = ldapTemplate;
@@ -201,7 +208,9 @@ public class DashboardUserServiceImpl implements DashboardUserService {
         if (updateCount > 0) {
             if (passwordReset) {
                 // an administrative password reset revokes tokens issued with the previous credential
-                dashboardUserMapper.incrementTokenVersion(dashboardUserDO.getId(), dashboardUserDO.getDateUpdated());
+                if (dashboardUserMapper.incrementTokenVersion(dashboardUserDO.getId(), dashboardUserDO.getDateUpdated()) > 0) {
+                    AdminSecurityAudit.credentialsRevoked(AdminSecurityAudit.ACTION_RESET_PASSWORD, dashboardUserDO.getId());
+                }
             }
             publisher.onUpdated(dashboardUserDO, before);
         }
@@ -229,6 +238,7 @@ public class DashboardUserServiceImpl implements DashboardUserService {
         int deleteCount = dashboardUserMapper.deleteByIdList(deletedIds);
         if (deleteCount > 0) {
             userRoleMapper.deleteByUserIdList(deletedIds);
+            namespaceUserRoleMapper.deleteByUserIdList(deletedIds);
             publisher.onDeleted(deletedUser);
 
         }
@@ -307,6 +317,9 @@ public class DashboardUserServiceImpl implements DashboardUserService {
             dashboardUserVO = loginByDatabase(userName, cbcDecryptPassword);
         }
 
+        if (Objects.isNull(dashboardUserVO) || !Boolean.TRUE.equals(dashboardUserVO.getEnabled())) {
+            AdminSecurityAudit.authenticationFailed(null, AdminSecurityAudit.Reason.LOGIN_FAILED);
+        }
         final LoginDashboardUserVO loginDashboardUserVO = LoginDashboardUserVO.buildLoginDashboardUserVO(dashboardUserVO);
         final DashboardUserVO finalDashboardUserVO = dashboardUserVO;
         return Optional.ofNullable(loginDashboardUserVO)
@@ -383,7 +396,9 @@ public class DashboardUserServiceImpl implements DashboardUserService {
         int updateCount = dashboardUserMapper.updateSelective(dashboardUserDO);
         if (updateCount > 0) {
             // a password change revokes tokens issued with the previous credential
-            dashboardUserMapper.incrementTokenVersion(dashboardUserDO.getId(), dashboardUserDO.getDateUpdated());
+            if (dashboardUserMapper.incrementTokenVersion(dashboardUserDO.getId(), dashboardUserDO.getDateUpdated()) > 0) {
+                AdminSecurityAudit.credentialsRevoked(AdminSecurityAudit.ACTION_CHANGE_PASSWORD, dashboardUserDO.getId());
+            }
             publisher.onUpdated(dashboardUserDO, before);
         }
         return updateCount;
@@ -393,11 +408,15 @@ public class DashboardUserServiceImpl implements DashboardUserService {
     @Transactional(rollbackFor = Exception.class)
     public int revokeTokens(final String id) {
         // mandatory: This function can only be used by the admin user
-        Assert.isTrue(SessionUtil.isAdmin(), "This function can only be used by the admin(root) user");
+        if (!SessionUtil.isAdmin()) {
+            throw AdminSecurityAudit.denied(new ValidFailException("This function can only be used by the admin(root) user"),
+                    AdminSecurityAudit.Reason.ACTION_DENIED, AdminSecurityAudit.ACTION_REVOKE_TOKENS, null, id);
+        }
         DashboardUserDO before = dashboardUserMapper.selectById(id);
         Assert.notNull(before, "current user is not found");
         int updateCount = dashboardUserMapper.incrementTokenVersion(id, new Timestamp(System.currentTimeMillis()));
         if (updateCount > 0) {
+            AdminSecurityAudit.credentialsRevoked(AdminSecurityAudit.ACTION_REVOKE_TOKENS, id);
             // publish the stored row so the audit context carries the account fields
             DashboardUserDO after = dashboardUserMapper.selectById(id);
             if (Objects.nonNull(after)) {

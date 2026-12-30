@@ -17,34 +17,47 @@
 
 package org.apache.shenyu.admin.discovery;
 
+import org.apache.curator.framework.CuratorFramework;
+import org.apache.curator.framework.api.CuratorWatcher;
+import org.apache.curator.framework.listen.Listenable;
 import org.apache.shenyu.admin.exception.ShenyuAdminException;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
-import org.apache.shenyu.admin.mapper.DiscoveryHandlerMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryUpstreamMapper;
 import org.apache.shenyu.admin.model.dto.DiscoveryHandlerDTO;
 import org.apache.shenyu.admin.model.dto.ProxySelectorDTO;
 import org.apache.shenyu.admin.model.entity.DiscoveryDO;
-import org.apache.shenyu.admin.model.entity.DiscoveryHandlerDO;
 import org.apache.shenyu.admin.model.entity.DiscoveryUpstreamDO;
+import org.apache.shenyu.common.dto.DiscoverySyncData;
+import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
+import org.apache.shenyu.common.exception.ShenyuException;
+import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.infra.zookeeper.client.ZookeeperClient;
 import org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository;
 import org.apache.shenyu.registry.api.config.RegisterConfig;
+import org.apache.shenyu.registry.api.entity.InstanceEntity;
 import org.apache.shenyu.registry.api.event.ChangedEventListener;
+import org.apache.shenyu.registry.zookeeper.ZookeeperInstanceRegisterRepository;
 import org.apache.shenyu.spi.ExtensionLoader;
-import org.junit.Before;
+import org.apache.zookeeper.KeeperException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.RegisterExtension;
 import org.mockito.InjectMocks;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
-import org.mockito.MockedStatic;
+import org.mockito.MockedConstruction;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.context.ApplicationEventPublisher;
 
 import java.lang.reflect.Field;
+import java.net.URI;
+import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -52,15 +65,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -69,6 +88,9 @@ import static org.mockito.Mockito.when;
 @MockitoSettings(strictness = Strictness.LENIENT)
 public class DefaultDiscoveryProcessorTest {
 
+    @RegisterExtension
+    private final DiscoveryRepositoryLoaderExtension repositoryLoader = new DiscoveryRepositoryLoaderExtension();
+
     @InjectMocks
     private DefaultDiscoveryProcessor defaultDiscoveryProcessor;
 
@@ -76,18 +98,10 @@ public class DefaultDiscoveryProcessorTest {
     private DiscoveryUpstreamMapper discoveryUpstreamMapper;
 
     @Mock
-    private DiscoveryHandlerMapper discoveryHandlerMapper;
-
-    @Mock
     private ShenyuInstanceRegisterRepository shenyuDiscoveryService;
 
     @Mock
     private ApplicationEventPublisher eventPublisher;
-
-    @Before
-    public void setUp() {
-        defaultDiscoveryProcessor = new DefaultDiscoveryProcessor(discoveryUpstreamMapper);
-    }
 
     @BeforeEach
     public void testCreateDiscovery() {
@@ -104,16 +118,11 @@ public class DefaultDiscoveryProcessorTest {
         discoveryDO.setDiscoveryType(type);
         discoveryDO.setProps(props);
         discoveryDO.setServerList("localhost:2181");
-        try (MockedStatic<ExtensionLoader> mocked = mockStatic(ExtensionLoader.class)) {
-            ExtensionLoader extensionLoader = mock(ExtensionLoader.class);
-            mocked.when(() -> ExtensionLoader.getExtensionLoader(ShenyuInstanceRegisterRepository.class,
-                    ExtensionLoader.class.getClassLoader())).thenReturn(extensionLoader);
-            when(extensionLoader.getExtensionClasses1()).thenReturn(Collections.singletonMap(type, ShenyuInstanceRegisterRepository.class));
-            when(extensionLoader.getJoin(anyString())).thenReturn(shenyuDiscoveryService);
-            doNothing().when(shenyuDiscoveryService).init(any(RegisterConfig.class));
-            defaultDiscoveryProcessor.createDiscovery(discoveryDO);
-            verify(extensionLoader, times(1)).getJoin(type);
-        }
+        ExtensionLoader<ShenyuInstanceRegisterRepository> extensionLoader =
+                repositoryLoader.stubRepositories(type, shenyuDiscoveryService);
+        doNothing().when(shenyuDiscoveryService).init(any(RegisterConfig.class));
+        defaultDiscoveryProcessor.createDiscovery(discoveryDO);
+        verify(extensionLoader, times(1)).getJoin(type);
         try {
             final Field field = defaultDiscoveryProcessor.getClass().getSuperclass().getDeclaredField(
                     "discoveryServiceCache");
@@ -144,31 +153,27 @@ public class DefaultDiscoveryProcessorTest {
     public void testCreateSeparateDiscoveriesOfSameType() throws Exception {
         ShenyuInstanceRegisterRepository first = mock(ShenyuInstanceRegisterRepository.class);
         ShenyuInstanceRegisterRepository second = mock(ShenyuInstanceRegisterRepository.class);
-        try (MockedStatic<ExtensionLoader> mocked = mockStatic(ExtensionLoader.class)) {
-            ExtensionLoader<ShenyuInstanceRegisterRepository> loader = mock(ExtensionLoader.class);
-            mocked.when(() -> ExtensionLoader.getExtensionLoader(ShenyuInstanceRegisterRepository.class,
-                    ExtensionLoader.class.getClassLoader())).thenReturn(loader);
-            when(loader.getExtensionClasses1()).thenReturn(Collections.singletonMap("zookeeper", ShenyuInstanceRegisterRepository.class));
-            when(loader.getJoin("zookeeper")).thenReturn(first, second);
-            DiscoveryDO firstDiscovery = new DiscoveryDO();
-            firstDiscovery.setId("first-discovery");
-            firstDiscovery.setDiscoveryType("zookeeper");
-            firstDiscovery.setProps("{}");
-            firstDiscovery.setServerList("first:2181");
-            DiscoveryDO secondDiscovery = new DiscoveryDO();
-            secondDiscovery.setId("second-discovery");
-            secondDiscovery.setDiscoveryType("zookeeper");
-            secondDiscovery.setProps("{}");
-            secondDiscovery.setServerList("second:2181");
-            defaultDiscoveryProcessor.createDiscovery(firstDiscovery);
-            defaultDiscoveryProcessor.createDiscovery(secondDiscovery);
-            verify(first).init(new RegisterConfig("zookeeper", "first:2181", new Properties()));
-            verify(second).init(new RegisterConfig("zookeeper", "second:2181", new Properties()));
-            defaultDiscoveryProcessor.removeDiscovery(firstDiscovery);
-            verify(first).close();
-            defaultDiscoveryProcessor.removeDiscovery(secondDiscovery);
-            verify(second).close();
-        }
+        repositoryLoader.stubRepositories("zookeeper", first, second);
+        DiscoveryDO firstDiscovery = new DiscoveryDO();
+        firstDiscovery.setId("first-discovery");
+        firstDiscovery.setDiscoveryType("zookeeper");
+        firstDiscovery.setProps("{}");
+        firstDiscovery.setServerList("first:2181");
+        DiscoveryDO secondDiscovery = new DiscoveryDO();
+        secondDiscovery.setId("second-discovery");
+        secondDiscovery.setDiscoveryType("zookeeper");
+        secondDiscovery.setProps("{}");
+        secondDiscovery.setServerList("second:2181");
+        defaultDiscoveryProcessor.createDiscovery(firstDiscovery);
+        defaultDiscoveryProcessor.createDiscovery(secondDiscovery);
+        final Properties properties = new Properties();
+        properties.setProperty(RegisterConfig.FAIL_ON_INCOMPLETE_READ, "true");
+        verify(first).init(new RegisterConfig("zookeeper", "first:2181", properties));
+        verify(second).init(new RegisterConfig("zookeeper", "second:2181", properties));
+        defaultDiscoveryProcessor.removeDiscovery(firstDiscovery);
+        verify(first).close();
+        defaultDiscoveryProcessor.removeDiscovery(secondDiscovery);
+        verify(second).close();
     }
 
     @Test
@@ -195,27 +200,272 @@ public class DefaultDiscoveryProcessorTest {
     }
 
     @Test
-    public void testFetchAll() {
-        DiscoveryHandlerDO discoveryHandlerDO = new DiscoveryHandlerDO();
-        discoveryHandlerDO.setDiscoveryId("id");
-        when(discoveryHandlerMapper.selectById(anyString())).thenReturn(discoveryHandlerDO);
+    public void testFetchAllPublishesEmptyListAfterRemovingMissingUpstreams() {
+        final DiscoveryUpstreamDO removed = DiscoveryUpstreamDO.builder().id("removed").url("10.0.0.2:8080").build();
+        when(shenyuDiscoveryService.selectInstances(anyString())).thenReturn(Collections.emptyList());
+        when(discoveryUpstreamMapper.selectByDiscoveryHandlerId("handler-id"))
+                .thenReturn(Collections.singletonList(removed), Collections.emptyList());
+        final DiscoveryHandlerDTO handler = new DiscoveryHandlerDTO();
+        handler.setId("handler-id");
+        handler.setDiscoveryId("id");
 
-        List<DiscoveryUpstreamDO> discoveryUpstreamDOS = new ArrayList<>();
-        DiscoveryUpstreamDO discoveryUpstreamDO = new DiscoveryUpstreamDO();
-//        List<String> childData =new ArrayList<>();
+        defaultDiscoveryProcessor.fetchAll(handler, new ProxySelectorDTO());
 
-        discoveryUpstreamDOS.add(discoveryUpstreamDO);
-//        childData.add("1");
-        when(discoveryUpstreamMapper.selectByDiscoveryHandlerId(anyString())).thenReturn(discoveryUpstreamDOS);
-//        when(shenyuDiscoveryService.getRegisterData(anyString())).thenReturn(childData);
-//        when(discoveryUpstreamMapper.insert(any(DiscoveryUpstreamDO.class))).thenReturn(1);
-        doNothing().when(eventPublisher).publishEvent(any(Object.class));
-        DiscoveryHandlerDTO discoveryHandlerDTO = new DiscoveryHandlerDTO();
-        discoveryHandlerDTO.setId("1");
-        discoveryHandlerDTO.setDiscoveryId("id");
-        ProxySelectorDTO proxySelectorDTO = new ProxySelectorDTO();
-        defaultDiscoveryProcessor.fetchAll(discoveryHandlerDTO, proxySelectorDTO);
-        verify(eventPublisher).publishEvent(any(DataChangedEvent.class));
+        verify(discoveryUpstreamMapper).deleteByIds(Collections.singletonList("removed"));
+        verify(discoveryUpstreamMapper, never()).insert(any(DiscoveryUpstreamDO.class));
+        final ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        final DiscoverySyncData published = (DiscoverySyncData) ((List<?>) eventCaptor.getValue().getSource()).get(0);
+        assertTrue(published.getUpstreamDataList().isEmpty());
+    }
+
+    @Test
+    public void testFetchAllKeepsUpstreamsWhenZookeeperIsUnreachable() {
+        final List<DiscoveryUpstreamDO> rows = storedUpstreams("10.0.0.1:8080");
+        final DiscoveryHandlerDTO handler = zookeeperHandler(() -> {
+            throw new ShenyuException(new KeeperException.ConnectionLossException());
+        }, Collections.emptySet());
+
+        assertEquals(List.of("10.0.0.1:8080"), fetchAllAndGetPublishedUrls(handler));
+
+        assertEquals(List.of("10.0.0.1:8080"), urls(rows));
+        assertEquals(20, rows.get(0).getWeight());
+    }
+
+    @Test
+    public void testFetchAllKeepsTheOnlyUpstreamWhenItsNodeCannotBeRead() {
+        final List<DiscoveryUpstreamDO> rows = storedUpstreams("10.0.0.1:8080");
+        final Set<String> unreadable = new HashSet<>(Set.of("10.0.0.1:8080"));
+        final DiscoveryHandlerDTO handler = zookeeperHandler(() -> List.of("10.0.0.1:8080"), unreadable);
+
+        assertEquals(List.of("10.0.0.1:8080"), fetchAllAndGetPublishedUrls(handler));
+        assertEquals(List.of("10.0.0.1:8080"), urls(rows));
+
+        unreadable.clear();
+        assertEquals(List.of("10.0.0.1:8080"), fetchAllAndGetPublishedUrls(handler));
+        assertEquals(List.of("10.0.0.1:8080"), urls(rows));
+        assertEquals(20, rows.get(0).getWeight());
+    }
+
+    @Test
+    public void testFetchAllReconcilesOnlyAfterEverySiblingWasRead() {
+        final List<DiscoveryUpstreamDO> rows = storedUpstreams("10.0.0.1:8080", "10.0.0.2:8080", "10.0.0.3:8080");
+        final Set<String> unreadable = new HashSet<>(Set.of("10.0.0.2:8080"));
+        // 10.0.0.3 has left the registry and 10.0.0.4 is new
+        final DiscoveryHandlerDTO handler = zookeeperHandler(() -> List.of("10.0.0.1:8080", "10.0.0.2:8080", "10.0.0.4:8080"), unreadable);
+
+        assertEquals(List.of("10.0.0.1:8080", "10.0.0.2:8080", "10.0.0.3:8080"), fetchAllAndGetPublishedUrls(handler));
+        assertEquals(List.of("10.0.0.1:8080", "10.0.0.2:8080", "10.0.0.3:8080"), urls(rows));
+
+        unreadable.clear();
+        assertEquals(List.of("10.0.0.1:8080", "10.0.0.2:8080", "10.0.0.4:8080"), fetchAllAndGetPublishedUrls(handler));
+        assertEquals(List.of("10.0.0.1:8080", "10.0.0.2:8080", "10.0.0.4:8080"), urls(rows));
+    }
+
+    @Test
+    public void testFetchAllClearsTheLastUpstreamOfAnEmptyZookeeperPath() {
+        final List<DiscoveryUpstreamDO> rows = storedUpstreams("10.0.0.1:8080");
+        final DiscoveryHandlerDTO handler = zookeeperHandler(Collections::emptyList, Collections.emptySet());
+
+        assertTrue(fetchAllAndGetPublishedUrls(handler).isEmpty());
+
+        assertTrue(rows.isEmpty());
+    }
+
+    private List<DiscoveryUpstreamDO> storedUpstreams(final String... urls) {
+        final List<DiscoveryUpstreamDO> rows = Arrays.stream(urls)
+                .map(url -> DiscoveryUpstreamDO.builder().id(url).url(url).weight(20).build())
+                .collect(Collectors.toCollection(ArrayList::new));
+        when(discoveryUpstreamMapper.selectByDiscoveryHandlerId("handler-id")).thenAnswer(invocation -> new ArrayList<>(rows));
+        when(discoveryUpstreamMapper.insert(any(DiscoveryUpstreamDO.class))).thenAnswer(invocation -> {
+            rows.add(invocation.getArgument(0));
+            return 1;
+        });
+        when(discoveryUpstreamMapper.deleteByIds(anyList())).thenAnswer(invocation -> {
+            final List<String> ids = invocation.getArgument(0);
+            rows.removeIf(row -> ids.contains(row.getId()));
+            return ids.size();
+        });
+        return rows;
+    }
+
+    /**
+     * Create a discovery on the real ZooKeeper repository, whose client is mocked.
+     *
+     * @param children the instance nodes, named by their address
+     * @param unreadable the nodes whose data cannot be read
+     * @return a handler of the discovery
+     */
+    @SuppressWarnings("unchecked")
+    private DiscoveryHandlerDTO zookeeperHandler(final Supplier<List<String>> children, final Set<String> unreadable) {
+        final DiscoveryDO discovery = new DiscoveryDO();
+        discovery.setId("zookeeper-discovery");
+        discovery.setDiscoveryType("zookeeper");
+        discovery.setProps("{}");
+        discovery.setServerList("localhost:2181");
+        try (MockedConstruction<ZookeeperClient> ignored = mockConstruction(ZookeeperClient.class, (client, context) -> {
+            final CuratorFramework curator = mock(CuratorFramework.class);
+            when(curator.getConnectionStateListenable()).thenReturn(mock(Listenable.class));
+            when(client.getClient()).thenReturn(curator);
+            when(client.subscribeChildrenChanges(anyString(), any(CuratorWatcher.class))).thenAnswer(invocation -> children.get());
+            when(client.get(anyString())).thenAnswer(invocation -> {
+                final String path = invocation.getArgument(0);
+                final String address = path.substring(path.lastIndexOf('/') + 1);
+                if (unreadable.contains(address)) {
+                    throw new ShenyuException(new KeeperException.SessionExpiredException());
+                }
+                final String[] hostAndPort = address.split(":");
+                return GsonUtils.getInstance().toJson(InstanceEntity.builder().appName("order-service")
+                        .host(hostAndPort[0]).port(Integer.parseInt(hostAndPort[1])).build());
+            });
+        })) {
+            repositoryLoader.stubRepositories("zookeeper", new ZookeeperInstanceRegisterRepository());
+            defaultDiscoveryProcessor.createDiscovery(discovery);
+        }
+        final DiscoveryHandlerDTO handler = new DiscoveryHandlerDTO();
+        handler.setId("handler-id");
+        handler.setDiscoveryId(discovery.getId());
+        handler.setListenerNode("order-service");
+        return handler;
+    }
+
+    private List<String> fetchAllAndGetPublishedUrls(final DiscoveryHandlerDTO handler) {
+        clearInvocations(eventPublisher);
+        final ProxySelectorDTO selector = new ProxySelectorDTO();
+        selector.setId("selector-id");
+        selector.setName("order-selector");
+        selector.setPluginName("divide");
+        selector.setNamespaceId("namespace-id");
+
+        defaultDiscoveryProcessor.fetchAll(handler, selector);
+
+        final ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        final DiscoverySyncData published = (DiscoverySyncData) ((List<?>) eventCaptor.getValue().getSource()).get(0);
+        assertEquals("selector-id", published.getSelectorId());
+        assertEquals("order-selector", published.getSelectorName());
+        assertEquals("divide", published.getPluginName());
+        return published.getUpstreamDataList().stream().map(DiscoveryUpstreamData::getUrl).collect(Collectors.toList());
+    }
+
+    private static List<String> urls(final List<DiscoveryUpstreamDO> rows) {
+        return rows.stream().map(DiscoveryUpstreamDO::getUpstreamUrl).collect(Collectors.toList());
+    }
+
+    @Test
+    public void testFetchAllRetainsWatchIpAddressAndConfiguration() {
+        final InstanceEntity selected = InstanceEntity.builder().appName("SHENYU-INSTANCES").host("10.0.0.1").port(8080).build();
+        when(shenyuDiscoveryService.selectInstances(anyString())).thenReturn(Collections.singletonList(selected));
+        final DiscoveryUpstreamDO watched = DiscoveryUpstreamDO.builder().id("watch-row").discoveryHandlerId("handler-id")
+                .url("10.0.0.1:8080").protocol("https://").weight(20).props("{\"warmup\":\"30\",\"az\":\"east\"}")
+                .namespaceId("namespace-id").dateCreated(new Timestamp(123)).dateUpdated(new Timestamp(456)).build();
+        when(discoveryUpstreamMapper.selectByDiscoveryHandlerId("handler-id")).thenReturn(Collections.singletonList(watched));
+        final DiscoveryHandlerDTO handler = new DiscoveryHandlerDTO();
+        handler.setId("handler-id");
+        handler.setDiscoveryId("id");
+        handler.setListenerNode("/SHENYU-INSTANCES");
+        final ProxySelectorDTO selector = new ProxySelectorDTO();
+        selector.setId("selector-id");
+        selector.setNamespaceId("namespace-id");
+
+        defaultDiscoveryProcessor.fetchAll(handler, selector);
+
+        verify(discoveryUpstreamMapper, never()).deleteByIds(anyList());
+        verify(discoveryUpstreamMapper, never()).insert(any(DiscoveryUpstreamDO.class));
+        final ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        final DiscoverySyncData published = (DiscoverySyncData) ((List<?>) eventCaptor.getValue().getSource()).get(0);
+        final DiscoveryUpstreamData upstream = published.getUpstreamDataList().get(0);
+        assertEquals(watched.getUpstreamUrl(), upstream.getUrl());
+        assertEquals(watched.getProtocol(), upstream.getProtocol());
+        assertEquals(watched.getWeight(), upstream.getWeight());
+        assertEquals(watched.getProps(), upstream.getProps());
+        assertEquals(watched.getNamespaceId(), upstream.getNamespaceId());
+    }
+
+    @Test
+    public void testFetchAllKeepsTheProtocolOfAnExistingRow() {
+        final InstanceEntity secure = InstanceEntity.builder().host("10.0.0.1").port(8443).uri(URI.create("https://10.0.0.1:8443")).build();
+        when(shenyuDiscoveryService.selectInstances(anyString())).thenReturn(List.of(secure));
+        final DiscoveryUpstreamDO existing = new DiscoveryUpstreamDO();
+        existing.setUpstreamUrl("10.0.0.1:8443");
+        existing.setProtocol("http://");
+        when(discoveryUpstreamMapper.selectByDiscoveryHandlerId("handler-id")).thenReturn(List.of(existing));
+        final DiscoveryHandlerDTO handler = new DiscoveryHandlerDTO();
+        handler.setId("handler-id");
+        handler.setDiscoveryId("id");
+        final ProxySelectorDTO selector = new ProxySelectorDTO();
+        selector.setId("selector-id");
+        selector.setNamespaceId("namespace-id");
+
+        defaultDiscoveryProcessor.fetchAll(handler, selector);
+
+        verify(discoveryUpstreamMapper, never()).insert(any());
+        verify(discoveryUpstreamMapper, never()).update(any());
+        verify(discoveryUpstreamMapper, never()).updateSelective(any());
+        verify(discoveryUpstreamMapper, never()).deleteByIds(any());
+    }
+
+    @Test
+    public void testFetchAllStoresTheProtocolOfTheInstance() {
+        final InstanceEntity secure = InstanceEntity.builder().host("10.0.0.1").port(8443).uri(URI.create("https://10.0.0.1:8443")).build();
+        final InstanceEntity plain = InstanceEntity.builder().host("10.0.0.2").port(8080).uri(URI.create("http://10.0.0.2:8080")).build();
+        when(shenyuDiscoveryService.selectInstances(anyString())).thenReturn(List.of(secure, plain));
+        when(discoveryUpstreamMapper.selectByDiscoveryHandlerId("handler-id")).thenReturn(Collections.emptyList());
+        final DiscoveryHandlerDTO handler = new DiscoveryHandlerDTO();
+        handler.setId("handler-id");
+        handler.setDiscoveryId("id");
+        final ProxySelectorDTO selector = new ProxySelectorDTO();
+        selector.setId("selector-id");
+        selector.setNamespaceId("namespace-id");
+
+        defaultDiscoveryProcessor.fetchAll(handler, selector);
+
+        final ArgumentCaptor<DiscoveryUpstreamDO> rows = ArgumentCaptor.forClass(DiscoveryUpstreamDO.class);
+        verify(discoveryUpstreamMapper, times(2)).insert(rows.capture());
+        assertEquals(Map.of("10.0.0.1:8443", "https://", "10.0.0.2:8080", "http://"), rows.getAllValues().stream()
+                .collect(Collectors.toMap(DiscoveryUpstreamDO::getUpstreamUrl, DiscoveryUpstreamDO::getProtocol)));
+    }
+
+    @Test
+    public void testFetchAllPublishesReconciledRecordsWithNewInstanceDefaults() {
+        final InstanceEntity retained = InstanceEntity.builder().host("10.0.0.1").port(8080).build();
+        final InstanceEntity added = InstanceEntity.builder().host("10.0.0.3").port(8080).build();
+        added.setWeight(12);
+        when(shenyuDiscoveryService.selectInstances(anyString())).thenReturn(List.of(retained, added));
+        final DiscoveryUpstreamDO existing = DiscoveryUpstreamDO.builder().id("retained").url("10.0.0.1:8080").status(1).build();
+        final DiscoveryUpstreamDO removed = DiscoveryUpstreamDO.builder().id("removed").url("10.0.0.2:8080").build();
+        final List<DiscoveryUpstreamDO> reconciled = new ArrayList<>(List.of(existing));
+        when(discoveryUpstreamMapper.selectByDiscoveryHandlerId("handler-id")).thenReturn(List.of(existing, removed), reconciled);
+        when(discoveryUpstreamMapper.insert(any(DiscoveryUpstreamDO.class))).thenAnswer(invocation -> {
+            reconciled.add(invocation.getArgument(0));
+            return 1;
+        });
+        final DiscoveryHandlerDTO handler = new DiscoveryHandlerDTO();
+        handler.setId("handler-id");
+        handler.setDiscoveryId("id");
+        final ProxySelectorDTO selector = new ProxySelectorDTO();
+        selector.setId("selector-id");
+        selector.setNamespaceId("namespace-id");
+
+        defaultDiscoveryProcessor.fetchAll(handler, selector);
+
+        verify(discoveryUpstreamMapper).deleteByIds(Collections.singletonList("removed"));
+        verify(discoveryUpstreamMapper).insert(any(DiscoveryUpstreamDO.class));
+        final ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        final DiscoverySyncData published = (DiscoverySyncData) ((List<?>) eventCaptor.getValue().getSource()).get(0);
+        final Map<String, DiscoveryUpstreamData> upstreams = published.getUpstreamDataList().stream()
+                .collect(Collectors.toMap(DiscoveryUpstreamData::getUrl, upstream -> upstream));
+        assertEquals(Set.of("10.0.0.1:8080", "10.0.0.3:8080"), upstreams.keySet());
+        assertEquals(1, upstreams.get("10.0.0.1:8080").getStatus());
+        final DiscoveryUpstreamData newUpstream = upstreams.get("10.0.0.3:8080");
+        assertEquals("http://", newUpstream.getProtocol());
+        assertEquals(12, newUpstream.getWeight());
+        assertEquals("handler-id", newUpstream.getDiscoveryHandlerId());
+        assertEquals("namespace-id", newUpstream.getNamespaceId());
+        assertNotNull(newUpstream.getId());
+        assertNotNull(newUpstream.getDateCreated());
     }
 
     @Test

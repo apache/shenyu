@@ -36,6 +36,7 @@ import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.loadbalancer.spi.AdaptiveLoadBalancer;
 import org.apache.shenyu.loadbalancer.spi.AdaptiveOutcome;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
+import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
 import org.apache.shenyu.plugin.api.context.CanaryContext;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.ShenyuResultEnum;
@@ -48,6 +49,7 @@ import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.base.utils.LoadbalancerUtils;
+import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
 import org.apache.shenyu.plugin.base.utils.UpstreamAttemptOwner;
 import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 import org.apache.shenyu.plugin.divide.canary.CanaryDecision;
@@ -68,6 +70,7 @@ import org.springframework.http.HttpStatusCode;
 import reactor.core.publisher.SignalType;
 import org.springframework.http.server.reactive.ServerHttpRequestDecorator;
 import org.springframework.lang.NonNull;
+import org.apache.shenyu.plugin.base.circuitbreaker.ShenyuLocalRejectException;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
@@ -75,6 +78,7 @@ import reactor.core.publisher.Mono;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Optional;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -83,6 +87,9 @@ import java.util.function.Consumer;
  * Divide Plugin.
  */
 public class DividePlugin extends AbstractShenyuPlugin {
+
+    /** Exchange attribute carrying a bounded developer routing decision reason. */
+    public static final String PROFILE_REASON = DividePlugin.class.getName() + ".profileReason";
 
     private static final Logger LOG = LoggerFactory.getLogger(DividePlugin.class);
 
@@ -94,18 +101,45 @@ public class DividePlugin extends AbstractShenyuPlugin {
 
     private static final String ADAPTIVE = "adaptive";
 
+    private final DivideProfileRoutes profileRoutes;
+
     private final CanaryDecisionService canaryDecisionService;
 
     private final StickySessionAffinity stickySessionAffinity = new StickySessionAffinity();
 
     private final DeterministicKeyExtractor deterministicKeyExtractor = new DeterministicKeyExtractor();
 
+    private final UpstreamCircuitBreaker circuitBreaker;
+
     public DividePlugin() {
         this(new DefaultCanaryDecisionService());
     }
 
     public DividePlugin(final CanaryDecisionService canaryDecisionService) {
+        this(canaryDecisionService, UpstreamCircuitBreaker.getInstance());
+    }
+
+    /**
+     * Create the Divide plugin with its gateway-scoped upstream circuit breaker.
+     *
+     * @param canaryDecisionService request partition decision service
+     * @param circuitBreaker the gateway's breaker
+     */
+    public DividePlugin(final CanaryDecisionService canaryDecisionService, final UpstreamCircuitBreaker circuitBreaker) {
+        this(canaryDecisionService, DivideProfileRoutes.DEFAULT, circuitBreaker);
+    }
+
+    /**
+     * Create the Divide plugin with its namespace policy and gateway-scoped breaker.
+     *
+     * @param canaryDecisionService request partition decision service
+     * @param profileRoutes namespace profile policy
+     * @param circuitBreaker the gateway's breaker
+     */
+    public DividePlugin(final CanaryDecisionService canaryDecisionService, final DivideProfileRoutes profileRoutes, final UpstreamCircuitBreaker circuitBreaker) {
         this.canaryDecisionService = Objects.requireNonNull(canaryDecisionService);
+        this.profileRoutes = Objects.requireNonNull(profileRoutes);
+        this.circuitBreaker = Objects.requireNonNull(circuitBreaker);
     }
 
     @Override
@@ -117,15 +151,24 @@ public class DividePlugin extends AbstractShenyuPlugin {
     protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector, final RuleData rule) {
         return Mono.defer(() -> {
             DivideRuleHandle handle = buildRuleHandle(rule);
+            // The matched rule can be removed before this deferred lookup.
+            if (Objects.isNull(handle)) {
+                return handleRuleIfNull(named(), exchange, chain);
+            }
             if (Objects.isNull(handle.getRequestTimeout())) {
                 exchange.getAttributes().remove(HttpRouteDeadline.REQUEST);
-                exchange.getAttributes().remove(HttpRouteResponseHeaders.ATTRIBUTE);
+                if (!exchange.getAttributes().containsKey(SharedHttpRequestDeadline.ATTRIBUTE)) {
+                    exchange.getAttributes().remove(HttpRouteResponseHeaders.ATTRIBUTE);
+                }
                 return executeRequest(exchange, chain, selector, rule, handle);
             }
             HttpRouteDeadline deadline = new HttpRouteDeadline(handle.getRequestTimeout());
             exchange.getAttributes().put(HttpRouteDeadline.REQUEST, deadline);
-            HttpRouteResponseHeaders headers = new HttpRouteResponseHeaders();
-            exchange.getAttributes().put(HttpRouteResponseHeaders.ATTRIBUTE, headers);
+            if (!exchange.getAttributes().containsKey(SharedHttpRequestDeadline.ATTRIBUTE)) {
+                exchange.getAttributes().remove(HttpRouteResponseHeaders.ATTRIBUTE);
+            }
+            HttpRouteResponseHeaders headers = (HttpRouteResponseHeaders) exchange.getAttributes()
+                    .computeIfAbsent(HttpRouteResponseHeaders.ATTRIBUTE, key -> new HttpRouteResponseHeaders());
             return deadline.limit(Mono.defer(() -> executeRequest(exchange, chain, selector, rule, handle)))
                     .onErrorMap(java.util.concurrent.TimeoutException.class, HttpRouteDeadline::gatewayTimeout)
                     .doOnError(ResponseStatusException.class, error -> {
@@ -139,10 +182,16 @@ public class DividePlugin extends AbstractShenyuPlugin {
     private Mono<Void> executeRequest(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector,
                                       final RuleData rule, final DivideRuleHandle ruleHandle) {
         // A re-entered exchange must not inherit a previous selector's partition or pool group.
+        exchange.getAttributes().remove(PROFILE_REASON);
         exchange.getAttributes().remove(UpstreamRoutingContext.ATTRIBUTE);
         exchange.getAttributes().remove(UpstreamAttemptOwner.ATTRIBUTE);
         exchange.getAttributes().remove(Constants.SHENYU_CANARY_CONTEXT);
         exchange.getAttributes().remove(Constants.HTTP_POOL_GROUP);
+        if (Objects.isNull(ruleHandle.getStreamIdleTimeout())) {
+            exchange.getAttributes().remove(Constants.STREAM_IDLE_TIMEOUT);
+        } else {
+            exchange.getAttributes().put(Constants.STREAM_IDLE_TIMEOUT, ruleHandle.getStreamIdleTimeout());
+        }
         ShenyuContext shenyuContext = exchange.getAttribute(Constants.CONTEXT);
         Objects.requireNonNull(shenyuContext);
         final ServerWebExchange effectiveExchange = limitChunkedRequestBody(exchange, ruleHandle);
@@ -161,8 +210,23 @@ public class DividePlugin extends AbstractShenyuPlugin {
                 return WebFluxResultUtils.result(exchange, error);
             }
         }
+        if (profileRoutes.participates(selector.getId())) {
+            boolean canary = Objects.nonNull(ruleHandle.getCanary()) && ruleHandle.getCanary().isEnabled();
+            return profileRoutes.select(effectiveExchange, selector, rule, canary, circuitBreaker).flatMap(candidates -> {
+                if (candidates.getUpstreams().isEmpty()) {
+                    exchange.getResponse().setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
+                    return WebFluxResultUtils.result(exchange, ShenyuResultWrap.error(exchange, ShenyuResultEnum.CANNOT_FIND_HEALTHY_UPSTREAM_URL));
+                }
+                return candidates.recordProbeOutcome(Mono.defer(() -> forwardSelected(effectiveExchange, chain, selector, rule, ruleHandle, candidates)));
+            });
+        }
+        return routeLegacy(effectiveExchange, chain, selector, rule, ruleHandle);
+    }
+
+    private Mono<Void> routeLegacy(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector,
+                                   final RuleData rule, final DivideRuleHandle ruleHandle) {
         boolean canaryRouting = Objects.nonNull(ruleHandle.getCanary())
-                && CollectionUtils.isEmpty(effectiveExchange.getRequest().getHeaders().get(Constants.SPECIFY_DOMAIN));
+                && CollectionUtils.isEmpty(exchange.getRequest().getHeaders().get(Constants.SPECIFY_DOMAIN));
         // Resolve the intent even for an empty pool so rejected requests can be attributed.
         List<Upstream> upstreamList = canaryRouting
                 ? selectPartition(exchange, selector.getId(), rule.getId(), ruleHandle.getCanary())
@@ -176,8 +240,8 @@ public class DividePlugin extends AbstractShenyuPlugin {
             Object error = ShenyuResultWrap.error(exchange, ShenyuResultEnum.CANNOT_FIND_HEALTHY_UPSTREAM_URL);
             return WebFluxResultUtils.result(exchange, error);
         }
-        String requested = effectiveExchange.getRequest().getHeaders().getFirst(Constants.SPECIFY_DOMAIN);
-        final CircuitBreakerCandidates candidates = CircuitBreakerCandidates.filter(selector.getId(), upstreamList, requested);
+        String requested = exchange.getRequest().getHeaders().getFirst(Constants.SPECIFY_DOMAIN);
+        final CircuitBreakerCandidates candidates = CircuitBreakerCandidates.filter(selector.getId(), upstreamList, requested, circuitBreaker);
         final List<Upstream> breakeredUpstreamList = candidates.getUpstreams();
         if (CollectionUtils.isEmpty(breakeredUpstreamList)) {
             if (canaryRouting) {
@@ -188,7 +252,7 @@ public class DividePlugin extends AbstractShenyuPlugin {
             Object error = ShenyuResultWrap.error(exchange, ShenyuResultEnum.CANNOT_FIND_HEALTHY_UPSTREAM_URL);
             return WebFluxResultUtils.result(exchange, error);
         }
-        return candidates.recordProbeOutcome(Mono.defer(() -> forwardSelected(effectiveExchange, chain, selector, rule, ruleHandle, candidates)));
+        return candidates.recordProbeOutcome(Mono.defer(() -> forwardSelected(exchange, chain, selector, rule, ruleHandle, candidates)));
     }
 
     private List<Upstream> selectPartition(final ServerWebExchange exchange, final String selectorId, final String ruleId,
@@ -209,7 +273,7 @@ public class DividePlugin extends AbstractShenyuPlugin {
         exchange.getAttributes().put(Constants.SHENYU_CANARY_CONTEXT, new CanaryContext(selectorId, ruleId, decision.getName(), null,
                 actual != decision && !candidates.isEmpty() ? CanaryContext.CANARY_POOL_EMPTY : null, rejectReason, decisionDuration));
         // Retry the resolved partition, including an initial fallback, without repeating the decision.
-        exchange.getAttributes().put(UpstreamRoutingContext.ATTRIBUTE, new UpstreamRoutingContext(selectorId, labels));
+        exchange.getAttributes().put(UpstreamRoutingContext.ATTRIBUTE, DividePluginDataHandler.routingContext(selectorId, labels));
         // Resolve the pool before circuit-breaker probes and load balancing; neither may escape it.
         return candidates;
     }
@@ -217,6 +281,7 @@ public class DividePlugin extends AbstractShenyuPlugin {
     private Mono<Void> forwardSelected(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector,
                                         final RuleData rule, final DivideRuleHandle ruleHandle, final CircuitBreakerCandidates candidates) {
         List<Upstream> breakeredUpstreamList = candidates.getUpstreams();
+        exchange.getAttributes().put(UpstreamCircuitBreaker.ATTRIBUTE, circuitBreaker);
         exchange.getAttributes().put(UpstreamCircuitBreaker.HALF_OPEN_PROBE, candidates.isProbe());
         List<String> specifyDomains = exchange.getRequest().getHeaders().get(Constants.SPECIFY_DOMAIN);
         Upstream upstream;
@@ -239,6 +304,7 @@ public class DividePlugin extends AbstractShenyuPlugin {
                         .weight(requestedUpstream.getWeight())
                         .warmup(requestedUpstream.getWarmup())
                         .status(requestedUpstream.isStatus())
+                        .instanceId(requestedUpstream.getInstanceId())
                         .build();
             } else {
                 upstream = LoadbalancerUtils.getForExchange(breakeredUpstreamList, ruleHandle.getLoadBalance(), exchange);
@@ -274,6 +340,7 @@ public class DividePlugin extends AbstractShenyuPlugin {
         // set the http timeout
         exchange.getAttributes().put(Constants.HTTP_TIME_OUT, ruleHandle.getTimeout());
         exchange.getAttributes().put(Constants.HTTP_RETRY, ruleHandle.getRetry());
+        exchange.getAttributes().put(Constants.PRESERVE_RAW_QUERY, ruleHandle.isPreserveRawQuery());
         // set retry strategy stuff
         exchange.getAttributes().put(Constants.HTTP_RETRY_BACK_OFF_SPEC, StringUtils.defaultIfEmpty(ruleHandle.getRetryBackOffSpec(), HttpRetryBackoffSpecEnum.getDefault()));
         exchange.getAttributes().put(Constants.RETRY_STRATEGY, StringUtils.defaultIfEmpty(ruleHandle.getRetryStrategy(), RetryEnum.CURRENT.getName()));
@@ -307,6 +374,9 @@ public class DividePlugin extends AbstractShenyuPlugin {
         }
         if (SHORTEST_RESPONSE.equals(ruleHandle.getLoadBalance())) {
             upstream.getInflight().incrementAndGet();
+        } else if (ADAPTIVE.equals(ruleHandle.getLoadBalance())) {
+            upstream.getInflight().incrementAndGet();
+            upstream.setLastPicked(System.currentTimeMillis());
         }
         return false;
     }
@@ -406,7 +476,12 @@ public class DividePlugin extends AbstractShenyuPlugin {
     private Mono<Void> forwardWithCircuitBreaker(final ServerWebExchange exchange, final ShenyuPluginChain chain,
                                                  final DivideRuleHandle ruleHandle, final String breakerKey, final Upstream upstream,
                                                  final UpstreamAttemptOwner attemptOwner, final boolean probe) {
-        Mono<Void> response = Mono.defer(() -> chain.execute(exchange));
+        Mono<Void> response = Mono.deferContextual(context -> {
+            if (context.hasKey(HttpToolDispatchGuard.class)) {
+                context.get(HttpToolDispatchGuard.class).bind(upstream.buildDomain());
+            }
+            return chain.execute(exchange);
+        });
         if (SHORTEST_RESPONSE.equals(ruleHandle.getLoadBalance())) {
             long beginTime = System.currentTimeMillis();
             response = response.doOnSuccess(e -> successResponseTrigger(upstream, beginTime));
@@ -421,7 +496,29 @@ public class DividePlugin extends AbstractShenyuPlugin {
             // release runs when the response body is done, errors or is cancelled (#8158)
             response = response.doFinally(signalType -> attemptOwner.releaseCurrent());
         }
-        return probe ? response : UpstreamCircuitBreaker.recordOutcome(response, breakerKey);
+        if (probe) {
+            return response;
+        }
+        // when retries are possible, every attempt records its own outcome: the initial
+        // attempt through the initial breaker key published for the HTTP client, each
+        // failover target through the retry strategy. Attributing the whole downstream
+        // chain (retries and body write-back included) to the initial upstream would let
+        // a successful failover credit the failed upstream and never open its breaker
+        // (#8156). Without retries the chain has a single attempt, so the terminal
+        // recording stays here, keeping the local-rejection classification.
+        final int retryTimes = (int) Optional.ofNullable(exchange.getAttribute(Constants.HTTP_RETRY)).orElse(0);
+        if (retryTimes > 0) {
+            exchange.getAttributes().remove(UpstreamCircuitBreaker.CLIENT_ACCOUNTING);
+            exchange.getAttributes().put(UpstreamCircuitBreaker.INITIAL_BREAKER_KEY, breakerKey);
+            // the HTTP client marks CLIENT_ACCOUNTING and records each attempt's outcome itself;
+            // when no client handles the chain (or it never starts), keep the ordinary
+            // whole-chain recording as a fallback so the configured breaker still counts
+            return circuitBreaker.trackOutcomeIf(response, breakerKey,
+                    () -> !Boolean.TRUE.equals(exchange.getAttributes().get(UpstreamCircuitBreaker.CLIENT_ACCOUNTING)),
+                    () -> exchange.getAttribute(UpstreamCircuitBreaker.INITIAL_FAILOVER_LOCAL_REJECTION));
+        }
+        return circuitBreaker.trackOutcome(response, breakerKey,
+                () -> exchange.getAttribute(UpstreamCircuitBreaker.INITIAL_FAILOVER_LOCAL_REJECTION));
     }
 
     /**
@@ -597,7 +694,7 @@ public class DividePlugin extends AbstractShenyuPlugin {
                                 if (forwarded > maxSize) {
                                     DataBufferUtils.release(buffer);
                                     LOG.error("request entity is too large");
-                                    throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "request entity is too large");
+                                    throw new ShenyuLocalRejectException(HttpStatus.PAYLOAD_TOO_LARGE, "request entity is too large");
                                 }
                             });
                 });

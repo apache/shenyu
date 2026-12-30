@@ -17,7 +17,7 @@ name: IssueSpec Policy
 
 # Only trusted default-branch code runs here. Candidate code is tested by ci.yml.
 on:
-  pull_request_target:
+  pull_request:
     branches: [master]
     types: [opened, edited, synchronize, reopened, ready_for_review, labeled, unlabeled]
   issues:
@@ -35,7 +35,7 @@ permissions: {}
 
 jobs:
   discover:
-    if: github.repository == 'apache/shenyu'
+    if: github.repository == 'apache/shenyu' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -55,6 +55,62 @@ jobs:
           script: |
             const {discover} = require('./.github/scripts/issue-spec-policy.cjs');
             await discover({github, context, core});
+  advisory:
+    name: IssueSpec advisory
+    if: github.repository == 'apache/shenyu' && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    concurrency:
+      group: issue-spec-advisory-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      PULL_REQUEST_NUMBER: ${{ github.event.pull_request.number }}
+    steps: &evaluate
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/github-script@v7
+        id: prepare
+        with:
+          script: |
+            const policy = require('./.github/scripts/issue-spec-policy.cjs');
+            const prepare = context.eventName === 'pull_request' ? policy.prepareAdvisory : policy.prepare;
+            if (context.eventName === 'pull_request' && !prepare) {
+              const message = 'No planning verdict: the default branch does not yet contain the read-only evaluator.';
+              core.warning(message);
+              await core.summary.addHeading('IssueSpec advisory unavailable').addRaw(message).write();
+              return;
+            }
+            await prepare({github, context, core, directory: process.env.RUNNER_TEMP,
+              number: Number(process.env.PULL_REQUEST_NUMBER)});
+      - uses: actions/setup-go@v5
+        if: steps.prepare.outputs.needs_cli == 'true'
+        with:
+          go-version: '1.25.0'
+          cache: false
+      - name: Build the pinned IssueSpec CLI
+        if: steps.prepare.outputs.needs_cli == 'true'
+        env:
+          ISSUE_SPEC_REVISION: ${{ steps.prepare.outputs.tool_revision }}
+          GOBIN: ${{ runner.temp }}/issue-spec-bin
+        run: go install "github.com/higress-group/issue-spec/cmd/issue-spec@${ISSUE_SPEC_REVISION}"
+      - name: Report policy result
+        if: always() && steps.prepare.outputs.prepared == 'true'
+        uses: actions/github-script@v7
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          script: |
+            const {finish} = require('./.github/scripts/issue-spec-policy.cjs');
+            await finish({github, context, core, directory: process.env.RUNNER_TEMP,
+              number: Number(process.env.PULL_REQUEST_NUMBER),
+              binary: process.env.RUNNER_TEMP + '/issue-spec-bin/issue-spec'});
+
   policy:
     needs: discover
     if: needs.discover.outputs.has_targets == 'true'
@@ -75,37 +131,4 @@ jobs:
       cancel-in-progress: false
     env:
       PULL_REQUEST_NUMBER: ${{ matrix.pull_request }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          persist-credentials: false
-      - uses: actions/github-script@v7
-        id: prepare
-        with:
-          script: |
-            const {prepare} = require('./.github/scripts/issue-spec-policy.cjs');
-            await prepare({github, context, core, directory: process.env.RUNNER_TEMP,
-              number: Number(process.env.PULL_REQUEST_NUMBER)});
-      - uses: actions/setup-go@v5
-        if: steps.prepare.outputs.needs_cli == 'true'
-        with:
-          go-version: '1.25.0'
-          cache: false
-      - name: Build the pinned IssueSpec CLI
-        if: steps.prepare.outputs.needs_cli == 'true'
-        env:
-          ISSUE_SPEC_REVISION: ${{ steps.prepare.outputs.tool_revision }}
-          GOBIN: ${{ runner.temp }}/issue-spec-bin
-        run: go install "github.com/higress-group/issue-spec/cmd/issue-spec@${ISSUE_SPEC_REVISION}"
-      - name: Publish advisory policy result
-        if: always() && steps.prepare.outputs.prepared == 'true'
-        uses: actions/github-script@v7
-        env:
-          GH_TOKEN: ${{ github.token }}
-        with:
-          script: |
-            const {finish} = require('./.github/scripts/issue-spec-policy.cjs');
-            await finish({github, context, core, directory: process.env.RUNNER_TEMP,
-              number: Number(process.env.PULL_REQUEST_NUMBER),
-              binary: process.env.RUNNER_TEMP + '/issue-spec-bin/issue-spec'});
+    steps: *evaluate

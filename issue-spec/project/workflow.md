@@ -111,9 +111,14 @@ authorized and useful.
 
 `.github/workflows/issue-spec-policy.yml` reads scripts, configuration and the
 pinned tool from the trusted default branch. It never checks out or executes
-the candidate PR. Pull-request changes and linked issue/comment changes
-re-evaluate the current head; manual dispatch accepts a PR number. Each result
-records the head SHA and a digest of the observed issue bodies and comments.
+the candidate PR. On a pull request targeting `master`, the read-only
+**IssueSpec advisory** job reports the evaluated head SHA and findings in the
+workflow run summary. A completed job can have planning findings. GitHub may
+require approval for fork workflows or withhold PR runs during a merge conflict.
+
+Manual dispatch with a PR number, maintainer classification comments and linked
+phase issue updates still publish the named `issue-spec-policy` Check Run on
+the current head. Full-plan results include a digest of the observed phase data.
 If those inputs change during validation, the result is inconclusive and must
 be rerun. API/tool errors also remain explicit rather than passing as valid.
 

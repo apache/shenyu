@@ -22,6 +22,7 @@ import com.google.gson.JsonObject;
 import reactor.core.publisher.Mono;
 
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Function;
 
 /**
@@ -35,6 +36,13 @@ public interface AgentMcpRemoteCatalog {
      * @return the single native protocol result
      */
     Mono<ObjectNode> withSnapshot(Function<Snapshot, Mono<ObjectNode>> operation);
+
+    /** Return the closeable request-admission controller owned by this catalog.
+     * @return controller implementation
+     */
+    default AgentMcpResourceAdmission admission() {
+        return AgentMcpResourceAdmission.NOOP;
+    }
 
     /** Distinguishes an unavailable catalog from unexpected gateway failures. */
     final class CatalogUnavailableException extends IllegalStateException {
@@ -67,6 +75,14 @@ public interface AgentMcpRemoteCatalog {
          */
         Map<String, ObjectNode> definitions();
 
+        default Map<String, ObjectNode> promptDefinitions() {
+            return Map.of();
+        }
+
+        default Mono<ObjectNode> getPrompt(final String name, final Map<String, String> arguments, final AgentMcpExecutionContext context) {
+            return Mono.error(new SecurityException("Prompt is not available"));
+        }
+
         /**
          * Return request-owned resource metadata for this same pinned generation.
          * @return namespaced resource definitions, empty for tools-only adapters
@@ -83,6 +99,20 @@ public interface AgentMcpRemoteCatalog {
          */
         default Mono<ObjectNode> readResource(final String uri, final AgentMcpExecutionContext context) {
             return Mono.error(new SecurityException("Resource is not available"));
+        }
+
+        /**
+         * Read an authorized namespaced resource, invoking {@code onAttempt} once execution actually starts.
+         * Real implementations must override this method to invoke {@code onAttempt} only after authorization
+         * and validation pass; the compatibility default delegates without claiming an attempt occurred.
+         * @param uri exposed resource identifier
+         * @param context trusted resource-specific grants and deadline
+         * @param onAttempt callback invoked only when the upstream read begins
+         * @return native resource result
+         */
+        default Mono<ObjectNode> readResource(final String uri, final AgentMcpExecutionContext context, final Runnable onAttempt) {
+            Objects.requireNonNull(onAttempt, "onAttempt");
+            return readResource(uri, context);
         }
 
         /**

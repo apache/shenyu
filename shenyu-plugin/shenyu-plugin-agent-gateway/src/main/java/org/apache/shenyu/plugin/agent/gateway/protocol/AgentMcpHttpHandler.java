@@ -36,6 +36,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.util.MimeTypeUtils;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
@@ -48,12 +49,16 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 /**
- * Bounded, single-response MCP transport used only by a matched gateway rule.
+ * Bounded MCP transport used only by a matched gateway rule.
  */
 public final class AgentMcpHttpHandler {
+
+    private static final Pattern QUALITY = Pattern.compile("[qQ]=(?:0(?:\\.[0-9]{0,3})?|1(?:\\.0{0,3})?)");
 
     private static final byte[] SSE_PREFIX = "event: message\ndata: ".getBytes(StandardCharsets.UTF_8);
 
@@ -121,6 +126,7 @@ public final class AgentMcpHttpHandler {
             Object callback = exchange.getAttribute(Constants.METRICS_AGENT_MCP_CALL);
             final AgentMcpCallObservation observation = new AgentMcpCallObservation(callback instanceof AgentMcpCallObserver observer ? observer : null,
                     tracer, parentContext);
+            AtomicBoolean delegated = new AtomicBoolean();
             AtomicReference<JsonNode> rpcId = new AtomicReference<>();
             return Mono.fromRunnable(() -> preflight(exchange, config))
                     .then(Mono.defer(() -> securityResolver.resolve(exchange))
@@ -137,30 +143,37 @@ public final class AgentMcpHttpHandler {
                                     terminal.parsed(request);
                                 }
                                 observation.parsed(request);
-                                return dispatcher.dispatch(request, () -> new AgentMcpExecutionContext(traffic.getRequestId(),
-                                        identity.getSubject(), traffic.getRuleId(), configurationVersion, config.getAllowedTools(),
-                                        identity.getToolGrants(), deadline, config.getResultFilters(), config.getAllowedResources(),
-                                        identity.getResourceGrants(), config.getHttpTools(), httpInvoker,
-                                        identity.getTenant().orElse(null), () -> {
-                                            if (Objects.nonNull(terminal)) {
-                                                terminal.attempted();
-                                            }
-                                        }))
+                                Mono<ObjectNode> dispatched = dispatcher.dispatch(request, () -> new AgentMcpExecutionContext(traffic.getRequestId(),
+                                                identity.getSubject(), traffic.getRuleId(), configurationVersion, config.getAllowedTools(),
+                                                identity.getToolGrants(), deadline, config.getResultFilters(), config.getAllowedResources(),
+                                                identity.getResourceGrants(), config.getHttpTools(), observeDelegation(httpInvoker, delegated),
+                                                identity.getTenant().orElse(null), () -> {
+                                                    if (Objects.nonNull(terminal)) {
+                                                        terminal.attempted();
+                                                    }
+                                                }).withPromptPermissions(config.getAllowedPrompts(), identity.getPromptGrants()))
                                         .contextWrite(observation::traceContext)
                                         .contextWrite(context -> context.put(AgentRuntimeMetrics.KEY, metrics))
                                         .contextWrite(context -> context.put(AgentRequestContext.REACTOR_KEY,
-                                                traffic.toRequestContext(configurationVersion).withIdentity(identity.getTenant().orElse(null), identity.getSubject())
-                                                        .withTarget("tools/call".equals(request.getMethod()) ? request.getParams().path("name").textValue() : null,
+                                                traffic.toRequestContext(configurationVersion)
+                                                        .withIdentity(identity.getTenant().orElse(null), identity.getSubject())
+                                                        .withTarget(("tools/call".equals(request.getMethod()) || "prompts/get".equals(request.getMethod()))
+                                                                ? request.getParams().path("name").textValue() : null,
                                                                 request.getMethod(), AgentMcpRequestParser.VERSION)));
+                                Mono<ObjectNode> observed = dispatched.doOnNext(response -> {
+                                    observation.response(response);
+                                    if (Objects.nonNull(terminal)) {
+                                        terminal.response(response.path("result").path("isError").asBoolean(false));
+                                    }
+                                });
+                                AgentMcpProgress progress = AgentMcpProgress.forRequest(request, config, identity.getToolGrants());
+                                if (Objects.nonNull(progress)) {
+                                    return writeProgress(exchange, progress, observed, config);
+                                }
+                                return observed.flatMap(response -> write(exchange, response, config, "sse".equals(config.getResponseMode()), HttpStatus.OK.value()));
                             }))
-                    .flatMap(response -> {
-                        observation.response(response);
-                        if (Objects.nonNull(terminal)) {
-                            terminal.response(response.path("result").path("isError").asBoolean(false));
-                        }
-                        return write(exchange, response, config, "sse".equals(config.getResponseMode()), 200);
-                    })
-                    .timeout(Duration.ofMillis(config.getTimeoutMs()))
+                    .timeout(Duration.ofMillis(config.getTimeoutMs()), Mono.error(() -> delegated.get()
+                            ? AgentMcpProtocolException.httpToolDeadline(rpcId.get()) : new TimeoutException("Request deadline exceeded")))
                     .onErrorResume(error -> {
                         observation.failure(error);
                         recordFailure(terminal, error);
@@ -178,6 +191,16 @@ public final class AgentMcpHttpHandler {
                         }
                     });
         });
+    }
+
+    private AgentHttpToolInvoker observeDelegation(final AgentHttpToolInvoker invoker, final AtomicBoolean delegated) {
+        if (Objects.isNull(invoker)) {
+            return null;
+        }
+        return (tool, input) -> {
+            delegated.set(tool.getIdentityDelegation().isPresent());
+            return invoker.invoke(tool, input);
+        };
     }
 
     private void recordFailure(final AgentMcpTerminalObservation terminal, final Throwable error) {
@@ -206,6 +229,8 @@ public final class AgentMcpHttpHandler {
                     || Objects.nonNull(contentType.getCharset()) && !StandardCharsets.UTF_8.equals(contentType.getCharset())) {
                 throw failure(415, "UTF-8 application/json is required", null);
             }
+            // Spring merges duplicate parameters and drops bare names when building MediaType.
+            headers.getOrEmpty(HttpHeaders.ACCEPT).forEach(line -> MimeTypeUtils.tokenize(line).forEach(this::validateQuality));
             List<MediaType> accepted = headers.getAccept();
             // The 2026-07-28 client contract requires both response types. responseMode
             // chooses server output; it does not relax this entry's strict Accept policy.
@@ -226,6 +251,40 @@ public final class AgentMcpHttpHandler {
         } catch (NumberFormatException error) {
             throw failure(400, "Invalid content length", null);
         }
+    }
+
+    private void validateQuality(final String range) {
+        boolean seen = false;
+        boolean quoted = false;
+        int start = 0;
+        int i = 0;
+        while (i <= range.length()) {
+            char ch = i == range.length() ? ';' : range.charAt(i);
+            i++;
+            if (ch == '\\' && quoted) {
+                i++;
+            } else if (ch == '"') {
+                quoted = !quoted;
+            } else if (ch == ';' && !quoted) {
+                seen = checkQuality(range.substring(start, i - 1).trim(), seen);
+                start = i;
+            }
+        }
+        if (quoted) {
+            throw new IllegalArgumentException("Unterminated quoted parameter");
+        }
+    }
+
+    private boolean checkQuality(final String parameter, final boolean seen) {
+        int equals = parameter.indexOf('=');
+        String name = equals < 0 ? parameter : parameter.substring(0, equals).trim();
+        if (!"q".equalsIgnoreCase(name)) {
+            return seen;
+        }
+        if (seen || !QUALITY.matcher(parameter).matches()) {
+            throw new IllegalArgumentException("Invalid Accept quality");
+        }
+        return true;
     }
 
     private boolean accepts(final List<MediaType> accepted, final MediaType required) {
@@ -300,6 +359,18 @@ public final class AgentMcpHttpHandler {
             return exchange.getResponse().writeWith(Mono.fromSupplier(() -> exchange.getResponse().bufferFactory().wrap(bytes))
                     .doOnDiscard(DataBuffer.class, DataBufferUtils::release));
         });
+    }
+
+    private Mono<Void> writeProgress(final ServerWebExchange exchange, final AgentMcpProgress progress, final Mono<ObjectNode> result,
+                                     final AgentGatewayMcpConfig config) {
+        HttpHeaders headers = exchange.getResponse().getHeaders();
+        headers.remove(HttpHeaders.CONTENT_LENGTH);
+        headers.setContentType(MediaType.TEXT_EVENT_STREAM);
+        headers.setCacheControl("no-store");
+        headers.set("X-Accel-Buffering", "no");
+        return exchange.getResponse().writeAndFlushWith(progress.responses(result)
+                .map(event -> Mono.fromSupplier(() -> exchange.getResponse().bufferFactory().wrap(encode(event, config.getMaxResponseBytes(), true)))
+                        .doOnDiscard(DataBuffer.class, DataBufferUtils::release)));
     }
 
     private byte[] encode(final ObjectNode response, final int limit, final boolean sse) {

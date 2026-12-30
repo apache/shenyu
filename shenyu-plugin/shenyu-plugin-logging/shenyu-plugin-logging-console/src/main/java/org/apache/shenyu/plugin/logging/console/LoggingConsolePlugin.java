@@ -53,6 +53,7 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SignalType;
 import reactor.util.annotation.NonNull;
 
 import java.io.ByteArrayInputStream;
@@ -241,6 +242,8 @@ public class LoggingConsolePlugin extends AbstractShenyuPlugin {
     class LoggingServerHttpResponse extends ServerHttpResponseDecorator {
         
         private final StringBuilder logInfo;
+
+        private final String requestMetadata;
         
         private final ServerHttpResponse serverHttpResponse;
         
@@ -269,6 +272,7 @@ public class LoggingConsolePlugin extends AbstractShenyuPlugin {
             this.keyWordMatch = keyWordMatch;
             this.dataDesensitizeAlg = dataDesensitizeAlg;
             this.logInfo.append(System.lineSeparator());
+            this.requestMetadata = this.logInfo.toString();
         }
         
         @Override
@@ -277,11 +281,19 @@ public class LoggingConsolePlugin extends AbstractShenyuPlugin {
             return super.writeWith(appendResponse(body));
         }
         
+        @Override
+        @NonNull
+        public Mono<Void> writeAndFlushWith(@NonNull final Publisher<? extends Publisher<? extends DataBuffer>> body) {
+            return super.writeAndFlushWith(body).doFinally(signal -> {
+                if (signal == SignalType.ON_COMPLETE) {
+                    print(requestMetadata + responseMetadata());
+                }
+            });
+        }
+
         @NonNull
         private Flux<? extends DataBuffer> appendResponse(final Publisher<? extends DataBuffer> body) {
-            logInfo.append(System.lineSeparator());
-            logInfo.append("Response Code: ").append(this.serverHttpResponse.getStatusCode()).append(System.lineSeparator());
-            logInfo.append(getResponseHeaders()).append(System.lineSeparator());
+            logInfo.append(responseMetadata());
             final MediaType mediaType = serverHttpResponse.getHeaders().getContentType();
             if (MediaTypeUtils.isByteType(mediaType)) {
                 return Flux.from(body).doFinally(signal -> {
@@ -321,6 +333,11 @@ public class LoggingConsolePlugin extends AbstractShenyuPlugin {
                 // when response, print all request info.
                 print(logInfo.toString());
             });
+        }
+
+        private String responseMetadata() {
+            return System.lineSeparator() + "Response Code: " + serverHttpResponse.getStatusCode() + System.lineSeparator()
+                    + getResponseHeaders() + System.lineSeparator();
         }
 
         private String decompressAssembledGzip(final ByteArrayOutputStream gzipBuffer) {

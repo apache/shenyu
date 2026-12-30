@@ -18,20 +18,28 @@
 package org.apache.shenyu.plugin.ai.proxy.enhanced.service;
 
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.shenyu.common.ai.AiPromptRequestFacts;
+import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AiCallObserver;
+import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmission;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiExactResponseCache;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiModelTargetCredentials;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProviderFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiProtocolRouteResolver;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiRoutedCall;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptListener;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiAttemptExecutor;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiCallObservationScope;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiExecutionState;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.failure.AiStatusFailureClassifier;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptTracer;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptEventEmitter;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptOrchestrator;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiExecutionCoordinator;
@@ -41,6 +49,8 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiStatus
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.planning.AiExchangePlanner;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.planning.AiPreparedExchange;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
+import org.springframework.core.io.buffer.DataBuffer;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.util.Objects;
@@ -68,11 +78,14 @@ public final class AiProxyEngine {
 
     private final AiCallObservationScope observationScope;
 
+    private final AiPassthroughExecutor passthroughExecutor;
+
     private AiProxyEngine(final Builder builder) {
         this.exchangePlanner = new AiExchangePlanner(
                 builder.protocols, builder.providers, builder.routeResolver);
-        AiAttemptExecutor attemptExecutor = new AiAttemptExecutor(builder.transport, builder.admission);
+        AiAttemptExecutor attemptExecutor = new AiAttemptExecutor(builder.transport, builder.tracer, builder.admission);
         AiRetrySettings retrySettings = new AiRetrySettings(builder.retryProperties);
+        this.passthroughExecutor = new AiPassthroughExecutor(builder.transport, builder.retryProperties, retrySettings, builder.tracer);
         AiAttemptEventEmitter eventEmitter = new AiAttemptEventEmitter(builder.attemptListener);
         AiStatusFailureClassifier statusFailureClassifier = new AiStatusFailureClassifier(
                 builder.retryProperties.getCredentialFailureFallback(), builder.protocols);
@@ -100,6 +113,20 @@ public final class AiProxyEngine {
     }
 
     /**
+     * Stream a native upload, retry eligible rate limits, and own the final downstream write.
+     * @param request trusted destination and end-to-end client headers
+     * @param upload original inbound body
+     * @param protocol client protocol identified without consuming the upload
+     * @param observation logical invocation
+     * @param writer downstream response consumer
+     * @return completion of the exchange
+     */
+    public Mono<Void> forwardNative(final AiUpstreamRequest request, final Flux<DataBuffer> upload, final String protocol,
+                                    final AiRequestObservation observation, final Function<AiUpstreamResponse, Mono<Void>> writer) {
+        return passthroughExecutor.forwardNative(request, upload, protocol, observation, writer);
+    }
+
+    /**
      * Execute and consume a complete exchange with retry and fallback before body emission.
      * Keeping the consumer inside this scope preserves upstream lifetime and backpressure.
      *
@@ -113,13 +140,47 @@ public final class AiProxyEngine {
                               final AiCommonConfig primaryConfig,
                               final Optional<AiCommonConfig> fallbackConfig,
                               final Function<AiUpstreamResponse, Mono<Void>> responseConsumer) {
+        return execute(requestBody, null, primaryConfig, fallbackConfig, responseConsumer);
+    }
+
+    /**
+     * Execute an exchange using a subscription-local snapshot for primary and fallback planning.
+     *
+     * @param requestBody original client request
+     * @param parsedPayload caller-owned request tree copied at subscription, or null to parse the body
+     * @param primaryConfig resolved primary configuration
+     * @param fallbackConfig resolved fallback configuration
+     * @param responseConsumer response boundary consuming the reactive body once
+     * @return completion or a classified failure
+     */
+    public Mono<Void> execute(final String requestBody, final JsonNode parsedPayload, final AiCommonConfig primaryConfig,
+                              final Optional<AiCommonConfig> fallbackConfig,
+                              final Function<AiUpstreamResponse, Mono<Void>> responseConsumer) {
         return observationScope.observe(responseConsumer, observedConsumer -> Mono.defer(() -> {
             AiCommonConfig resolvedPrimary = new AiCommonConfig(primaryConfig);
-            AiPreparedExchange primary = exchangePlanner.prepare(requestBody, resolvedPrimary);
+            ObjectNode payload = exchangePlanner.requestPayload(requestBody, parsedPayload);
+            AiPreparedExchange primary = exchangePlanner.prepare(requestBody, payload, resolvedPrimary);
             AiExecutionRequest executionRequest = new AiExecutionRequest(
-                    new AiExecutionState.RequestPayload(requestBody), resolvedPrimary, primary, fallbackConfig);
+                    new AiExecutionState.RequestPayload(requestBody, payload), resolvedPrimary, primary, fallbackConfig);
             return executionCoordinator.execute(executionRequest, observedConsumer);
         }));
+    }
+
+    /**
+     * Execute a virtual-model invocation under one captured policy and the existing attempt budget.
+     * @param body incoming model alias and unmodified payload
+     * @param config generation defaults
+     * @param snapshot verified selector generation
+     * @param prompt registry admission facts from the matching namespace, or null
+     * @param consumer downstream write boundary
+     * @return completion of the owned response stream
+     */
+    public Mono<Void> executeRouted(final String body, final AiCommonConfig config, final AiModelTargetCredentials snapshot, final AiPromptRequestFacts prompt,
+                                    final Function<AiUpstreamResponse, Mono<Void>> consumer) {
+        return Mono.deferContextual(view -> Mono.using(snapshot::retain, admitted -> Mono.using(
+                () -> exchangePlanner.route(body, config, admitted, view.getOrDefault(AgentRequestContext.REACTOR_KEY, null), prompt),
+                call -> execute(body, call.primary(), Optional.empty(), consumer).contextWrite(context -> context.put(AiRoutedCall.class, call)),
+                AiRoutedCall::close), AiModelTargetCredentials::release));
     }
 
     /**
@@ -156,6 +217,8 @@ public final class AiProxyEngine {
         private AiExactResponseCache responseCache;
 
         private AiConcurrencyAdmission admission;
+
+        private AiAttemptTracer tracer = AiAttemptTracer.noop();
 
         private Builder(final AiProxyProtocolFactory protocols, final AiProxyProviderFactory providers,
                         final AiProtocolRouteResolver routeResolver, final AiProxyTransport transport) {
@@ -217,6 +280,17 @@ public final class AiProxyEngine {
          */
         public Builder admission(final AiConcurrencyAdmission admission) {
             this.admission = admission;
+            return this;
+        }
+
+        /**
+         * Configure the optional attempt tracer.
+         *
+         * @param tracer attempt tracer, or null to create no span at all
+         * @return this builder
+         */
+        public Builder tracer(final AiAttemptTracer tracer) {
+            this.tracer = AiAttemptTracer.orNoop(tracer);
             return this;
         }
 

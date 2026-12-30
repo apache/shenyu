@@ -26,6 +26,8 @@ public class HttpConfig {
 
     private String url;
 
+    private boolean compactDiscoveryPayload;
+
     private Integer delayTime;
 
     private Integer connectionTimeout;
@@ -41,6 +43,24 @@ public class HttpConfig {
     private String aesSecretKey;
 
     private String aesSecretIv;
+
+    /**
+     * Whether to accept the compact HTTP Discovery representation.
+     *
+     * @return true when enabled
+     */
+    public boolean isCompactDiscoveryPayload() {
+        return compactDiscoveryPayload;
+    }
+
+    /**
+     * Configure compact HTTP Discovery negotiation.
+     *
+     * @param compactDiscoveryPayload whether to accept compact snapshots
+     */
+    public void setCompactDiscoveryPayload(final boolean compactDiscoveryPayload) {
+        this.compactDiscoveryPayload = compactDiscoveryPayload;
+    }
 
     /**
      * get aesSecretKey.
@@ -210,6 +230,7 @@ public class HttpConfig {
         }
         HttpConfig that = (HttpConfig) o;
         return Objects.equals(url, that.url)
+                && compactDiscoveryPayload == that.compactDiscoveryPayload
                 && Objects.equals(delayTime, that.delayTime)
                 && Objects.equals(connectionTimeout, that.connectionTimeout)
                 && Objects.equals(readTimeout, that.readTimeout)
@@ -218,7 +239,7 @@ public class HttpConfig {
 
     @Override
     public int hashCode() {
-        return Objects.hash(url, delayTime, connectionTimeout, readTimeout, writeTimeout);
+        return Objects.hash(url, compactDiscoveryPayload, delayTime, connectionTimeout, readTimeout, writeTimeout);
     }
 
     @Override

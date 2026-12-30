@@ -21,10 +21,15 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
+import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.utils.DigestUtils;
+import org.apache.shenyu.common.utils.InitialSyncApplication;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Delivery;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamDataSubscriber;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
@@ -40,14 +45,16 @@ public class WebsocketDataHandler {
 
     private static final Logger LOG = LoggerFactory.getLogger(WebsocketDataHandler.class);
 
+    private static final CompletableFuture<Boolean> APPLIED = CompletableFuture.completedFuture(true);
+
     private final EnumMap<ConfigGroupEnum, DataHandler> handlers = new EnumMap<>(ConfigGroupEnum.class);
 
     /**
-     * Fingerprint of the payload that was applied last for each group. Admin re-sends the whole
-     * group payload on every change of that group, so an unchanged payload means the gateway has
-     * already applied exactly this state and re-caching it only burns CPU on the sync thread.
+     * Latest payload per group for the current connection.
+     * Admin can resend the entire group payload, so an identical delivery can share a pending application
+     * or be skipped after success. An observed failure leaves the payload eligible for replay.
      */
-    private final Map<ConfigGroupEnum, String> lastAppliedFingerprints = new ConcurrentHashMap<>();
+    private final Map<ConfigGroupEnum, PayloadApplication> lastApplications = new ConcurrentHashMap<>();
 
     /**
      * Instantiates a new Websocket data handler.
@@ -73,6 +80,13 @@ public class WebsocketDataHandler {
     }
 
     /**
+     * Discard payload application results when a new connection opens.
+     */
+    public void resetApplications() {
+        lastApplications.clear();
+    }
+
+    /**
      * Executor.
      *
      * @param type      the type
@@ -80,13 +94,70 @@ public class WebsocketDataHandler {
      * @param eventType the event type
      */
     public void executor(final ConfigGroupEnum type, final String json, final String eventType) {
+        executor(type, json, eventType, null);
+    }
+
+    /**
+     * Apply a legacy frame using the receiving namespace for complete plugin refreshes.
+     * @param type group
+     * @param json payload
+     * @param eventType event from Admin
+     * @param namespaceId namespace of the established connection
+     */
+    public void executor(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId) {
+        executor(type, json, eventType, namespaceId, Delivery.NONE);
+    }
+
+    public void executor(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId, final Delivery delivery) {
         final String fingerprint = fingerprintOf(json, eventType);
-        if (Objects.equals(fingerprint, lastAppliedFingerprints.get(type))) {
-            LOG.info("ignore duplicated {} event of group {}, this payload has already been applied", eventType, type);
+        PayloadApplication previous = lastApplications.get(type);
+        if (Objects.nonNull(previous) && previous.matchesAppliedOrPending(fingerprint)) {
+            delivery.application(previous.applied() == APPLIED ? null : previous.applied(), true);
+            LOG.info("skip {} event of group {} because the same payload is applied or pending", eventType, type);
             return;
         }
-        handlers.get(type).handle(json, eventType);
-        lastAppliedFingerprints.put(type, fingerprint);
+        try {
+            CompletableFuture<Boolean> result = apply(type, json, eventType, namespaceId);
+            lastApplications.put(type, new PayloadApplication(fingerprint, result));
+            delivery.application(result == APPLIED ? null : result, false);
+        } catch (RuntimeException ex) {
+            // The failed payload may have modified the cache before throwing.
+            if (Objects.nonNull(previous)) {
+                lastApplications.remove(type, previous);
+            }
+            throw ex;
+        }
+    }
+
+    private CompletableFuture<Boolean> apply(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId) {
+        if (shouldObserveApplication(type, eventType)) {
+            CompletableFuture<Void> completion = InitialSyncApplication.observe(() -> dispatch(type, json, eventType, namespaceId));
+            if (InitialSyncApplication.isActive() && completion.isCompletedExceptionally()) {
+                // Preserve immediate failure handling during the initial sync attempt.
+                completion.join();
+            }
+            // A subscriber can report failure without throwing, including after the callback returns.
+            return completion.handle((ignored, failure) -> Objects.isNull(failure));
+        }
+        dispatch(type, json, eventType, namespaceId);
+        return APPLIED;
+    }
+
+    private static boolean shouldObserveApplication(final ConfigGroupEnum type, final String eventType) {
+        final boolean ruleOrSelector = ConfigGroupEnum.RULE == type || ConfigGroupEnum.SELECTOR == type;
+        if (DataEventTypeEnum.UPDATE.name().equals(eventType)) {
+            return ruleOrSelector || ConfigGroupEnum.PLUGIN == type;
+        }
+        return ruleOrSelector && DataEventTypeEnum.DELETE.name().equals(eventType);
+    }
+
+    private void dispatch(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId) {
+        DataHandler handler = handlers.get(type);
+        if (handler instanceof PluginDataHandler plugin && Objects.nonNull(namespaceId)) {
+            plugin.handleNamespace(json, eventType, namespaceId);
+        } else {
+            handler.handle(json, eventType);
+        }
     }
 
     private static String fingerprintOf(final String json, final String eventType) {
@@ -102,14 +173,20 @@ public class WebsocketDataHandler {
      */
     public void snapshot(final ConfigGroupEnum type, final String json,
                          final String snapshotNamespace, final String connectionNamespace) {
-        if (java.util.Objects.isNull(snapshotNamespace) || snapshotNamespace.isEmpty()
+        if (Objects.isNull(snapshotNamespace) || snapshotNamespace.isEmpty()
                 || !snapshotNamespace.equals(connectionNamespace)) {
-            throw new IllegalArgumentException("Snapshot namespace does not match the connection");
+            throw new AbstractDataHandler.SnapshotRejection(Signal.NAMESPACE_MISMATCH, "Snapshot namespace does not match the connection");
         }
+        // The snapshot may replace previously applied rows, even if its application fails partway through.
+        lastApplications.remove(type);
         ((AbstractDataHandler<?>) handlers.get(type)).handleSnapshot(json, snapshotNamespace);
-        // a snapshot replaces the whole group, so the next payload must be applied even if it
-        // happens to be identical to the payload applied before the snapshot
-        lastAppliedFingerprints.remove(type);
     }
 
+    private record PayloadApplication(String fingerprint, CompletableFuture<Boolean> applied) {
+
+        private boolean matchesAppliedOrPending(final String candidate) {
+            // A pending application is shared until its result is known.
+            return fingerprint.equals(candidate) && applied.getNow(true);
+        }
+    }
 }

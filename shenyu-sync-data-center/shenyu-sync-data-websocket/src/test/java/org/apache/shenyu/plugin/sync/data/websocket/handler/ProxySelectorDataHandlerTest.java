@@ -19,17 +19,25 @@ package org.apache.shenyu.plugin.sync.data.websocket.handler;
 
 import com.google.gson.Gson;
 import org.apache.shenyu.common.dto.ProxySelectorData;
+import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.sync.data.api.ProxySelectorDataSubscriber;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 /**
  * Test cases for {@link ProxySelectorDataHandler}.
@@ -97,6 +105,77 @@ public final class ProxySelectorDataHandlerTest {
         dataHandler.doDelete(Arrays.asList(proxySelectorData, null));
 
         subscribers.forEach(subscriber -> verify(subscriber).unSubscribe(proxySelectorData));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"MYSELF", "REFRESH"})
+    void testHandleRefreshEventsWithNonEmptyAndEmptyPayloads(final String eventType) {
+        List<ProxySelectorData> batch = createFakeProxySelectorData(2);
+        dataHandler.handle(new Gson().toJson(batch), eventType);
+        subscribers.forEach(subscriber -> {
+            verify(subscriber).refresh();
+            batch.forEach(data -> verify(subscriber).onSubscribe(argThat(item -> Objects.nonNull(item)
+                    && Objects.equals(data.getName(), item.getName())
+                    && Objects.equals(data.getForwardPort(), item.getForwardPort()))));
+            verifyNoMoreInteractions(subscriber);
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"MYSELF", "REFRESH"})
+    void testHandleEmptyRefreshStillRefreshesSubscribers(final String eventType) {
+        dataHandler.handle("[]", eventType);
+        subscribers.forEach(subscriber -> {
+            verify(subscriber).refresh();
+            verifyNoMoreInteractions(subscriber);
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UPDATE", "CREATE"})
+    void testHandleUpdateAndCreateEvents(final String eventType) {
+        List<ProxySelectorData> batch = createFakeProxySelectorData(2);
+        dataHandler.handle(new Gson().toJson(batch), eventType);
+        subscribers.forEach(subscriber -> {
+            batch.forEach(data -> verify(subscriber).onSubscribe(argThat(item -> Objects.nonNull(item)
+                    && Objects.equals(data.getName(), item.getName())
+                    && Objects.equals(data.getForwardPort(), item.getForwardPort()))));
+            verifyNoMoreInteractions(subscriber);
+        });
+    }
+
+    @Test
+    void testHandleDeleteEvent() {
+        List<ProxySelectorData> batch = createFakeProxySelectorData(2);
+        dataHandler.handle(new Gson().toJson(batch), "DELETE");
+        subscribers.forEach(subscriber -> {
+            batch.forEach(data -> verify(subscriber).unSubscribe(argThat(item -> Objects.nonNull(item)
+                    && Objects.equals(data.getName(), item.getName())
+                    && Objects.equals(data.getForwardPort(), item.getForwardPort()))));
+            verifyNoMoreInteractions(subscriber);
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"UPDATE", "CREATE", "DELETE"})
+    void testHandleEmptyMutationEventsDoNotTouchSubscribers(final String eventType) {
+        dataHandler.handle("[]", eventType);
+        subscribers.forEach(subscriber -> verifyNoInteractions(subscriber));
+    }
+
+    @Test
+    void testHandleRunningModeUnknownEventAndSnapshotRejection() {
+        dataHandler.handle(new Gson().toJson(createFakeProxySelectorData(1)), "RUNNING_MODE");
+        subscribers.forEach(subscriber -> verifyNoInteractions(subscriber));
+
+        assertThrows(ShenyuException.class, () -> dataHandler.handle("[]", "UNKNOWN"));
+        IllegalArgumentException unsupportedEx = assertThrows(IllegalArgumentException.class,
+                () -> dataHandler.handleSnapshot("[]", "ns-1"));
+        assertEquals("Namespace snapshots are supported only for plugins, selectors and rules", unsupportedEx.getMessage());
+        IllegalArgumentException nullPayloadEx = assertThrows(IllegalArgumentException.class,
+                () -> dataHandler.handleSnapshot("null", "ns-1"));
+        assertEquals("A snapshot must contain a data array", nullPayloadEx.getMessage());
+        subscribers.forEach(subscriber -> verifyNoInteractions(subscriber));
     }
 
     private List<ProxySelectorData> createFakeProxySelectorData(final int count) {

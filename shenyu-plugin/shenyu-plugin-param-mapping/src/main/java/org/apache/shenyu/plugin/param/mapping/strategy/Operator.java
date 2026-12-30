@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.param.mapping.strategy;
 
 import com.jayway.jsonpath.DocumentContext;
 import com.jayway.jsonpath.JsonPath;
+import com.jayway.jsonpath.PathNotFoundException;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.shenyu.common.dto.convert.rule.impl.ParamMappingRuleHandle;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
@@ -67,10 +68,11 @@ public interface Operator {
         DocumentContext context = JsonPath.parse(jsonValue);
         operation(context, paramMappingRuleHandle);
         if (!CollectionUtils.isEmpty(paramMappingRuleHandle.getReplaceParameterKeys())) {
-            paramMappingRuleHandle.getReplaceParameterKeys().forEach(info -> context.renameKey(info.getPath(), info.getKey(), info.getValue()));
+            paramMappingRuleHandle.getReplaceParameterKeys()
+                    .forEach(info -> applyIfPathExists(() -> context.renameKey(info.getPath(), info.getKey(), info.getValue())));
         }
         if (!CollectionUtils.isEmpty(paramMappingRuleHandle.getRemoveParameterKeys())) {
-            paramMappingRuleHandle.getRemoveParameterKeys().forEach(context::delete);
+            paramMappingRuleHandle.getRemoveParameterKeys().forEach(path -> applyIfPathExists(() -> context.delete(path)));
         }
         return context.jsonString();
     }
@@ -83,7 +85,21 @@ public interface Operator {
      */
     default void operation(final DocumentContext context, final ParamMappingRuleHandle paramMappingRuleHandle) {
         if (!CollectionUtils.isEmpty(paramMappingRuleHandle.getAddParameterKeys())) {
-            paramMappingRuleHandle.getAddParameterKeys().forEach(info -> context.put(info.getPath(), info.getKey(), info.getValue()));
+            paramMappingRuleHandle.getAddParameterKeys()
+                    .forEach(info -> applyIfPathExists(() -> context.put(info.getPath(), info.getKey(), info.getValue())));
+        }
+    }
+
+    /**
+     * Apply one configured change, and skip it when the body has no such key or parent.
+     *
+     * @param change the change
+     */
+    static void applyIfPathExists(final Runnable change) {
+        try {
+            change.run();
+        } catch (PathNotFoundException ignored) {
+            // Leave the body as it is, as a header rule does for a missing header.
         }
     }
 }

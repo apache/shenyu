@@ -33,6 +33,9 @@ public class ConfigDataCache {
     private volatile long lastModifyTime;
 
     private final String namespaceId;
+
+    // Internal publication order. Accessed while computing this cache key.
+    private long rebuildOrder;
     
     /**
      * Instantiates a new Config data cache.
@@ -104,6 +107,14 @@ public class ConfigDataCache {
      */
     public String getNamespaceId() {
         return namespaceId;
+    }
+
+    long getRebuildOrder() {
+        return rebuildOrder;
+    }
+
+    void setRebuildOrder(final long rebuildOrder) {
+        this.rebuildOrder = rebuildOrder;
     }
 
     @Override

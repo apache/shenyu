@@ -119,7 +119,24 @@ class AgentResourceRegistryTest {
         assertThrows(IllegalArgumentException.class, () -> new AgentResourceDefinition("text", "relative/path", "", null, false));
         assertThrows(IllegalArgumentException.class, () -> new AgentResourceDefinition("text", "https://user:secret@host", "", null, false));
         assertThrows(IllegalArgumentException.class, () -> new AgentResourceDefinition("text", "test://template/{+path}", "", null, true));
+        assertThrows(IllegalArgumentException.class, () -> new AgentResourceDefinition("text", "test://template/{id:[0-9]+}", "", null, true));
+        assertThrows(IllegalArgumentException.class, () -> new AgentResourceDefinition("text", "test://template/{id}/{path:.*}", "", null, true));
         assertThrows(IllegalArgumentException.class, () -> new AgentResourceDefinition("text", "test://text", "", null, true));
+    }
+
+    @Test
+    void repeatedVariablesMustAgreeBeforeReadOrObservation() {
+        AtomicInteger reads = new AtomicInteger();
+        AtomicInteger attempts = new AtomicInteger();
+        AgentResourceRegistry registry = new AgentResourceRegistry(List.of(provider("pair", "test://pair/{id}/{id}", true, reads)));
+        StepVerifier.create(registry.read("test://pair/a/b", Set.of("pair"), () -> context("owner"), attempts::incrementAndGet))
+                .expectError(SecurityException.class).verify();
+        assertEquals(0, attempts.get());
+        assertEquals(0, reads.get());
+        StepVerifier.create(registry.read("test://pair/a/a", Set.of("pair"), () -> context("owner"), attempts::incrementAndGet))
+                .assertNext(result -> assertEquals("owner:a", result.get(0).getAsJsonObject().get("text").getAsString())).verifyComplete();
+        assertEquals(1, attempts.get());
+        assertEquals(1, reads.get());
     }
 
     @Test

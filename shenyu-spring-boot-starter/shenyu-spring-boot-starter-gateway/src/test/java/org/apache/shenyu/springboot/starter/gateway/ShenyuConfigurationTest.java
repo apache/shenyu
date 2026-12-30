@@ -20,7 +20,13 @@ package org.apache.shenyu.springboot.starter.gateway;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.plugin.api.RemoteAddressResolver;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
+import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
+import org.apache.shenyu.web.controller.LocalAppAuthController;
+import org.apache.shenyu.web.controller.LocalMetadataController;
+import org.apache.shenyu.web.controller.LocalPluginController;
+import org.apache.shenyu.web.filter.LocalDispatcherFilter;
 import org.apache.shenyu.web.handler.ShenyuWebHandler;
 import org.apache.shenyu.web.loader.ShenyuLoaderService;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,6 +37,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.web.embedded.netty.NettyReactiveWebServerFactory;
 import org.springframework.boot.web.reactive.error.DefaultErrorAttributes;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.codec.support.DefaultServerCodecConfigurer;
@@ -38,7 +45,9 @@ import org.springframework.web.reactive.DispatcherHandler;
 import org.springframework.web.server.WebFilter;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Test case for {@link ShenyuConfiguration}.
@@ -51,7 +60,11 @@ public class ShenyuConfigurationTest {
 
     @BeforeEach
     public void before() {
-        applicationContextRunner = new ApplicationContextRunner()
+        applicationContextRunner = baseRunner().withPropertyValues("shenyu.local.enabled=true");
+    }
+
+    private ApplicationContextRunner baseRunner() {
+        return new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(ShenyuConfiguration.class))
             .withBean(ShenyuConfigurationTest.class)
             .withBean(DefaultServerCodecConfigurer.class)
@@ -61,9 +74,27 @@ public class ShenyuConfigurationTest {
                 "debug=true",
                 "shenyu.cross.enabled=true",
                 "shenyu.file.enabled=true",
-                "shenyu.exclude.enabled=true",
-                "shenyu.local.enabled=true"
+                "shenyu.exclude.enabled=true"
             );
+    }
+
+    @Test
+    public void testLocalManagementRequiresExplicitEnablement() {
+        baseRunner().run(context -> assertNoLocalManagement(context));
+        baseRunner().withPropertyValues("shenyu.local.enabled=false").run(context -> assertNoLocalManagement(context));
+        baseRunner().withPropertyValues("shenyu.local.enabled=true").run(context -> {
+            assertTrue(context.getBeansOfType(LocalDispatcherFilter.class).size() == 1);
+            assertTrue(context.getBeansOfType(LocalPluginController.class).size() == 1);
+            assertTrue(context.getBeansOfType(LocalMetadataController.class).size() == 1);
+            assertTrue(context.getBeansOfType(LocalAppAuthController.class).size() == 1);
+        });
+    }
+
+    private void assertNoLocalManagement(final ApplicationContext context) {
+        assertTrue(context.getBeansOfType(LocalDispatcherFilter.class).isEmpty());
+        assertTrue(context.getBeansOfType(LocalPluginController.class).isEmpty());
+        assertTrue(context.getBeansOfType(LocalMetadataController.class).isEmpty());
+        assertTrue(context.getBeansOfType(LocalAppAuthController.class).isEmpty());
     }
 
     @Test
@@ -84,6 +115,17 @@ public class ShenyuConfigurationTest {
         );
     }
     
+    @Test
+    public void testOptionalLifecycleRecorder() {
+        applicationContextRunner.run(context -> assertEquals(ConfigLifecycleRecorder.NONE,
+                context.getBean(CommonPluginDataSubscriber.class).recorder()));
+        ConfigLifecycleRecorder recorder = org.mockito.Mockito.mock(ConfigLifecycleRecorder.class);
+        applicationContextRunner.withBean(ConfigLifecycleRecorder.class, () -> recorder).run(context -> {
+            context.getBean(CommonPluginDataSubscriber.class).recorder().channel(true);
+            org.mockito.Mockito.verify(recorder).channel(true);
+        });
+    }
+
     @Test
     public void testCommonPluginDataSubscriber() {
         applicationContextRunner.run(context -> {
@@ -131,8 +173,35 @@ public class ShenyuConfigurationTest {
         applicationContextRunner.run(context -> {
                 ShenyuConfig config = context.getBean("shenyuConfig", ShenyuConfig.class);
                 assertNotNull(config);
+                assertFalse(config.isMatchSortFirst());
             }
         );
+    }
+
+    @Test
+    public void testSortFirstConfiguration() {
+        applicationContextRunner.withPropertyValues("shenyu.match-sort-first=true")
+                .run(context -> assertTrue(context.getBean(ShenyuConfig.class).isMatchSortFirst()));
+    }
+
+    @Test
+    public void testSelectorIndexConfiguration() {
+        applicationContextRunner.withPropertyValues("shenyu.selector-index-enabled=true")
+                .run(context -> assertTrue(context.getBean(ShenyuConfig.class).isSelectorIndexEnabled()));
+    }
+
+    @Test
+    public void testSelectorIndexIsOffByDefault() {
+        applicationContextRunner.run(context -> {
+            ShenyuConfig config = context.getBean("shenyuConfig", ShenyuConfig.class);
+            assertFalse(config.isSelectorIndexEnabled());
+        });
+    }
+
+    @Test
+    public void testInvalidSortFirstConfiguration() {
+        applicationContextRunner.withPropertyValues("shenyu.match-sort-first=invalid")
+                .run(context -> assertNotNull(context.getStartupFailure()));
     }
 
     @Test
@@ -149,6 +218,22 @@ public class ShenyuConfigurationTest {
             ShenyuResult<?> shenyuResult = context.getBean(ShenyuResult.class);
             assertEquals(CustomShenyuResultConfig.CustomShenyuResult.class, shenyuResult.getClass());
         });
+    }
+
+    @Test
+    public void testPluginDataSubscriberIsResolvableByConcreteType() {
+        baseRunner()
+                .withUserConfiguration(ConcreteSubscriberConsumer.class)
+                .run(context -> assertNotNull(context.getBean("concreteSubscriberConsumer")));
+    }
+
+    @Configuration
+    static class ConcreteSubscriberConsumer {
+
+        @Bean
+        public String concreteSubscriberConsumer(final CommonPluginDataSubscriber subscriber) {
+            return subscriber.getClass().getSimpleName();
+        }
     }
 
     @Configuration

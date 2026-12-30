@@ -20,23 +20,20 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration;
 
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmission;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiExactResponseCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiRoutedCall;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiStructuredOutputPolicy;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmission;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmission.AdmissionOutcome;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmission.AdmissionResult;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmission.AdmissionTicket;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiExecutionState;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.structured.AiStructuredOutputSession;
 import reactor.core.publisher.Mono;
 
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Coordinates execution state and response caching for one logical AI request.
@@ -53,12 +50,18 @@ public final class AiExecutionCoordinator {
 
     public AiExecutionCoordinator(final AiAttemptOrchestrator attemptOrchestrator,
                            final AiProxyRetryProperties retryProperties,
-                           final AiExactResponseCache responseCache,
-                           final AiConcurrencyAdmission admission) {
+                           final AiExactResponseCache responseCache) {
+        this(attemptOrchestrator, retryProperties, responseCache, null);
+    }
+
+    public AiExecutionCoordinator(final AiAttemptOrchestrator attemptOrchestrator,
+                                  final AiProxyRetryProperties retryProperties,
+                                  final AiExactResponseCache responseCache,
+                                  final AiConcurrencyAdmission admission) {
+        this.admission = admission;
         this.attemptOrchestrator = Objects.requireNonNull(attemptOrchestrator, "attemptOrchestrator must not be null");
         this.retryProperties = Objects.requireNonNull(retryProperties, "retryProperties must not be null");
         this.responseCache = responseCache;
-        this.admission = admission;
     }
 
     public Mono<Void> execute(final AiExecutionRequest request,
@@ -69,6 +72,9 @@ public final class AiExecutionCoordinator {
                     "AI request observation must be established");
             AiExecutionState.RequestDeadline requestDeadline = new AiExecutionState.RequestDeadline(
                     System.nanoTime() + retryProperties.getRequestDeadline().toNanos());
+            // The budget belongs to the logical request, so it is published once here, where
+            // the deadline is established, and it is never reset for an attempt.
+            observation.requestBudget(retryProperties.getRequestDeadline().toMillis());
             AiStructuredOutputPolicy structuredOutputPolicy =
                     AiStructuredOutputPolicy.of(request.primaryConfig().getStructuredOutput());
 
@@ -80,31 +86,21 @@ public final class AiExecutionCoordinator {
                 return copy;
             });
 
-            // the logical permit is held across retries, fallbacks and repairs until the
-            // terminal signal; the tenant is the trusted identity, never wire metadata (#8254)
-            final AtomicReference<AdmissionTicket> logicalTicket = new AtomicReference<>();
-            Mono<AdmissionResult> logicalAdmission = Objects.isNull(admission)
-                    ? Mono.just(AdmissionResult.ADMITTED)
-                    : admission.acquireTenant(observation.getContext().getTenant(),
-                            requestDeadline.deadlineNanos());
+            AiRoutedCall routedCall = view.getOrDefault(AiRoutedCall.class, null);
             Function<Function<AiUpstreamResponse, Mono<Void>>, Mono<Void>> upstream = consumer -> {
                 AiExecutionState execution = new AiExecutionState(
                         new AiExecutionState.RequestExecution(
                                 request.payload(),
                                 new AiExecutionState.ActiveUpstream(request.primaryConfig()),
                                 new AiStructuredOutputSession(structuredOutputPolicy)),
-                        new AiExecutionState.AttemptLifecycle(requestDeadline, observation),
+                        new AiExecutionState.AttemptLifecycle(requestDeadline, observation, routedCall),
                         new AiExecutionState.ResponseBoundary(consumer));
                 return attemptOrchestrator.execute(execution, request.primary(), fallback);
             };
 
-            Function<Function<AiUpstreamResponse, Mono<Void>>, Mono<Void>> gated = consumer -> {
-                // the logical permit is acquired outside the cache/orchestration split and
-                // released at the terminal signal, after retries, fallbacks, repairs and
-                // cache reads are all done
-                Mono<Void> inner;
-                if (Objects.nonNull(responseCache)) {
-                    inner = responseCache.execute(
+            Supplier<Mono<Void>> invocation = () -> {
+                if (Objects.nonNull(responseCache) && Objects.isNull(routedCall)) {
+                    return responseCache.execute(
                                     new AiExactResponseCache.CacheRequest(
                                             new AiExactResponseCache.CacheKeySource(
                                                     request.payload().body(), request.primary().request()),
@@ -117,25 +113,12 @@ public final class AiExecutionCoordinator {
                                     upstream)
                             .timeout(requestDeadline.remainingTimeout(),
                                     Mono.error(requestDeadline.timeoutException()));
-                } else {
-                    inner = upstream.apply(consumer)
-                            .timeout(requestDeadline.remainingTimeout(),
-                                    Mono.error(requestDeadline.timeoutException()));
                 }
-                Mono<Void> gatedChain = Objects.nonNull(admission)
-                        ? inner.doFinally(ignored -> admission.release(logicalTicket.get())) : inner;
-                return logicalAdmission.flatMap(result -> {
-                    if (result.outcome() != AdmissionOutcome.ACQUIRED) {
-                        return Mono.error(new AiProxyException(
-                                AiProxyException.Kind.ADMISSION,
-                                "AI request rejected by concurrency admission: " + result.outcome(), null));
-                    }
-                    logicalTicket.set(result.ticket());
-                    return gatedChain;
-                });
-            };
 
-            return gated.apply(responseConsumer);
+                return upstream.apply(responseConsumer);
+            };
+            return Objects.isNull(admission) ? invocation.get() : admission.withPermit(
+                    admission.acquireTenant(observation.getContext().getTenant(), requestDeadline.deadlineNanos()), Mono.defer(invocation));
         });
     }
 }

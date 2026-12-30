@@ -61,6 +61,9 @@ public class RestControllerAspect {
      */
     @Around("controller()")
     public Object logAround(final ProceedingJoinPoint point) {
+        // a request that is refused before it gets here, by a permission annotation for one, has already read
+        // its visitor and never reaches the cleanup below, which would hand that visitor to the next request of this thread
+        SessionUtil.clean();
         final Stopwatch stopwatch = Stopwatch.createStarted();
         final Method method = ((MethodSignature) point.getSignature()).getMethod();
         final Object target = point.getTarget();

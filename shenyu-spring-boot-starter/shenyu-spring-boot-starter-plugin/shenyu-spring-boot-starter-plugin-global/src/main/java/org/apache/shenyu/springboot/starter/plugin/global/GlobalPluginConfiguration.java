@@ -27,8 +27,6 @@ import org.apache.shenyu.plugin.base.handler.ProxySelectorDataHandler;
 import org.apache.shenyu.plugin.global.DefaultShenyuContextBuilder;
 import org.apache.shenyu.plugin.global.GlobalPlugin;
 import org.apache.shenyu.plugin.global.subsciber.MetaDataCacheSubscriber;
-import org.apache.shenyu.sync.data.api.DiscoveryUpstreamDataSubscriber;
-import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.apache.shenyu.sync.data.api.ProxySelectorDataSubscriber;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
@@ -80,7 +78,7 @@ public class GlobalPluginConfiguration {
      * @return the meta data subscriber
      */
     @Bean
-    public MetaDataSubscriber metaDataCacheSubscriber() {
+    public MetaDataCacheSubscriber metaDataCacheSubscriber() {
         return new MetaDataCacheSubscriber();
     }
 
@@ -100,10 +98,10 @@ public class GlobalPluginConfiguration {
      * Common discoveryUpstream Selector  subscriber.
      *
      * @param discoveryUpstreamDataHandlers discoveryUpstreamDataHandlers
-     * @return DiscoveryUpstreamDataSubscriber
+     * @return CommonDiscoveryUpstreamDataSubscriber
      */
     @Bean
-    public DiscoveryUpstreamDataSubscriber discoveryUpstreamDataHandler(final ObjectProvider<List<DiscoveryUpstreamDataHandler>> discoveryUpstreamDataHandlers) {
+    public CommonDiscoveryUpstreamDataSubscriber discoveryUpstreamDataHandler(final ObjectProvider<List<DiscoveryUpstreamDataHandler>> discoveryUpstreamDataHandlers) {
         List<DiscoveryUpstreamDataHandler> proxySelectorDataHandlerList = discoveryUpstreamDataHandlers.getIfAvailable(Collections::emptyList);
         return new CommonDiscoveryUpstreamDataSubscriber(proxySelectorDataHandlerList);
     }

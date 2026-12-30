@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.service;
 
+import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.mapper.ApiMapper;
 import org.apache.shenyu.admin.mapper.TagMapper;
@@ -24,6 +25,7 @@ import org.apache.shenyu.admin.mapper.TagRelationMapper;
 import org.apache.shenyu.admin.model.dto.ApiDTO;
 import org.apache.shenyu.admin.model.entity.ApiDO;
 import org.apache.shenyu.admin.model.entity.MetaDataDO;
+import org.apache.shenyu.admin.model.entity.RuleDO;
 import org.apache.shenyu.admin.model.entity.SelectorDO;
 import org.apache.shenyu.admin.model.entity.TagDO;
 import org.apache.shenyu.admin.model.entity.TagRelationDO;
@@ -31,14 +33,16 @@ import org.apache.shenyu.admin.model.page.CommonPager;
 import org.apache.shenyu.admin.model.page.PageParameter;
 import org.apache.shenyu.admin.model.query.ApiQuery;
 import org.apache.shenyu.admin.model.vo.ApiVO;
-import org.apache.shenyu.admin.model.vo.RuleVO;
 import org.apache.shenyu.admin.service.impl.ApiServiceImpl;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.AdminConstants;
+import org.apache.shenyu.common.enums.PluginEnum;
+import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shiro.authz.UnauthorizedException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -55,6 +59,7 @@ import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 import static org.mockito.ArgumentMatchers.any;
@@ -130,6 +135,38 @@ public final class ApiServiceTest {
     }
 
     @Test
+    public void testUpdateWithoutDocumentKeepsDocumentAndDigest() {
+        ApiDTO apiDTO = buildApiDTO("123");
+        apiDTO.setApiDesc("Updated description");
+        apiDTO.setDocument(null);
+        when(apiMapper.updateByPrimaryKeySelective(any(ApiDO.class))).thenReturn(1);
+
+        assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, apiService.createOrUpdate(apiDTO));
+
+        ArgumentCaptor<ApiDO> captor = ArgumentCaptor.forClass(ApiDO.class);
+        verify(apiMapper).updateByPrimaryKeySelective(captor.capture());
+        ApiDO update = captor.getValue();
+        assertEquals("Updated description", update.getApiDesc());
+        assertNull(update.getDocument());
+        assertNull(update.getDocumentMd5());
+    }
+
+    @Test
+    public void testUpdateWithDocumentUpdatesItsDigest() {
+        ApiDTO apiDTO = buildApiDTO("123");
+        String document = "{\"summary\":\"Replacement\"}";
+        apiDTO.setDocument(document);
+        when(apiMapper.updateByPrimaryKeySelective(any(ApiDO.class))).thenReturn(1);
+
+        assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, apiService.createOrUpdate(apiDTO));
+
+        ArgumentCaptor<ApiDO> captor = ArgumentCaptor.forClass(ApiDO.class);
+        verify(apiMapper).updateByPrimaryKeySelective(captor.capture());
+        assertEquals(document, captor.getValue().getDocument());
+        assertEquals(DigestUtils.md5Hex(document), captor.getValue().getDocumentMd5());
+    }
+
+    @Test
     public void testDelete() {
         List<ApiDO> apis = Collections.singletonList(buildApiDO("123"));
         when(apiMapper.selectByIds(Collections.singletonList("123"))).thenReturn(apis);
@@ -139,20 +176,18 @@ public final class ApiServiceTest {
 
     @Test
     public void testDeleteCleansRegisteredResources() {
-        RuleVO rule = new RuleVO();
-        rule.setId("rule-1");
         SelectorDO selector = new SelectorDO();
         selector.setId("selector-1");
         MetaDataDO metadata = new MetaDataDO();
         metadata.setId("metadata-1");
         ApiDO apiDO = buildApiDO("123");
-        rule.setName(apiDO.getApiPath());
+        RuleDO rule = RuleDO.builder().id("rule-1").ruleName(apiDO.getApiPath()).build();
         when(apiMapper.selectByIds(Collections.singletonList("123"))).thenReturn(Collections.singletonList(apiDO));
         when(apiMapper.deleteByIds(Collections.singletonList("123"))).thenReturn(1);
-        when(ruleService.searchByCondition(any())).thenReturn(Collections.singletonList(rule));
-        when(selectorService.findByNameAndPluginNamesAndNamespaceId(anyString(), anyList(), anyString()))
-                .thenReturn(Collections.singletonList(selector));
-        when(ruleService.findBySelectorId("selector-1")).thenReturn(Collections.emptyList());
+        when(selectorService.findByNameAndPluginNameAndNamespaceId("/string", PluginEnum.DIVIDE.getName(), SYS_DEFAULT_NAMESPACE_ID))
+                .thenReturn(selector);
+        when(ruleService.listBySelectorIdAndName("selector-1", apiDO.getApiPath())).thenReturn(List.of(rule));
+        when(ruleService.hasRulesForSelector("selector-1")).thenReturn(false);
         when(metaDataService.findByPathAndNamespaceId(apiDO.getApiPath(), SYS_DEFAULT_NAMESPACE_ID)).thenReturn(metadata);
 
         apiService.delete(Collections.singletonList("123"));
@@ -166,13 +201,13 @@ public final class ApiServiceTest {
 
     @Test
     public void testDeleteIsRejectedWhenRuleCleanupIsDenied() {
-        RuleVO rule = new RuleVO();
-        rule.setId("rule-1");
         ApiDO apiDO = buildApiDO("123");
-        rule.setName(apiDO.getApiPath());
+        RuleDO rule = RuleDO.builder().id("rule-1").ruleName(apiDO.getApiPath()).build();
         when(apiMapper.selectByIds(Collections.singletonList("123"))).thenReturn(Collections.singletonList(apiDO));
         when(apiMapper.deleteByIds(Collections.singletonList("123"))).thenReturn(1);
-        when(ruleService.searchByCondition(any())).thenReturn(Collections.singletonList(rule));
+        when(selectorService.findByNameAndPluginNameAndNamespaceId("/string", PluginEnum.DIVIDE.getName(), SYS_DEFAULT_NAMESPACE_ID))
+                .thenReturn(SelectorDO.builder().id("selector-1").build());
+        when(ruleService.listBySelectorIdAndName("selector-1", apiDO.getApiPath())).thenReturn(List.of(rule));
         doThrow(new UnauthorizedException()).when(ruleService)
                 .deleteByIdsAndNamespaceId(Collections.singletonList("rule-1"), SYS_DEFAULT_NAMESPACE_ID);
 
@@ -184,19 +219,17 @@ public final class ApiServiceTest {
 
     @Test
     public void testRegistrationDeleteUsesUncheckedRegistrationDeletes() {
-        RuleVO rule = new RuleVO();
-        rule.setId("rule-1");
         SelectorDO selector = new SelectorDO();
         selector.setId("selector-1");
         ApiDO apiDO = buildApiDO("123");
-        rule.setName(apiDO.getApiPath());
+        RuleDO rule = RuleDO.builder().id("rule-1").ruleName(apiDO.getApiPath()).build();
         when(apiMapper.selectByApiPathHttpMethodRpcType(apiDO.getApiPath(), apiDO.getHttpMethod(), apiDO.getRpcType()))
                 .thenReturn(Collections.singletonList(apiDO));
         when(apiMapper.deleteByIds(Collections.singletonList("123"))).thenReturn(1);
-        when(ruleService.searchByCondition(any())).thenReturn(Collections.singletonList(rule));
-        when(selectorService.findByNameAndPluginNamesAndNamespaceId(anyString(), anyList(), anyString()))
-                .thenReturn(Collections.singletonList(selector));
-        when(ruleService.findBySelectorId("selector-1")).thenReturn(Collections.emptyList());
+        when(selectorService.findByNameAndPluginNameAndNamespaceId("/string", PluginEnum.DIVIDE.getName(), SYS_DEFAULT_NAMESPACE_ID))
+                .thenReturn(selector);
+        when(ruleService.listBySelectorIdAndName("selector-1", apiDO.getApiPath())).thenReturn(List.of(rule));
+        when(ruleService.hasRulesForSelector("selector-1")).thenReturn(false);
 
         assertEquals(1, apiService.deleteByApiPathHttpMethodRpcType(apiDO.getApiPath(), apiDO.getHttpMethod(), apiDO.getRpcType()));
 
@@ -334,7 +367,7 @@ public final class ApiServiceTest {
         apiDTO.setConsume("string");
         apiDTO.setProduce("string");
         apiDTO.setVersion("string");
-        apiDTO.setRpcType("string");
+        apiDTO.setRpcType(RpcTypeEnum.HTTP.getName());
         apiDTO.setState(0);
         apiDTO.setApiOwner("string");
         apiDTO.setApiDesc("string");

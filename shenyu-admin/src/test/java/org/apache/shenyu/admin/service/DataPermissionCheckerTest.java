@@ -65,6 +65,7 @@ public final class DataPermissionCheckerTest {
             session.when(SessionUtil::isAdmin).thenReturn(true);
             assertDoesNotThrow(() -> checker.requireSelectorReadable("selector-1", "namespace-1"));
             assertDoesNotThrow(() -> checker.requireRuleReadable("rule-1", "namespace-1"));
+            assertDoesNotThrow(() -> checker.requireNamespaceMember("namespace-1"));
             verifyNoInteractions(dataPermissionMapper, namespaceUserService);
         }
     }
@@ -75,7 +76,19 @@ public final class DataPermissionCheckerTest {
             session.when(SessionUtil::isAdmin).thenReturn(false);
             session.when(SessionUtil::visitorId).thenReturn("-1");
             assertThrows(UnauthorizedException.class, () -> checker.requireSelectorReadable("selector-1", "namespace-1"));
+            assertThrows(UnauthorizedException.class, () -> checker.requireNamespaceMember("namespace-1"));
             verifyNoInteractions(dataPermissionMapper, namespaceUserService);
+        }
+    }
+
+    @Test
+    public void testNamespaceMembershipDoesNotRequireAResourceGrant() {
+        try (MockedStatic<SessionUtil> session = mockStatic(SessionUtil.class)) {
+            session.when(SessionUtil::isAdmin).thenReturn(false);
+            session.when(SessionUtil::visitorId).thenReturn("user-1");
+            when(namespaceUserService.listNamespaceIdByUserId("user-1")).thenReturn(Collections.singletonList("namespace-1"));
+            assertDoesNotThrow(() -> checker.requireNamespaceMember("namespace-1"));
+            verifyNoInteractions(dataPermissionMapper);
         }
     }
 

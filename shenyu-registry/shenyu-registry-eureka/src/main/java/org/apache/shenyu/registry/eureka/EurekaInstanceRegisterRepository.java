@@ -45,12 +45,14 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -64,6 +66,12 @@ import java.util.stream.Collectors;
 public class EurekaInstanceRegisterRepository implements ShenyuInstanceRegisterRepository {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(EurekaInstanceRegisterRepository.class);
+
+    private static final Set<String> HTTP_SCHEMES = Set.of("", "http", "https");
+
+    private static final Set<String> WEB_SOCKET_SCHEMES = Set.of("ws", "wss");
+
+    private static final Set<String> PLAIN_SCHEMES = Set.of("http", "ws");
 
     private EurekaClient eurekaClient;
 
@@ -191,43 +199,89 @@ public class EurekaInstanceRegisterRepository implements ShenyuInstanceRegisterR
     }
 
     private void compareInstances(final Set<InstanceInfo> previousInstances, final Set<InstanceInfo> currentInstances, final ChangedEventListener listener) {
-        Set<InstanceInfo> addedInstances = currentInstances.stream()
-                .filter(item -> !previousInstances.contains(item))
-                .collect(Collectors.toSet());
-        if (!addedInstances.isEmpty()) {
-            for (InstanceInfo instance : addedInstances) {
-                listener.onEvent(instance.getAppName(), buildUpstreamJsonFromInstance(instance), ChangedEventListener.Event.ADDED);
+        Map<String, InstanceInfo> previousById = new HashMap<>();
+        previousInstances.forEach(instance -> previousById.putIfAbsent(instance.getId(), instance));
+        Set<String> previousAddresses = previousInstances.stream().map(this::addressOf).collect(Collectors.toSet());
+        Set<String> currentAddresses = currentInstances.stream().map(this::addressOf).collect(Collectors.toSet());
+        List<InstanceInfo> removed = new ArrayList<>();
+        for (InstanceInfo current : currentInstances) {
+            InstanceInfo previous = previousById.remove(current.getId());
+            if (Objects.isNull(previous)) {
+                listener.onEvent(current.getAppName(), buildUpstreamJsonFromInstance(current), upsertEvent(previousAddresses, current));
+            } else if (!addressOf(previous).equals(addressOf(current))) {
+                listener.onEvent(current.getAppName(), buildUpstreamJsonFromInstance(current), upsertEvent(previousAddresses, current));
+                removed.add(previous);
+            } else if (!buildUpstreamJsonFromInstance(current).equals(buildUpstreamJsonFromInstance(previous))) {
+                listener.onEvent(current.getAppName(), buildUpstreamJsonFromInstance(current), ChangedEventListener.Event.UPDATED);
             }
         }
+        removed.addAll(previousById.values());
+        for (InstanceInfo previous : removed) {
+            if (currentAddresses.contains(addressOf(previous))) {
+                // The address is still served by a current instance; deleting by url would drop it.
+                continue;
+            }
+            previous.setStatus(InstanceInfo.InstanceStatus.DOWN);
+            listener.onEvent(previous.getAppName(), buildUpstreamJsonFromInstance(previous), ChangedEventListener.Event.DELETED);
+        }
+    }
 
-        Set<InstanceInfo> deletedInstances = previousInstances.stream()
-                .filter(item -> !currentInstances.contains(item))
-                .collect(Collectors.toSet());
-        if (!deletedInstances.isEmpty()) {
-            for (InstanceInfo instance : deletedInstances) {
-                instance.setStatus(InstanceInfo.InstanceStatus.DOWN);
-                listener.onEvent(instance.getAppName(), buildUpstreamJsonFromInstance(instance), ChangedEventListener.Event.DELETED);
-            }
-        }
+    private ChangedEventListener.Event upsertEvent(final Set<String> previousAddresses, final InstanceInfo current) {
+        return previousAddresses.contains(addressOf(current))
+                ? ChangedEventListener.Event.UPDATED
+                : ChangedEventListener.Event.ADDED;
+    }
 
-        Set<InstanceInfo> updatedInstances = currentInstances.stream()
-                .filter(currentInstance -> previousInstances.stream()
-                        .anyMatch(previousInstance -> currentInstance.getInstanceId().equals(previousInstance.getInstanceId()) && !currentInstance.equals(previousInstance)))
-                .collect(Collectors.toSet());
-        if (!updatedInstances.isEmpty()) {
-            for (InstanceInfo instance : updatedInstances) {
-                listener.onEvent(instance.getAppName(), buildUpstreamJsonFromInstance(instance), ChangedEventListener.Event.UPDATED);
-            }
+    private String addressOf(final InstanceInfo instance) {
+        return instance.getIPAddr() + ":" + portOf(instance);
+    }
+
+    /**
+     * Decides which port of an instance is used. The port number, the protocol and the URI all follow from it.
+     * It is the enabled port. If both are enabled, it is the secure one, unless the metadata names a plain protocol.
+     */
+    private boolean isSecure(final InstanceInfo instance) {
+        return instance.isPortEnabled(InstanceInfo.PortType.SECURE)
+                && !(instance.isPortEnabled(InstanceInfo.PortType.UNSECURE) && PLAIN_SCHEMES.contains(metadataScheme(instance)));
+    }
+
+    private int portOf(final InstanceInfo instance) {
+        boolean secure = isSecure(instance);
+        int port = secure ? instance.getSecurePort() : instance.getPort();
+        if (port > 0) {
+            return port;
         }
+        return secure ? 443 : 80;
+    }
+
+    /**
+     * The metadata chooses between HTTP and WebSocket, but it cannot name the protocol of a disabled port.
+     * Any other protocol is passed on as it is.
+     */
+    private String protocolOf(final InstanceInfo instance) {
+        String scheme = metadataScheme(instance);
+        if (HTTP_SCHEMES.contains(scheme)) {
+            return isSecure(instance) ? "https://" : "http://";
+        }
+        if (WEB_SOCKET_SCHEMES.contains(scheme)) {
+            return isSecure(instance) ? "wss://" : "ws://";
+        }
+        return instance.getMetadata().get("protocol");
+    }
+
+    /**
+     * The scheme of the protocol in the metadata, which may be written with or without "://", or an empty string.
+     */
+    private String metadataScheme(final InstanceInfo instance) {
+        String protocol = Objects.toString(instance.getMetadata().get("protocol"), "").trim().toLowerCase(Locale.ROOT);
+        return protocol.endsWith("://") ? protocol.substring(0, protocol.length() - 3) : protocol;
     }
 
     private String buildUpstreamJsonFromInstance(final InstanceInfo instanceInfo) {
         JsonObject upstreamJson = new JsonObject();
-        upstreamJson.addProperty("url", instanceInfo.getIPAddr() + ":" + instanceInfo.getPort());
+        upstreamJson.addProperty("url", addressOf(instanceInfo));
         upstreamJson.addProperty("weight", instanceInfo.getMetadata().get("weight"));
-        boolean secure = instanceInfo.isPortEnabled(InstanceInfo.PortType.SECURE);
-        String scheme = secure ? "https://" : "http://";
-        upstreamJson.addProperty("protocol", Optional.ofNullable(instanceInfo.getMetadata().get("protocol")).orElse(scheme));
+        upstreamJson.addProperty("protocol", protocolOf(instanceInfo));
         upstreamJson.addProperty("props", instanceInfo.getMetadata().get("props"));
         if (instanceInfo.getStatus() == InstanceInfo.InstanceStatus.UP) {
             upstreamJson.addProperty("status", 0);
@@ -241,20 +295,13 @@ public class EurekaInstanceRegisterRepository implements ShenyuInstanceRegisterR
         List<InstanceInfo> instances = eurekaClient.getInstancesByVipAddressAndAppName(null, selectKey, true);
         return instances.stream()
                 .map(i -> InstanceEntity.builder()
-                        .appName(i.getAppName()).host(i.getHostName()).port(i.getPort()).uri(getURI(i))
+                        .appName(i.getAppName()).host(i.getIPAddr()).port(portOf(i)).uri(getURI(i))
                         .build()
                 ).collect(Collectors.toList());
     }
 
     private URI getURI(final InstanceInfo instance) {
-        boolean secure = instance.isPortEnabled(InstanceInfo.PortType.SECURE);
-        String scheme = secure ? "https" : "http";
-        int port = instance.getPort();
-        if (port <= 0) {
-            port = secure ? 443 : 80;
-        }
-        String uri = String.format("%s://%s:%s", scheme, instance.getIPAddr(), port);
-        return URI.create(uri);
+        return URI.create((isSecure(instance) ? "https://" : "http://") + addressOf(instance));
     }
 
     @Override
@@ -264,6 +311,8 @@ public class EurekaInstanceRegisterRepository implements ShenyuInstanceRegisterR
                 scheduledFuture.cancel(true);
             }
             listenerThreadsMap.clear();
+            executorService.shutdownNow();
+            instanceListMap.clear();
             if (Objects.nonNull(eurekaClient)) {
                 eurekaClient.getApplicationInfoManager().setInstanceStatus(InstanceInfo.InstanceStatus.DOWN);
                 eurekaClient.shutdown();

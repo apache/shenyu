@@ -14,7 +14,7 @@ forbidden content, but it only inspects the request body, so it also applies to 
 ## How it works
 
 - The dictionary is the union of the words of the rule and of the redis set, compiled into an
-  [Aho-Corasick](../main/java/org/apache/shenyu/plugin/ai/sensitive/word/ac/AhoCorasick.java)
+  [Aho-Corasick](src/main/java/org/apache/shenyu/plugin/ai/sensitive/word/ac/AhoCorasick.java)
   automaton, which reports **every** matching word, including nested and overlapping ones, for
   example both `中国` and `中国银行` for the text `中国银行`.
 - The body is read with the shared `ServerWebExchangeUtils#rewriteRequestBody`, the whole path is

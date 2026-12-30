@@ -48,6 +48,75 @@ class JwtAgentMcpSecurityResolverTest {
     private final JwtAgentMcpSecurityResolver resolver = new JwtAgentMcpSecurityResolver("https://issuer.example", "mcp", null);
 
     @Test
+    void promptClaimsAreIndependentAndDenialsWin() {
+        Map<String, Object> claims = claims();
+        claims.put("tool_grants", List.of("summary"));
+        assertTrue(resolve(resolver, authenticated(claims)).getPromptGrants().isEmpty());
+        List<String> prompts = new ArrayList<>(List.of("summary", "first.summary"));
+        claims.put("prompt_grants", prompts);
+        claims.put("prompt_denies", List.of("summary"));
+        AgentMcpIdentity identity = resolve(resolver, authenticated(claims));
+        prompts.add("other");
+        assertEquals(Set.of("first.summary"), identity.getPromptGrants());
+        assertEquals(Set.of("summary"), identity.getPromptDenials());
+        assertEquals(Set.of("summary"), identity.getToolGrants());
+        assertThrows(UnsupportedOperationException.class, () -> identity.getPromptGrants().clear());
+        claims.put("prompt_grants", List.of("*"));
+        assertNull(resolve(resolver, authenticated(claims)));
+    }
+
+    @Test
+    void fullLengthNamespacedPromptGrantsRemainIndependentOfToolBounds() {
+        final String maxRemotePrompt = "s".repeat(48) + "." + "p".repeat(128);
+        final Map<String, Object> claims = claims();
+        claims.put("prompt_grants", List.of(maxRemotePrompt));
+        final AgentMcpIdentity granted = resolve(resolver, authenticated(claims));
+        assertEquals(Set.of(maxRemotePrompt), granted.getPromptGrants());
+
+        claims.put("prompt_denies", List.of(maxRemotePrompt));
+        final AgentMcpIdentity denied = resolve(resolver, authenticated(claims));
+        assertTrue(denied.getPromptGrants().isEmpty());
+        assertEquals(Set.of(maxRemotePrompt), denied.getPromptDenials());
+
+        claims.put("prompt_grants", List.of());
+        claims.put("prompt_denies", List.of());
+        assertTrue(resolve(resolver, authenticated(claims)).getPromptGrants().isEmpty());
+
+        claims.put("prompt_grants", List.of(maxRemotePrompt + "x"));
+        assertNull(resolve(resolver, authenticated(claims)));
+
+        claims.put("prompt_grants", List.of("s".repeat(49) + "." + "p".repeat(80)));
+        assertNull(resolve(resolver, authenticated(claims)));
+
+        claims.put("prompt_grants", List.of("p".repeat(129)));
+        assertNull(resolve(resolver, authenticated(claims)));
+
+        claims.put("prompt_grants", maxRemotePrompt);
+        assertNull(resolve(resolver, authenticated(claims)));
+
+        claims.remove("prompt_grants");
+        claims.remove("prompt_denies");
+        claims.put("tool_grants", List.of(maxRemotePrompt));
+        assertNull(resolve(resolver, authenticated(claims)));
+    }
+
+    @Test
+    void promptGrantsRespectMaximumPermittedCount() {
+        final List<String> maxAllowed = new ArrayList<>();
+        for (int i = 0; i < 32; i++) {
+            maxAllowed.add("prompt" + i);
+        }
+        final Map<String, Object> claims = claims();
+        claims.put("prompt_grants", maxAllowed);
+        assertEquals(32, resolve(resolver, authenticated(claims)).getPromptGrants().size());
+
+        final List<String> tooMany = new ArrayList<>(maxAllowed);
+        tooMany.add("prompt32");
+        claims.put("prompt_grants", tooMany);
+        assertNull(resolve(resolver, authenticated(claims)));
+    }
+
+    @Test
     void mapsVerifiedClaimsWithDenyPrecedenceAndImmutableSnapshots() {
         List<String> grants = new ArrayList<>(List.of("read", "orders.lookup"));
         Map<String, Object> claims = claims();

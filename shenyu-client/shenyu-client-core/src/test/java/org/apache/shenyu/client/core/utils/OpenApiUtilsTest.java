@@ -29,20 +29,78 @@ import org.junit.jupiter.api.Test;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.lessThan;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
 public class OpenApiUtilsTest {
+
+    @Test
+    void testParseReturnTypeDateUsesOpenApiStringType() throws Exception {
+        Method method = DubboTestService.class.getMethod("updatedAt");
+        ResponseType returnType = OpenApiUtils.parseReturnType(method);
+        assertThat(returnType.getType(), is("string"));
+    }
+
+    @Test
+    void testParseReturnTypeRawCollectionUsesArrayType() throws Exception {
+        Method method = DubboTestService.class.getMethod("rawIds");
+        ResponseType returnType = OpenApiUtils.parseReturnType(method);
+        assertThat(returnType.getType(), is("array"));
+        assertThat(returnType.getRefs(), nullValue());
+    }
+
+    @Test
+    void testParseReturnTypeEndsWhereATypeVariableResolvesToItself() throws Exception {
+        Method method = LinkedNodeService.class.getMethod("linkedNode");
+        ResponseType returnType = OpenApiUtils.parseReturnType(method);
+
+        assertThat(returnType.getType(), is("object"));
+        assertThat(field(returnType, "value").getType(), is("string"));
+        assertThat(field(returnType, "name").getType(), is("string"));
+        // like every recursive structure, the chain of nodes ends with an object that has no fields
+        assertThat(linksUntilTheEnd(returnType), is(6));
+    }
+
+    @Test
+    void testGenerateRpcRequestDocParametersEndsWhereABoundNamesTheVariable() throws Exception {
+        Method method = MenuTreeService.class.getMethod("move", MenuTree.class);
+        List<Parameter> parameters = OpenApiUtils.generateRpcRequestDocParameters(method);
+
+        assertThat(parameters, hasSize(1));
+        Parameter parameter = parameters.get(0);
+        assertThat(parameter.getType(), is("object"));
+        assertThat(parameter.getRefs().stream().filter(ref -> "parent".equals(ref.getName())).findFirst().orElseThrow().getType(), is("object"));
+        assertThat(parameter.getRefs().stream().filter(ref -> "children".equals(ref.getName())).findFirst().orElseThrow().getType(), is("array"));
+        assertThat(parameter.getRefs().stream().filter(ref -> "label".equals(ref.getName())).findFirst().orElseThrow().getType(), is("string"));
+    }
+
+    private static ResponseType field(final ResponseType type, final String name) {
+        return type.getRefs().stream().filter(ref -> name.equals(ref.getName())).findFirst().orElseThrow();
+    }
+
+    private static int linksUntilTheEnd(final ResponseType root) {
+        int links = 0;
+        ResponseType node = root;
+        while (Objects.nonNull(node.getRefs())) {
+            node = field(node, "next");
+            links++;
+            assertThat(links, lessThan(100));
+        }
+        return links;
+    }
 
     @Test
     void testGenerateRpcDocumentResponse() throws Exception {
@@ -218,6 +276,34 @@ public class OpenApiUtilsTest {
         assertThat(params.get(0).getName(), is("name"));
         assertThat(params.get(0).getType(), is("string"));
         assertThat(params.get(0).isRequired(), is(true));
+    }
+
+    @Test
+    void testRequestParamsWithDefaultsAreOptional() throws Exception {
+        Method method = SpringMvcController.class.getMethod("search", String.class, int.class);
+        List<Parameter> params = OpenApiUtils.generateRequestDocParameters("/test/search", method);
+        assertThat(params, hasSize(2));
+        assertThat(params.get(0).isRequired(), is(false));
+        assertThat(params.get(1).isRequired(), is(false));
+    }
+
+    @Test
+    void testUnnamedRequestParamAndPartUseCompiledParameterNames() throws Exception {
+        Method method = SpringMvcController.class.getMethod("unnamed", String.class, String.class);
+        List<Parameter> params = OpenApiUtils.generateRequestDocParameters("/test/unnamed", method);
+        assertThat(params, hasSize(2));
+        assertThat(params.get(0).getName(), is("userName"));
+        assertThat(params.get(1).getName(), is("file"));
+        assertThat(params.get(0).getIn(), is("query"));
+        assertThat(params.get(1).getIn(), is("query"));
+    }
+
+    @Test
+    void testExplicitRequestParamNameWinsOverCompiledParameterName() throws Exception {
+        Method method = SpringMvcController.class.getMethod("explicitName", String.class);
+        List<Parameter> params = OpenApiUtils.generateRequestDocParameters("/test/explicit", method);
+        assertThat(params, hasSize(1));
+        assertThat(params.get(0).getName(), is("alias"));
     }
 
     @Test
@@ -455,6 +541,15 @@ public class OpenApiUtilsTest {
         public List<DubboTest> findAll() {
             return null;
         }
+
+        public java.util.Date updatedAt() {
+            return null;
+        }
+
+        @SuppressWarnings("rawtypes")
+        public java.util.List rawIds() {
+            return null;
+        }
     }
 
     @RestController
@@ -466,6 +561,12 @@ public class OpenApiUtilsTest {
             return "";
         }
 
+        @RequestMapping("/search")
+        public String search(@RequestParam(value = "q", defaultValue = "") final String query,
+                             @RequestParam(name = "limit", defaultValue = "25") final int limit) {
+            return "";
+        }
+
         @RequestMapping("/{id}")
         public String getByPath(@PathVariable("id") final String id) {
             return "";
@@ -473,6 +574,16 @@ public class OpenApiUtilsTest {
 
         @RequestMapping("/{id}/detail")
         public String getByPathWithQuery(@PathVariable("id") final String id, @RequestParam("name") final String name) {
+            return "";
+        }
+
+        @RequestMapping("/unnamed")
+        public String unnamed(@RequestParam final String userName, @RequestPart final String file) {
+            return "";
+        }
+
+        @RequestMapping("/explicit")
+        public String explicitName(@RequestParam(name = "alias") final String userName) {
             return "";
         }
     }
@@ -567,6 +678,46 @@ public class OpenApiUtilsTest {
         }
 
         public void deleteById(final String id) {
+        }
+    }
+
+    /**
+     * A node which is linked to nodes of the same element type. Its type variable resolves to itself.
+     */
+    public static class LinkedNode<T> {
+
+        private T value;
+
+        private LinkedNode<T> next;
+
+        private String name;
+    }
+
+    public static class LinkedNodeService {
+
+        public LinkedNode<String> linkedNode() {
+            return null;
+        }
+    }
+
+    /**
+     * A tree whose nodes are of the type of the subclass, as a menu or a region tree is.
+     */
+    public static class BaseTree<T extends BaseTree<T>> {
+
+        private T parent;
+
+        private List<T> children;
+    }
+
+    public static class MenuTree extends BaseTree<MenuTree> {
+
+        private String label;
+    }
+
+    public static class MenuTreeService {
+
+        public void move(final MenuTree node) {
         }
     }
 }

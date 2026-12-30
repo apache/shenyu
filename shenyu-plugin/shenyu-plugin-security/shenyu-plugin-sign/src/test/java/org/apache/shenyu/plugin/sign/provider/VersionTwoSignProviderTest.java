@@ -56,6 +56,33 @@ final class VersionTwoSignProviderTest {
         assertEquals(sign(PARAMETERS + "/api/orders" + requestBody), actual);
     }
 
+    @Test
+    void testGenerateSignUsesRawQuery() {
+        SignParameters signParameters = createSignParameters(URI.create("https://example.com/api/orders?name=a%2Bb"));
+
+        String actual = signProvider.generateSign(SIGN_KEY, signParameters);
+
+        assertEquals(sign(PARAMETERS + "/api/orders?name=a%2Bb"), actual);
+    }
+
+    @Test
+    void testGenerateSignUsesRawPathAndRawQuery() {
+        SignParameters signParameters = createSignParameters(URI.create("https://example.com/api/my%20orders?redirect=https%3A%2F%2Fexample.com%2Fcb"));
+
+        String actual = signProvider.generateSign(SIGN_KEY, signParameters);
+
+        assertEquals(sign(PARAMETERS + "/api/my%20orders?redirect=https%3A%2F%2Fexample.com%2Fcb"), actual);
+    }
+
+    @Test
+    void testGenerateSignWithEmptyQuerySignsPathOnly() {
+        SignParameters signParameters = createSignParameters(URI.create("https://example.com/api/orders?"));
+
+        String actual = signProvider.generateSign(SIGN_KEY, signParameters);
+
+        assertEquals(sign(PARAMETERS + "/api/orders"), actual);
+    }
+
     private SignParameters createSignParameters(final URI uri) {
         SignParameters signParameters = new SignParameters(VERSION_2, "app-key", "1700000000000",
                 "signature", uri, SignUtils.SIGN_MD5);

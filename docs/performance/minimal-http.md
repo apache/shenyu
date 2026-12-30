@@ -20,6 +20,9 @@ The opt-in `shenyu-bootstrap-http` assembly addresses [#7649](https://github.com
 The default reactor, `shenyu-bootstrap`, existing full archives and their Docker build remain unchanged.
 No integration is removed from the main repository by this assembly.
 
+See the [2026-12-08 Linux ARM64 comparison](results/minimal-http-2026-12-08/README.md)
+for same-revision Docker packaging, paired load measurements and their limits.
+
 See the [2026-10-15 local comparison](results/minimal-http-2026-10-15/README.md)
 for historical, relative-only same-host observations, dependency inventories and
 remaining validation. The Windows/JDK 21 timings, throughput and resource values
@@ -202,18 +205,31 @@ capacity at each offered rate. Both CPU/RSS and p50/p95/p99, successful throughp
 body/status errors and dropped iterations are retained. JFR capture starts before
 warmup and includes all measured rates equally. Raw k6 samples, summaries, process
 commands/counters, gateway logs, JFR files and `report.json` remain in the output folder.
+Each load repetition records its `warmup` result. Warmup requires passing the
+same k6 thresholds for response errors, p99 latency, and dropped iterations as
+a measured load. If any threshold fails, that repetition skips all measured
+rates and leaves its `loads` array empty. Other repetitions continue. If every
+warmup for an assembly fails, the final summary reports that it has no
+steady-state capacity measurements, and `report.json` retains the warmup results.
 The output directory must be new, preventing accidental evidence replacement.
 `successful_rps` divides successful responses by k6's actual `testRunDurationMs`,
 including graceful-stop completion time, rather than only the configured arrival
 window. Both `offered_duration_s` and `measurement_duration_s` are recorded so late
-completions cannot silently inflate throughput. k6 exit 99 retains a completed
-threshold-failing point for the sweep; other nonzero exits abort the harness and
-must not be interpreted as gateway saturation. Missing or invalid counters and
-measurement durations also fail instead of becoming zero-valued evidence.
+completions cannot silently inflate throughput. The measured duration must fit
+the offered window plus the configured five-second graceful stop, with a
+one-second tolerance at either end for scheduler and reporting jitter. Points
+outside that window retain their metrics with `measurement_valid` and
+`thresholds_passed` both set to `false`. The report also records the harness's
+monotonic elapsed time as `load_process_elapsed_s` for comparison with the
+k6-reported duration. The final summary counts excluded direct and measured
+capacity points. k6 exit 99 retains a completed
+threshold-failing point for the sweep. Other nonzero exits abort the harness.
+Missing or invalid counters and measurement durations fail validation.
 
-Use only rates whose direct control passes when comparing gateway capacity. A point
-passes the default limits when p99 is below 100 ms, response errors are below 0.1%, and
-no iterations are dropped. Increase `--rates` until a failure brackets sustainable
+Use only rates whose direct control passes when comparing gateway capacity.
+`thresholds_passed` is true when the measured duration is inside the valid window,
+p99 is below the configured limit (100 ms by default), response errors are below
+0.1%, and no iterations are dropped. Increase `--rates` until a failure brackets sustainable
 capacity; if every rate passes, report the highest tested sustainable rate, not a
 measured maximum. Compare equal successful throughput separately from capacity limits.
 Report repetition ranges and variability; a smaller image does not establish higher QPS.

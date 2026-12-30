@@ -72,9 +72,15 @@ final class AiProxyFailureMapper {
     private static AiProxyFailureResponse mapProxyFailure(final AiProxyException failure) {
         HttpStatus status = switch (failure.getKind()) {
             case REQUEST -> HttpStatus.BAD_REQUEST;
+            case ACCESS_DENIED -> HttpStatus.FORBIDDEN;
+            case ROUTE_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE;
             case PROVIDER, TRANSPORT, PROTOCOL, CONTENT -> HttpStatus.BAD_GATEWAY;
             // admission rejection happens before any upstream call: 429 with no retry burn
             case ADMISSION -> HttpStatus.TOO_MANY_REQUESTS;
+            // A local refusal keeps the status the gateway reported for that request or
+            // destination before the refusal became knowable.
+            case LOCAL_REQUEST_REJECTION -> HttpStatus.INTERNAL_SERVER_ERROR;
+            case LOCAL_DESTINATION_REJECTION -> HttpStatus.BAD_GATEWAY;
         };
         return response(status);
     }

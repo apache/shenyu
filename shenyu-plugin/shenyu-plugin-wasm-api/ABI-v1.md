@@ -1,11 +1,12 @@
 # ShenYu WASM host ABI, version 1
 
 This is the versioned contract for `shenyu-plugin-wasm-api` and
-`shenyu-plugin-wasm-base` in ShenYu `2.7.2-SNAPSHOT` with Java 17 and Chicory
+`shenyu-plugin-wasm-base` in ShenYu `2.7.3-SNAPSHOT` with Java 17 and Chicory
 1.7.3. **Host ABI v1** names the existing transport and lifecycle contract;
 **reference request profile v1** below names one concrete serialization and
-error-code policy. They are separate contracts: the abstract runtime does not
-serialize HTTP exchanges or configuration DTOs automatically.
+error-code policy. The [default JSON bridge](../shenyu-plugin-wasm-base/README.md) has its own
+serialization and result format. The reference plugin selects the binary
+profile by supplying a custom host initializer.
 
 ## Loading and initialization
 
@@ -17,16 +18,19 @@ gateway; register its `PluginDataHandler` bean if configuration hooks are needed
 The resource name is the concrete Java class's fully qualified binary name plus
 `.wasm`, at the classpath root. For a nested class the name contains `$`, not a
 package directory or a dot between enclosing and nested names. Each loader owns
-one Chicory instance and its linear memory. It tries the runtime compiler first
-and falls back to the interpreter when compilation/instantiation fails.
+a pool of Chicory instances, by default the smaller of the available processor
+count and eight. Each exported call leases one instance exclusively, including
+its linear memory and host callbacks. The loader tries the runtime compiler
+first and can fall back to the interpreter during setup.
 
 The loader registers `wasi_snapshot_preview1` imports, then the `shenyu` imports,
 and instantiates with automatic start disabled. If `_initialize: () -> ()` is
-exported, it is called once during construction (needed by the TinyGo fixtures).
-Neither `_start` nor `main` is called. Linear memory must be available. An absent
-resource or unavailable memory prevents initialization; malformed modules,
-unresolved imports, invalid export types and initialization traps propagate as
-initialization failures rather than being treated as missing optional hooks.
+exported, it runs once per instance, including replacements. Neither `_start`
+nor `main` is called. Modules without linear memory can load and execute.
+`getMemory()` throws `IllegalStateException` if the current module has no
+memory or the calling thread has no bound instance. A missing resource,
+malformed module, unresolved import or initialization trap fails setup.
+A matching export of the wrong kind fails when the loader looks it up.
 
 WASI stdout/stderr are attached to the Java process. Environment, arguments and
 filesystem access are not inherited. The loader overrides `proc_exit(i32)`:
@@ -128,13 +132,14 @@ The gateway's `before`/`after` calls surround construction of the plugin's
 reactive publisher, not completion of the asynchronous HTTP response. Guests
 must not use `after` as an asynchronous response-completion hook.
 
-A concurrent argument map does not make a Chicory instance or its linear memory
-safe for overlapping calls. Serialize access to a shared instance, including
-its callbacks and result copying, or use isolated instances. The reference
-plugin serializes synchronous guest execution and stores its copied decision on
-the exchange; its data handler serializes all six configuration operations.
-The abstract libraries do not provide scheduling, pooling, execution deadlines
-or automatic retries.
+A lease ends when the guest returns or throws. A subsequent call can use a
+different instance, so keep copied results on the exchange and synchronize any
+shared Java state. The default lease wait is 30 seconds. Optional
+[execution deadlines and memory budgets](../../docs/wasm-execution-limits.md)
+apply per loader. With an export deadline, the deadline includes queue and
+lease waits. A timed-out worker keeps its slot until it exits. The next lease
+of a cancelled or trapped instance under this deadline creates a replacement.
+The loader does not retry failed exports.
 
 ## Reference request profile v1
 
@@ -202,7 +207,7 @@ The configuration guest acknowledges the unchanged JSON through `put_result`,
 prefixed with an i32 event: `0` plugin update, `1` selector update, `2` rule update,
 `3` plugin delete, `4` selector delete, `5` rule delete. Tests compare the actual
 guest acknowledgement with the sent DTO and then verify subsequent HTTP behavior.
-The handler and request guest are separate instances; the Java matching cache
+The handler and request plugin have separate pools. The Java matching cache
 delivers the latest matched handles to the request guest. This profile does not
 promise stable DTO JSON across future ShenYu versions.
 

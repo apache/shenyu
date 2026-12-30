@@ -17,12 +17,15 @@
 
 package org.apache.shenyu.plugin.mqtt.handler;
 
+import com.google.gson.JsonSyntaxException;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.protocol.mqtt.MqttBootstrapServer;
 import org.apache.shenyu.protocol.mqtt.MqttServerConfiguration;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.Objects;
 
@@ -31,18 +34,34 @@ import java.util.Objects;
  */
 public class MqttPluginDataHandler implements PluginDataHandler {
 
+    private static final Logger LOG = LoggerFactory.getLogger(MqttPluginDataHandler.class);
+
     private final MqttBootstrapServer server = new MqttBootstrapServer();
 
     private MqttServerConfiguration runningConfiguration;
 
     @Override
     public synchronized void handlerPlugin(final PluginData pluginData) {
-        if (!pluginData.getEnabled()) {
+        // an unset enabled flag behaves like disabled, and a blank config parses to null:
+        // both are skipped instead of throwing (see the grpc handler's guards)
+        if (Objects.isNull(pluginData) || !Boolean.TRUE.equals(pluginData.getEnabled())) {
             server.shutdown();
             runningConfiguration = null;
             return;
         }
-        MqttServerConfiguration configuration = GsonUtils.getInstance().fromJson(pluginData.getConfig(), MqttServerConfiguration.class);
+        MqttServerConfiguration configuration;
+        try {
+            configuration = GsonUtils.getInstance().fromJson(pluginData.getConfig(), MqttServerConfiguration.class);
+        } catch (JsonSyntaxException ex) {
+            // a syntactically invalid config cannot be applied; keep serving the previous
+            // one and tell the operator, instead of failing the sync (or the startup)
+            LOG.warn("mqtt plugin config is not valid JSON, keeping the previous configuration for plugin: {}", pluginNamed(), ex);
+            return;
+        }
+        if (Objects.isNull(configuration)) {
+            LOG.warn("mqtt plugin config is blank, keeping the previous configuration for plugin: {}", pluginNamed());
+            return;
+        }
         if (configuration.hasSameRuntimeSettings(runningConfiguration) && server.isRunning()) {
             return;
         }

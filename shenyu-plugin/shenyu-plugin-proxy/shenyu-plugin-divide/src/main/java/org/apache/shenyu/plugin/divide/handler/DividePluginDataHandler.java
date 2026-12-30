@@ -17,22 +17,37 @@
 
 package org.apache.shenyu.plugin.divide.handler;
 
+import com.google.common.collect.ForwardingMap;
+import org.apache.shenyu.common.config.contract.ConfigurationContractRegistry;
+import org.apache.shenyu.common.config.contract.ConfigurationScope;
+import org.apache.shenyu.common.config.contract.ConfigurationValidation;
+import org.apache.shenyu.common.config.contract.ConfigurationValidationException;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.dto.convert.rule.canary.CanaryConfig;
 import org.apache.shenyu.common.dto.convert.rule.canary.CanaryConfigValidator;
 import org.apache.shenyu.common.dto.convert.rule.impl.DivideRuleHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
+import org.apache.shenyu.plugin.base.cache.BaseDataCache;
 import org.apache.shenyu.plugin.base.cache.CommonHandleCache;
+import org.apache.shenyu.plugin.base.cache.DivideEligibilityEvidence;
 import org.apache.shenyu.plugin.base.cache.MetaDataCache;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.condition.data.ParameterDataFactory;
 import org.apache.shenyu.plugin.base.condition.judge.PredicateJudgeFactory;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.base.utils.BeanHolder;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
+import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
+import org.apache.shenyu.plugin.divide.DivideProfileRoutes;
 
+import java.io.Serial;
+import java.io.Serializable;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -44,11 +59,74 @@ public class DividePluginDataHandler implements PluginDataHandler {
     
     public static final Supplier<CommonHandleCache<String, DivideRuleHandle>> CACHED_HANDLE = new BeanHolder<>(CommonHandleCache::new);
     
+    private final DivideEligibilityEvidence evidence;
+
+    private final DivideProfileRoutes profileRoutes;
+
+    private final UpstreamCircuitBreaker circuitBreaker;
+
+    public DividePluginDataHandler() {
+        this(null, UpstreamCircuitBreaker.getInstance());
+    }
+
+    public DividePluginDataHandler(final DivideEligibilityEvidence evidence) {
+        this(evidence, Objects.isNull(evidence) ? UpstreamCircuitBreaker.getInstance() : evidence.getBreaker());
+    }
+
+    /**
+     * Create a handler bound to the gateway's breaker so selector deletion can retire
+     * the breaker state that belongs to the deleted selector.
+     *
+     * @param evidence optional diagnostic store
+     * @param circuitBreaker the gateway's upstream circuit breaker
+     */
+    public DividePluginDataHandler(final DivideEligibilityEvidence evidence, final UpstreamCircuitBreaker circuitBreaker) {
+        this(evidence, DivideProfileRoutes.DEFAULT, circuitBreaker);
+    }
+
+    /**
+     * Create a handler sharing the Divide plugin's routing policy and breaker.
+     *
+     * @param evidence optional diagnostic store
+     * @param profileRoutes namespace profile policy
+     * @param circuitBreaker the gateway's upstream circuit breaker
+     */
+    public DividePluginDataHandler(final DivideEligibilityEvidence evidence, final DivideProfileRoutes profileRoutes, final UpstreamCircuitBreaker circuitBreaker) {
+        this.evidence = evidence;
+        this.profileRoutes = Objects.requireNonNull(profileRoutes);
+        this.circuitBreaker = Objects.requireNonNull(circuitBreaker);
+    }
+
+    @Override
+    public void handlerPlugin(final PluginData pluginData) {
+        profileRoutes.update(pluginData);
+    }
+
+    @Override
+    public void removePlugin(final PluginData pluginData) {
+        profileRoutes.remove(pluginData);
+    }
+
+    /**
+     * Resolve the immutable retry partition for the labels actually selected by Divide.
+     *
+     * @param selectorId matched selector
+     * @param labels selected labels, including a possible Stable fallback
+     * @return a reusable partition, or a snapshot of labels supplied or changed at runtime
+     */
+    public static UpstreamRoutingContext routingContext(final String selectorId, final Map<String, String> labels) {
+        if (labels instanceof SyncedLabels synced && synced.context.matches(selectorId, synced.delegate())) {
+            return synced.context;
+        }
+        return new UpstreamRoutingContext(selectorId, labels);
+    }
+
     @Override
     public void handlerSelector(final SelectorData selectorData) {
         if (Objects.isNull(selectorData) || Objects.isNull(selectorData.getId())) {
             return;
         }
+        profileRoutes.registerSelector(selectorData.getId());
         // the update is also need to clean, but there is no way to
         // distinguish between crate and update, so it is always clean
         MetaDataCache.getInstance().clean();
@@ -59,36 +137,82 @@ public class DividePluginDataHandler implements PluginDataHandler {
 
     @Override
     public void removeSelector(final SelectorData selectorData) {
-        UpstreamCacheManager.getInstance().removeLabelSubsets(selectorData.getId());
-        UpstreamCacheManager.getInstance().removeByKey(selectorData.getId());
+        String selector = selectorData.getId();
+        profileRoutes.removeSelector(selector);
+        UpstreamCacheManager.getInstance().removeLabelSubsets(selector);
+        if (Objects.isNull(evidence)) {
+            UpstreamCacheManager.getInstance().removeByKey(selector);
+        } else {
+            evidence.apply(null, selector, List.of(), () -> UpstreamCacheManager.getInstance().removeByKey(selector));
+        }
+        circuitBreaker.resetSelector(selector);
         MetaDataCache.getInstance().clean();
-        CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE));
+        CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(selector, Constants.DEFAULT_RULE));
     }
 
     @Override
-    public void handlerRule(final RuleData ruleData) {
+    public synchronized void handlerRule(final RuleData ruleData) {
+        String previous = profileRoutes.movedFrom(ruleData);
+        if (Objects.nonNull(previous)) {
+            RuleData old = RuleData.builder().id(ruleData.getId()).selectorId(previous).pluginName(ruleData.getPluginName()).build();
+            // A delta upserts the new selector bucket only. Retire the old matcher, handle and label owner together.
+            DivideRuleHandle retained = CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(old));
+            BaseDataCache.getInstance().removeRuleData(old);
+            removeRule(old);
+            if (Objects.isNull(ruleData.getHandle())) {
+                if (Objects.isNull(retained) || Objects.isNull(retained.getCanary()) || !retained.getCanary().isEnabled()) {
+                    profileRoutes.ruleChanged(ruleData, true);
+                } else {
+                    applyRule(ruleData, retained);
+                }
+                return;
+            }
+        }
         Optional.ofNullable(ruleData.getHandle()).ifPresent(s -> {
-            DivideRuleHandle divideRuleHandle = CanaryConfigValidator.parseHandle(s);
-            if (Objects.nonNull(divideRuleHandle.getCanary())) {
-                CanaryConfigValidator.validateExtensions(divideRuleHandle.getCanary(),
-                        ParameterDataFactory::newInstance, PredicateJudgeFactory::newInstance);
+            DivideRuleHandle divideRuleHandle;
+            try {
+                ConfigurationValidation validation = ConfigurationContractRegistry.shared().validate("divide", ConfigurationScope.RULE, "1", s);
+                if (validation.status() == ConfigurationValidation.Status.INVALID) {
+                    throw new ConfigurationValidationException(validation);
+                }
+                divideRuleHandle = s.isBlank() ? DivideRuleHandle.newInstance() : CanaryConfigValidator.parseHandle(s);
+                if (Objects.nonNull(divideRuleHandle.getCanary())) {
+                    try {
+                        CanaryConfigValidator.validateExtensions(divideRuleHandle.getCanary(),
+                                ParameterDataFactory::newInstance, PredicateJudgeFactory::newInstance);
+                    } catch (RuntimeException error) {
+                        throw ConfigurationValidationException.bindingUnavailable("divide", ConfigurationScope.RULE, "canary");
+                    }
+                }
+            } catch (IllegalArgumentException ex) {
+                profileRoutes.ruleChanged(ruleData, true);
+                throw ex;
             }
-            String key = CacheKeyUtils.INST.getKey(ruleData);
-            if (Objects.nonNull(divideRuleHandle.getCanary())) {
-                UpstreamCacheManager.getInstance().registerLabelSubsets(ruleData.getSelectorId(), key,
-                        List.of(divideRuleHandle.getCanary().getStableLabels(), divideRuleHandle.getCanary().getCanaryLabels()));
-            } else {
-                UpstreamCacheManager.getInstance().unregisterLabelSubsets(ruleData.getSelectorId(), key);
-            }
-            CACHED_HANDLE.get().cachedHandle(key, divideRuleHandle);
-            // the update is also need to clean, but there is no way to
-            // distinguish between crate and update, so it is always clean
-            MetaDataCache.getInstance().clean();
+            applyRule(ruleData, divideRuleHandle);
         });
     }
 
+    private void applyRule(final RuleData ruleData, final DivideRuleHandle divideRuleHandle) {
+        CanaryConfig config = divideRuleHandle.getCanary();
+        profileRoutes.ruleChanged(ruleData, Objects.nonNull(config) && config.isEnabled());
+        String key = CacheKeyUtils.INST.getKey(ruleData);
+        if (Objects.nonNull(config)) {
+            String selectorId = ruleData.getSelectorId();
+            UpstreamCacheManager.getInstance().registerLabelSubsets(selectorId, key, List.of(config.getStableLabels(), config.getCanaryLabels()));
+            config.setStableLabels(new SyncedLabels(selectorId, config.getStableLabels()));
+            config.setCanaryLabels(new SyncedLabels(selectorId, config.getCanaryLabels()));
+        } else {
+            UpstreamCacheManager.getInstance().unregisterLabelSubsets(ruleData.getSelectorId(), key);
+        }
+        CACHED_HANDLE.get().cachedHandle(key, divideRuleHandle);
+        // the update is also need to clean, but there is no way to
+        // distinguish between crate and update, so it is always clean
+        MetaDataCache.getInstance().clean();
+    }
+
     @Override
-    public void removeRule(final RuleData ruleData) {
+    public synchronized void removeRule(final RuleData ruleData) {
+        profileRoutes.ruleChanged(ruleData, false);
         String key = CacheKeyUtils.INST.getKey(ruleData);
         UpstreamCacheManager.getInstance().unregisterLabelSubsets(ruleData.getSelectorId(), key);
         CACHED_HANDLE.get().removeHandle(key);
@@ -100,4 +224,31 @@ public class DividePluginDataHandler implements PluginDataHandler {
         return PluginEnum.DIVIDE.getName();
     }
 
+    // Keep the prepared snapshot on the rule itself. Custom decision services still see
+    // a mutable Map, including its live entry/key/value views. The snapshot never holds that map.
+    private static final class SyncedLabels extends ForwardingMap<String, String> implements Serializable {
+
+        @Serial
+        private static final long serialVersionUID = 1L;
+
+        private final Map<String, String> labels;
+
+        private final UpstreamRoutingContext context;
+
+        private SyncedLabels(final String selectorId, final Map<String, String> labels) {
+            // A sync delta may move an existing handle to another selector without replacing its labels.
+            this.labels = labels instanceof SyncedLabels synced ? synced.delegate() : labels;
+            this.context = new UpstreamRoutingContext(selectorId, this.labels);
+        }
+
+        @Serial
+        private Object writeReplace() {
+            return labels;
+        }
+
+        @Override
+        protected Map<String, String> delegate() {
+            return labels;
+        }
+    }
 }

@@ -25,6 +25,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.failure.AiStatusFailur
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.failure.AiStatusFailureClassifier;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.failure.AiUpstreamStatusException;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiAttemptOutcome.Decision;
+import org.springframework.http.HttpStatus;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
@@ -56,6 +57,9 @@ public final class AiStatusOutcomeResolver {
 
     public Mono<AiAttemptOutcome> resolve(final AiUpstreamResponse response, final AiAttemptPlan plan,
                                           final int currentAttempt) {
+        if (response.getStatusCode() == HttpStatus.TOO_MANY_REQUESTS.value() && Objects.nonNull(plan.execution().lifecycle().routedCall())) {
+            plan.execution().lifecycle().routedCall().throttled(AiProxyRetryPolicy.retryAfter(response.getHeaders(), retrySettings));
+        }
         if (plan.phase() == AiProxyAttemptEvent.Phase.REPAIR) {
             return response.getBody().then(Mono.error(
                     new AiUpstreamStatusException(response.getStatusCode())));
@@ -66,7 +70,7 @@ public final class AiStatusOutcomeResolver {
 
     private Optional<AiCredentialFailureDetector.DetectionTarget> credentialTarget(final AiAttemptPlan plan) {
         if (plan.phase() != AiProxyAttemptEvent.Phase.PRIMARY
-                || plan.execution().response().emitted().get() || plan.fallback().isEmpty()) {
+                || plan.execution().response().emitted().get() || plan.availableFallback().isEmpty()) {
             return Optional.empty();
         }
         return Optional.of(new AiCredentialFailureDetector.DetectionTarget(
@@ -95,10 +99,11 @@ public final class AiStatusOutcomeResolver {
     private AiProxyRetryPolicy.FailureContext failureContext(final AiStatusFailure failure,
                                                               final AiAttemptPlan plan) {
         AiUpstreamResponse response = failure.response();
+        Optional<AiAttemptPlan.FallbackPlan> fallback = plan.availableFallback();
         return new AiProxyRetryPolicy.FailureContext(
-                null, response.getStatusCode(), response.getHeaders(), plan.retryBudget().remaining(),
-                plan.fallback().isPresent(), plan.prepared().conservativeReplaySafe(), plan.prepared().operation(),
-                retrySettings, plan.prepared().providerDeclaredReplaySafe(), fallbackProviderDeclaredReplaySafe(plan),
+                null, response.getStatusCode(), response.getHeaders(), plan.availableRetries(),
+                fallback.isPresent(), plan.prepared().conservativeReplaySafe(), plan.prepared().operation(),
+                retrySettings, plan.prepared().providerDeclaredReplaySafe(), fallback.map(AiAttemptPlan.FallbackPlan::providerDeclaredReplaySafe).orElse(false),
                 failure.credentialFailure());
     }
 
@@ -109,9 +114,5 @@ public final class AiStatusOutcomeResolver {
                 eventEmitter.emit(plan.execution().lifecycle().invocationId(), currentAttempt, plan.phase(),
                         AiProxyAttemptEvent.Reason.CREDENTIAL_FAILURE, null));
         return new AiUpstreamResponse(response.getStatusCode(), response.getHeaders(), observedBody);
-    }
-
-    private static boolean fallbackProviderDeclaredReplaySafe(final AiAttemptPlan plan) {
-        return plan.fallback().map(AiAttemptPlan.FallbackPlan::providerDeclaredReplaySafe).orElse(false);
     }
 }

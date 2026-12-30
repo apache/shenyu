@@ -19,6 +19,11 @@ package org.apache.shenyu.admin.service.impl;
 
 import org.apache.shenyu.admin.aspect.annotation.Pageable;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.ObjectReader;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 import org.apache.commons.collections4.CollectionUtils;
@@ -49,6 +54,7 @@ import org.apache.shenyu.admin.model.vo.AppAuthVO;
 import org.apache.shenyu.admin.model.vo.AuthParamVO;
 import org.apache.shenyu.admin.model.vo.AuthPathVO;
 import org.apache.shenyu.admin.service.AppAuthService;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.transfer.AppAuthTransfer;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.AdminConstants;
@@ -68,6 +74,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -83,6 +90,11 @@ public class AppAuthServiceImpl implements AppAuthService {
 
     private static final Logger LOG = LoggerFactory.getLogger(AppAuthServiceImpl.class);
 
+    private static final String EDIT_PERMISSION = "system:authen:edit";
+
+    private static final ObjectReader STRICT_JSON_READER = new ObjectMapper().reader()
+            .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+
     private final AppAuthMapper appAuthMapper;
 
     private final ApplicationEventPublisher eventPublisher;
@@ -93,16 +105,20 @@ public class AppAuthServiceImpl implements AppAuthService {
 
     private final AppAuthRequestMapper appAuthRequestMapper;
 
+    private final NamespacePermissionResolver namespacePermissionResolver;
+
     public AppAuthServiceImpl(final AppAuthMapper appAuthMapper,
                               final ApplicationEventPublisher eventPublisher,
                               final AuthParamMapper authParamMapper,
                               final AuthPathMapper authPathMapper,
-                              final AppAuthRequestMapper appAuthRequestMapper) {
+                              final AppAuthRequestMapper appAuthRequestMapper,
+                              final NamespacePermissionResolver namespacePermissionResolver) {
         this.appAuthMapper = appAuthMapper;
         this.eventPublisher = eventPublisher;
         this.authParamMapper = authParamMapper;
         this.authPathMapper = authPathMapper;
         this.appAuthRequestMapper = appAuthRequestMapper;
+        this.namespacePermissionResolver = namespacePermissionResolver;
     }
 
     @Override
@@ -135,8 +151,10 @@ public class AppAuthServiceImpl implements AppAuthService {
 
         // save authPath
         if (Boolean.TRUE.equals(appAuthDO.getOpen())) {
+            // auth_path has no unique key, so write each requested path once
             List<AuthPathDO> collect = authApplyDTO.getPathList()
                     .stream()
+                    .distinct()
                     .map(path -> AuthPathDO.create(path, appAuthDO.getId(), authApplyDTO.getAppName()))
                     .collect(Collectors.toList());
             authPathMapper.batchSave(collect);
@@ -162,6 +180,20 @@ public class AppAuthServiceImpl implements AppAuthService {
         if (Objects.isNull(appAuthDO)) {
             return ShenyuAdminResult.error(ShenyuResultMessage.APPKEY_NOT_EXIST_ERROR);
         }
+        AuthParamDO authParamDO = authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName());
+        boolean replacesAppParam = Objects.nonNull(authParamDO) && Objects.nonNull(authApplyDTO.getAppParam())
+                && !sameAppParam(authParamDO.getAppParam(), authApplyDTO.getAppParam());
+        boolean changesOpen = Objects.nonNull(authApplyDTO.getOpen())
+                && Boolean.TRUE.equals(appAuthDO.getOpen()) != Boolean.TRUE.equals(authApplyDTO.getOpen());
+        List<AuthPathDO> existList = Boolean.TRUE.equals(authApplyDTO.getOpen())
+                ? authPathMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName())
+                : Collections.emptyList();
+        boolean replacesPaths = CollectionUtils.isNotEmpty(existList) && !samePaths(existList, authApplyDTO.getPathList());
+        if (replacesAppParam || changesOpen || replacesPaths) {
+            // replacing a stored parameter, switching path authorization or replacing stored paths is an edit,
+            // checked before any write in the namespace the auth is stored in; a first parameter or path set is an add
+            namespacePermissionResolver.requirePermission(appAuthDO.getNamespaceId(), EDIT_PERMISSION);
+        }
         appAuthDO.setUserId(authApplyDTO.getUserId());
         appAuthDO.setPhone(authApplyDTO.getPhone());
         appAuthDO.setExtInfo(authApplyDTO.getExtInfo());
@@ -170,27 +202,28 @@ public class AppAuthServiceImpl implements AppAuthService {
         }
         appAuthMapper.updateSelective(appAuthDO);
 
-        AuthParamDO authParamDO = authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName());
         if (Objects.isNull(authParamDO)) {
-            // save authParam
             authParamMapper.save(AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), authApplyDTO.getAppParam()));
+        } else if (replacesAppParam) {
+            authParamDO.setAppParam(authApplyDTO.getAppParam());
+            authParamMapper.update(authParamDO);
         }
 
         if (Boolean.TRUE.equals(authApplyDTO.getOpen())) {
-            List<AuthPathDO> existList = authPathMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName());
             if (CollectionUtils.isNotEmpty(existList)) {
                 authPathMapper.deleteByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName());
             }
+            // a resend may repeat a path; auth_path has no unique key, so write each path once
             List<AuthPathDO> collect = authApplyDTO.getPathList()
                     .stream()
+                    .distinct()
                     .map(path -> AuthPathDO.create(path, appAuthDO.getId(), authApplyDTO.getAppName()))
                     .collect(Collectors.toList());
             retainPathStates(collect, existList);
             authPathMapper.batchSave(collect);
         }
 
-        // publish create Event of APP_AUTH
-        eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.APP_AUTH, DataEventTypeEnum.CREATE,
+        eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.APP_AUTH, DataEventTypeEnum.UPDATE,
                 Collections.singletonList(buildByEntity(appAuthDO))));
 
         return ShenyuAdminResult.success(ShenyuResultMessage.UPDATE_SUCCESS);
@@ -321,6 +354,7 @@ public class AppAuthServiceImpl implements AppAuthService {
         }
         StringBuilder errorMsgBuilder = new StringBuilder();
         int successCount = 0;
+        List<AppAuthData> importedDataList = new ArrayList<>();
         // exist appKey set
         Set<String> existAppKeySet = Optional.of(
                         this.appAuthMapper.selectAll()
@@ -347,27 +381,31 @@ public class AppAuthServiceImpl implements AppAuthService {
             int inserted = appAuthMapper.insertSelective(appAuthDO);
             if (inserted > 0) {
                 successCount++;
+                List<AuthPathDO> authPathDOS = Collections.emptyList();
                 // auth path
                 List<AuthPathDTO> authPathDTOList = appAuth.getAuthPathList();
                 if (CollectionUtils.isNotEmpty(authPathDTOList)) {
-                    List<AuthPathDO> authPathDOS = authPathDTOList
+                    authPathDOS = authPathDTOList
                             .stream()
                             .map(param -> AuthPathDO.create(param.getPath(), authId, param.getAppName()))
                             .collect(Collectors.toList());
                     authPathMapper.batchSave(authPathDOS);
                 }
 
+                List<AuthParamDO> authParamDOS = Collections.emptyList();
                 // auth param
                 List<AuthParamDTO> authParamVOList = appAuth.getAuthParamList();
                 if (CollectionUtils.isNotEmpty(authParamVOList)) {
-                    List<AuthParamDO> authParamDOS = authParamVOList
+                    authParamDOS = authParamVOList
                             .stream()
                             .map(param -> AuthParamDO.create(authId, param.getAppName(), param.getAppParam()))
                             .collect(Collectors.toList());
                     authParamMapper.batchSave(authParamDOS);
                 }
+                importedDataList.add(buildImportedData(appAuthDO, authPathDOS, authParamDOS));
             }
         }
+        publishImported(importedDataList);
         if (StringUtils.isNotEmpty(errorMsgBuilder)) {
             return ConfigImportResult.fail(successCount, "import fail appKey: " + errorMsgBuilder);
         }
@@ -382,6 +420,7 @@ public class AppAuthServiceImpl implements AppAuthService {
         }
         StringBuilder errorMsgBuilder = new StringBuilder();
         int successCount = 0;
+        List<AppAuthData> importedDataList = new ArrayList<>();
         // exist appKey set
         Set<String> existAppKeySet = Optional.of(
                         this.appAuthMapper.selectAllByNamespaceId(namespace)
@@ -410,31 +449,72 @@ public class AppAuthServiceImpl implements AppAuthService {
             if (inserted > 0) {
                 existAppKeySet.add(appKey);
                 successCount++;
+                List<AuthPathDO> authPathDOS = Collections.emptyList();
                 // auth path
                 List<AuthPathDTO> authPathDTOList = appAuth.getAuthPathList();
                 if (CollectionUtils.isNotEmpty(authPathDTOList)) {
-                    List<AuthPathDO> authPathDOS = authPathDTOList
+                    authPathDOS = authPathDTOList
                             .stream()
                             .map(param -> AuthPathDO.create(param.getPath(), authId, param.getAppName()))
                             .collect(Collectors.toList());
                     authPathMapper.batchSave(authPathDOS);
                 }
                 
+                List<AuthParamDO> authParamDOS = Collections.emptyList();
                 // auth param
                 List<AuthParamDTO> authParamVOList = appAuth.getAuthParamList();
                 if (CollectionUtils.isNotEmpty(authParamVOList)) {
-                    List<AuthParamDO> authParamDOS = authParamVOList
+                    authParamDOS = authParamVOList
                             .stream()
                             .map(param -> AuthParamDO.create(authId, param.getAppName(), param.getAppParam()))
                             .collect(Collectors.toList());
                     authParamMapper.batchSave(authParamDOS);
                 }
+                importedDataList.add(buildImportedData(appAuthDO, authPathDOS, authParamDOS));
             }
         }
+        publishImported(importedDataList);
         if (StringUtils.isNotEmpty(errorMsgBuilder)) {
             return ConfigImportResult.fail(successCount, "import fail appKey: " + errorMsgBuilder);
         }
         return ConfigImportResult.success(successCount);
+    }
+
+    private AppAuthData buildImportedData(final AppAuthDO appAuthDO, final List<AuthPathDO> authPathDOS,
+                                          final List<AuthParamDO> authParamDOS) {
+        AppAuthData data = AppAuthData.builder()
+                .appKey(appAuthDO.getAppKey())
+                .appSecret(appAuthDO.getAppSecret())
+                .open(appAuthDO.getOpen())
+                .enabled(appAuthDO.getEnabled())
+                .namespaceId(appAuthDO.getNamespaceId())
+                .build();
+        if (CollectionUtils.isNotEmpty(authPathDOS)) {
+            data.setPathDataList(authPathDOS.stream()
+                    .map(pathDO -> new AuthPathData(pathDO.getAppName(), pathDO.getPath(), pathDO.getEnabled()))
+                    .collect(Collectors.toList()));
+        }
+        if (CollectionUtils.isNotEmpty(authParamDOS)) {
+            data.setParamDataList(authParamDOS.stream()
+                    .map(paramDO -> new AuthParamData(paramDO.getAppName(), paramDO.getAppParam()))
+                    .collect(Collectors.toList()));
+        }
+        return data;
+    }
+
+    private void publishImported(final List<AppAuthData> importedDataList) {
+        if (CollectionUtils.isEmpty(importedDataList)) {
+            return;
+        }
+        Map<String, List<AppAuthData>> dataByNamespace = importedDataList.stream()
+                .collect(Collectors.groupingBy(
+                        data -> StringUtils.defaultIfEmpty(data.getNamespaceId(), Constants.SYS_DEFAULT_NAMESPACE_ID),
+                        LinkedHashMap::new, Collectors.toList()));
+        dataByNamespace.forEach((namespaceId, dataList) -> {
+            dataList.forEach(data -> data.setNamespaceId(namespaceId));
+            eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.APP_AUTH,
+                    DataEventTypeEnum.CREATE, dataList, namespaceId));
+        });
     }
     
     
@@ -854,6 +934,44 @@ public class AppAuthServiceImpl implements AppAuthService {
      */
     private boolean hasMissingPathsWhenOpen(final AuthApplyDTO authApplyDTO) {
         return Boolean.TRUE.equals(authApplyDTO.getOpen()) && CollectionUtils.isEmpty(authApplyDTO.getPathList());
+    }
+
+    /**
+     * Whether a requested appParam keeps the stored one: the same text, or, since appParam holds JSON,
+     * the same JSON value written with other whitespace or key order. Text that is not strictly valid JSON
+     * on both sides is compared as written, so two different non-JSON values never count as the same.
+     *
+     * @param stored the stored appParam
+     * @param requested the requested appParam
+     * @return true if the requested appParam does not replace the stored one
+     */
+    private static boolean sameAppParam(final String stored, final String requested) {
+        if (Objects.equals(stored, requested)) {
+            return true;
+        }
+        if (Objects.isNull(stored) || Objects.isNull(requested)) {
+            return false;
+        }
+        try {
+            JsonNode storedNode = STRICT_JSON_READER.readTree(stored);
+            JsonNode requestedNode = STRICT_JSON_READER.readTree(requested);
+            // blank input reads as a missing node instead of failing, and would equal any other blank input
+            return !storedNode.isMissingNode() && storedNode.equals(requestedNode);
+        } catch (JsonProcessingException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Whether the requested paths are the stored paths of the application, ignoring order and repeats.
+     *
+     * @param stored the stored paths of the application
+     * @param requested the requested paths
+     * @return true if the requested paths do not replace the stored ones
+     */
+    private static boolean samePaths(final List<AuthPathDO> stored, final List<String> requested) {
+        Set<String> storedPaths = stored.stream().map(AuthPathDO::getPath).collect(Collectors.toSet());
+        return storedPaths.equals(Sets.newHashSet(requested));
     }
 
 }

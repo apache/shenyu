@@ -22,17 +22,21 @@ import org.apache.shenyu.e2e.client.admin.AdminClient;
 import org.apache.shenyu.e2e.client.gateway.GatewayClient;
 import org.apache.shenyu.e2e.engine.annotation.ShenYuScenario;
 import org.apache.shenyu.e2e.engine.annotation.ShenYuTest;
+import org.apache.shenyu.e2e.engine.scenario.function.ConfigSyncHelper;
 import org.apache.shenyu.e2e.engine.scenario.specification.CaseSpec;
 import org.apache.shenyu.e2e.enums.ServiceTypeEnum;
-import org.apache.shenyu.e2e.model.data.RuleCacheData;
-import org.apache.shenyu.e2e.model.data.SelectorCacheData;
+import org.apache.shenyu.e2e.model.Plugin;
+import org.apache.shenyu.e2e.model.data.BindingData;
+import org.apache.shenyu.e2e.model.data.Condition;
 import org.junit.jupiter.api.BeforeEach;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.List;
 
+import static org.apache.shenyu.e2e.template.ResourceDataTemplate.newConditions;
+import static org.apache.shenyu.e2e.template.ResourceDataTemplate.newDivideRuleHandle;
+import static org.apache.shenyu.e2e.template.ResourceDataTemplate.newRuleBuilder;
+import static org.apache.shenyu.e2e.template.ResourceDataTemplate.newSelectorBuilder;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
 
@@ -61,20 +65,29 @@ import static org.hamcrest.Matchers.equalTo;
 })
 public class SpringCloudPluginTest {
     
-    private static final Logger LOG = LoggerFactory.getLogger(SpringCloudPluginTest.class);
-
     @BeforeEach
     public void setup(final AdminClient adminClient, final GatewayClient gatewayClient) throws Exception {
         adminClient.login();
-        WaitDataSync.waitAdmin2GatewayDataSyncEquals(adminClient::listAllRules, gatewayClient::getRuleCache, adminClient);
-        WaitDataSync.waitAdmin2GatewayDataSyncEquals(adminClient::listAllSelectors, gatewayClient::getSelectorCache, adminClient);
-        WaitDataSync.waitAdmin2GatewayDataSyncEquals(adminClient::listAllMetaData, gatewayClient::getMetaDataCache, adminClient);
-        WaitDataSync.waitAdmin2GatewayDataSyncEquals(adminClient::listAllRules, gatewayClient::getRuleCache, adminClient);
-        List<RuleCacheData> ruleCache = gatewayClient.getRuleCache();
-        LOG.info("ruleCache: {}", ruleCache);
-        List<SelectorCacheData> selectorCache = gatewayClient.getSelectorCache();
-        LOG.info("selectorCache: {}", selectorCache);
-
+        final String name = "springcloud-fixture";
+        final var conditions = newConditions(Condition.ParamType.URI, Condition.Operator.PATH_PATTERN, "/springcloud/**");
+        final var selector = adminClient.create(newSelectorBuilder(name, Plugin.DIVIDE).conditionList(conditions).build());
+        final var rule = newRuleBuilder(name).conditionList(conditions).handle(newDivideRuleHandle()).build();
+        rule.setSelectorId(selector.getId());
+        final String ruleId = adminClient.create(rule).getId();
+        final BindingData binding = new BindingData();
+        binding.setName(name);
+        binding.setSelectorId(selector.getId());
+        binding.setPluginName(Plugin.DIVIDE.getAlias());
+        binding.setType("http");
+        binding.setListenerNode("springCloud-test");
+        binding.setHandler("{}");
+        final BindingData.Discovery discovery = new BindingData.Discovery();
+        discovery.setDiscoveryType("eureka");
+        discovery.setServerList("http://shenyu-examples-eureka:8761/eureka/");
+        discovery.setProps("{}");
+        binding.setDiscovery(discovery);
+        adminClient.bindingData(binding);
+        ConfigSyncHelper.awaitCreated(gatewayClient, List.of(selector.getId()), List.of(ruleId));
         WaitDataSync.waitGatewayPluginUse(gatewayClient, "org.apache.shenyu.plugin.divide.DividePlugin");
         waitForRegisteredRoute(gatewayClient);
     }

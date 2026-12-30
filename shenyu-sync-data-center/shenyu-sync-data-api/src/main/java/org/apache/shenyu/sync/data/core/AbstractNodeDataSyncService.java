@@ -53,6 +53,18 @@ public abstract class AbstractNodeDataSyncService {
 
     private static final Logger LOG = LoggerFactory.getLogger(AbstractNodeDataSyncService.class);
 
+    /**
+     * Removal key layout {@code namespace.selector.pluginName.selectorId}:
+     * a valid selector removal key carries at least this many segments.
+     */
+    private static final int MIN_SELECTOR_KEY_SEGMENTS = 4;
+
+    /**
+     * Removal key layout {@code namespace.rule.pluginName.selectorId.ruleId}:
+     * a valid rule removal key carries at least this many segments.
+     */
+    private static final int MIN_RULE_KEY_SEGMENTS = 5;
+
     private final ChangeData changeData;
 
     private final PluginDataSubscriber pluginDataSubscriber;
@@ -226,6 +238,21 @@ public abstract class AbstractNodeDataSyncService {
         final PluginData data = new PluginData();
         data.setName(pluginKeys[2]);
         Optional.ofNullable(pluginDataSubscriber).ifPresent(e -> e.unSubscribe(data));
+        removeListener(removeKey);
+        // watcherPlugin also registered three per-plugin list listeners for this plugin;
+        // the plugin is gone, so those listeners must go with it. Per-selector and
+        // per-rule listeners registered *from* those lists are assumed to be removed by
+        // their own cascaded child-delete events; the rule-list listener of a selector
+        // whose rules were all deleted before the selector itself is a known residual
+        // and is cleaned up by the selector removal below.
+        final String namespace = pluginKeys[0];
+        final String pluginName = pluginKeys[2];
+        removeListener(namespace + DefaultNodeConstants.JOIN_POINT + changeData.getSelectorDataId()
+                + DefaultNodeConstants.JOIN_POINT + pluginName + DefaultNodeConstants.POINT_LIST);
+        removeListener(namespace + DefaultNodeConstants.JOIN_POINT + NacosPathConstants.PROXY_SELECTOR_DATA_ID
+                + DefaultNodeConstants.JOIN_POINT + pluginName + DefaultNodeConstants.POINT_LIST);
+        removeListener(namespace + DefaultNodeConstants.JOIN_POINT + NacosPathConstants.DISCOVERY_DATA_ID
+                + DefaultNodeConstants.JOIN_POINT + pluginName + DefaultNodeConstants.POINT_LIST);
     }
 
     protected void cacheSelectorData(final String dataString) {
@@ -235,12 +262,21 @@ public abstract class AbstractNodeDataSyncService {
     }
 
     protected void unCacheSelectorData(final String removeKey) {
+        final String[] selectorKeys = StringUtils.split(removeKey, DefaultNodeConstants.JOIN_POINT);
+        if (Objects.isNull(selectorKeys) || selectorKeys.length < MIN_SELECTOR_KEY_SEGMENTS) {
+            LOG.warn("AbstractNodeDataSyncService invalid selector data remove key: {}", removeKey);
+            return;
+        }
         final SelectorData selectorData = new SelectorData();
-        final String[] ruleKeys = StringUtils.split(removeKey, DefaultNodeConstants.JOIN_POINT);
-        selectorData.setPluginName(ruleKeys[2]);
-        selectorData.setId(ruleKeys[3]);
+        selectorData.setPluginName(selectorKeys[2]);
+        selectorData.setId(selectorKeys[3]);
         Optional.ofNullable(pluginDataSubscriber).ifPresent(e -> e.unSelectorSubscribe(selectorData));
         removeListener(removeKey);
+        // watcherSelector also registered the rule list listener for this selector;
+        // a deleted selector leaves it behind, so it goes together with the selector key
+        removeListener(selectorKeys[0] + DefaultNodeConstants.JOIN_POINT + changeData.getRuleDataId()
+                + DefaultNodeConstants.JOIN_POINT + selectorKeys[2] + DefaultNodeConstants.JOIN_POINT
+                + selectorKeys[3] + DefaultNodeConstants.POINT_LIST);
     }
 
     protected void cacheRuleData(final String dataString) {
@@ -250,8 +286,12 @@ public abstract class AbstractNodeDataSyncService {
     }
 
     protected void unCacheRuleData(final String removeKey) {
-        final RuleData ruleData = new RuleData();
         final String[] ruleKeys = StringUtils.split(removeKey, DefaultNodeConstants.JOIN_POINT);
+        if (Objects.isNull(ruleKeys) || ruleKeys.length < MIN_RULE_KEY_SEGMENTS) {
+            LOG.warn("AbstractNodeDataSyncService invalid rule data remove key: {}", removeKey);
+            return;
+        }
+        final RuleData ruleData = new RuleData();
         ruleData.setPluginName(ruleKeys[2]);
         ruleData.setSelectorId(ruleKeys[3]);
         ruleData.setId(ruleKeys[4]);

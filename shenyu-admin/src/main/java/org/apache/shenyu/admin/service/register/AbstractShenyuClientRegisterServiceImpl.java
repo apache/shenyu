@@ -23,6 +23,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
 import org.apache.shenyu.admin.mapper.PluginMapper;
+import org.apache.shenyu.admin.mapper.SelectorMapper;
 import org.apache.shenyu.admin.model.dto.DiscoveryUpstreamDTO;
 import org.apache.shenyu.admin.model.dto.RuleConditionDTO;
 import org.apache.shenyu.admin.model.dto.RuleDTO;
@@ -65,6 +66,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -74,6 +76,7 @@ import java.util.Objects;
 import java.util.stream.Collectors;
 import java.util.function.Supplier;
 import java.util.function.BiConsumer;
+import java.util.regex.Pattern;
 
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 
@@ -84,6 +87,9 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
         implements ShenyuClientRegisterService, FencedRegisterService {
     
     private static final Logger LOG = LoggerFactory.getLogger(AbstractShenyuClientRegisterServiceImpl.class);
+
+    private static final Pattern PATH_VARIABLES = Pattern.compile("(?:/(?:"
+            + variablePattern("\\{", "[^{}]*", "}") + "|" + variablePattern("%7B", "(?:(?!%7[BD]).)*", "%7D") + "))+", Pattern.CASE_INSENSITIVE);
     
     /**
      * The Event publisher.
@@ -120,6 +126,9 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
 
     @Resource
     private PluginMapper pluginMapper;
+
+    @Resource
+    private SelectorMapper selectorMapper;
 
     @Resource
     private NamespacePluginRelMapper namespacePluginRelMapper;
@@ -229,7 +238,7 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
             return "";
         }
         String pluginName = PluginNameAdapter.rpcTypeAdapter(rpcType());
-        SelectorDO selectorDO = selectorService.findByNameAndPluginNameAndNamespaceIdForUpdate(selectorName, pluginName, namespaceId);
+        SelectorDO selectorDO = selectorMapper.findByNameAndPluginNameAndNamespaceIdForUpdate(selectorName, pluginName, namespaceId);
         LOG.info("selector info params: selectorName: {}, pluginName: {}, namespaceId: {}, selectorDO info: {}.",
                 selectorName, pluginName, namespaceId, selectorDO);
         if (Objects.isNull(selectorDO)) {
@@ -243,6 +252,10 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
                 .filter(dto -> Objects.nonNull(dto.getPort()) && StringUtils.isNotBlank(dto.getHost()))
                 .collect(Collectors.toList());
         validUriList.forEach(uri -> registrationFencingGuard.assertLegacyUriWrite(selectorDO.getId(), uri.getHost(), uri.getPort()));
+        if (CollectionUtils.isEmpty(validUriList)
+                || Objects.isNull(discoveryService.registerDefaultDiscovery(selectorDO.getId(), pluginName, namespaceId))) {
+            return ShenyuResultMessage.SUCCESS;
+        }
         String handler = buildHandle(validUriList, selectorDO);
         if (Objects.nonNull(handler)) {
             selectorDO.setHandle(handler);
@@ -251,6 +264,7 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
             // update db
             selectorService.updateSelectiveForRegistration(selectorDO);
             // publish change event.
+            eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.SELECTOR, DataEventTypeEnum.UPDATE, Collections.singletonList(selectorData)));
         }
         // A new fenced session must re-claim an existing address and clear a prior drain,
         // even when the selector handle is otherwise unchanged.
@@ -318,7 +332,7 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
             }
 
             // Local probe mode: bootstrap-local health checking is the authority, so a plain heartbeat
-            // only reports instance info and triggers the snapshot refresh below; it must not write back
+            // only reports instance info and republishes the discovery snapshot below; it must not write back
             // upstream status on the admin's behalf, in particular it must not revive an upstream that
             // the operator explicitly disabled.
             if (!upstreamCheckService.isLocalMode()) {
@@ -328,7 +342,9 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
         });
 
         DiscoverySyncData discoverySyncData = fetch(selectorId, selectorDO.getSelectorName(), pluginName, namespaceId);
-        eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.DISCOVER_UPSTREAM, DataEventTypeEnum.REFRESH, Collections.singletonList(discoverySyncData)));
+        // UPDATE, not REFRESH: the payload holds this selector only, and the node-based sync (Nacos, Apollo)
+        // applies a REFRESH as the complete selector list of the plugin, deleting the other selectors.
+        eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.DISCOVER_UPSTREAM, DataEventTypeEnum.UPDATE, Collections.singletonList(discoverySyncData)));
         
         return ShenyuResultMessage.SUCCESS;
     }
@@ -422,8 +438,20 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
             // while heartbeats alone can never do so (#8042)
             discoveryUpstreamService.markReadyBySelectorIdAndUrl(selectorDO.getId(), discoveryUpstreamDTO.getUrl());
         }
-        DiscoverySyncData discoverySyncData = fetch(selectorDO.getId(), selectorDO.getSelectorName(), pluginName, selectorDO.getNamespaceId());
-        eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.DISCOVER_UPSTREAM, DataEventTypeEnum.UPDATE, Collections.singletonList(discoverySyncData)));
+        Runnable publish = () -> {
+            DiscoverySyncData discoverySyncData = fetch(selectorDO.getId(), selectorDO.getSelectorName(), pluginName, selectorDO.getNamespaceId());
+            eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.DISCOVER_UPSTREAM, DataEventTypeEnum.UPDATE, Collections.singletonList(discoverySyncData)));
+        };
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    publish.run();
+                }
+            });
+        } else {
+            publish.run();
+        }
     }
 
     protected DiscoverySyncData fetch(final String selectorId, final String selectorName, final String pluginName, final String namespaceId) {
@@ -669,14 +697,24 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
     /**
      * adjustment such as '/aa/${xxx}/cc' replace to `/aa/`**`/cc` for client simpler annotation.
      * link: https://github.com/apache/shenyu/pull/3819
+     * The HTTP clients percent-encode the path they register, so a variable also arrives as '%7Bxxx%7D'.
      *
      * @param path the path
      * @return the replaced path
      */
     private String rewritePath(final String path) {
-        if (path.contains(AdminConstants.URI_VARIABLE_SUFFIX)) {
-            return path.replaceAll("(/\\{.*?})+", "/**");
-        }
-        return path;
+        return PATH_VARIABLES.matcher(path).replaceAll("/**");
+    }
+
+    /**
+     * build the pattern of a variable, whose regular expression can have braces of its own, such as '{id:\d{2}}'.
+     *
+     * @param open  the pattern of the opening brace
+     * @param text  the pattern of the text without braces
+     * @param close the pattern of the closing brace
+     * @return the pattern of the variable
+     */
+    private static String variablePattern(final String open, final String text, final String close) {
+        return open + text + "(?:" + open + text + close + text + ")*" + close;
     }
 }

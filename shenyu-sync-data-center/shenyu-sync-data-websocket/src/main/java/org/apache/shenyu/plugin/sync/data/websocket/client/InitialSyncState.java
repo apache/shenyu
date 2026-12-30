@@ -17,8 +17,12 @@
 
 package org.apache.shenyu.plugin.sync.data.websocket.client;
 
+import com.google.gson.JsonElement;
 import org.apache.shenyu.common.dto.WebsocketSyncFrame;
+import org.apache.shenyu.common.dto.WebsocketSyncFrameV2;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Channel;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 
 import java.util.Objects;
 import java.util.UUID;
@@ -30,6 +34,10 @@ import java.util.function.Consumer;
  * Tracks one connection's initial synchronization without revoking a successful startup.
  */
 public final class InitialSyncState {
+
+    private static final long TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(60);
+
+    private final Channel channel;
 
     private final AtomicBoolean ready;
 
@@ -61,6 +69,11 @@ public final class InitialSyncState {
      * @param onComplete callback after the end frame and all application work succeed
      */
     public InitialSyncState(final AtomicBoolean ready, final Runnable onComplete) {
+        this(ready, onComplete, Channel.NONE);
+    }
+
+    InitialSyncState(final AtomicBoolean ready, final Runnable onComplete, final Channel channel) {
+        this.channel = channel;
         this.ready = ready;
         this.onComplete = Objects.requireNonNull(onComplete);
     }
@@ -76,6 +89,7 @@ public final class InitialSyncState {
         pending = 0;
         ended = false;
         startedAt = System.nanoTime();
+        channel.signal(Signal.PENDING, 0);
         return requestId;
     }
 
@@ -84,7 +98,7 @@ public final class InitialSyncState {
      * @return timeout or failed application before startup succeeded
      */
     public synchronized boolean needsReconnect() {
-        return !ready.get() && (failed || System.nanoTime() - startedAt >= TimeUnit.SECONDS.toNanos(60));
+        return !ready.get() && (failed || System.nanoTime() - startedAt >= TIMEOUT_NANOS);
     }
 
     /**
@@ -92,15 +106,32 @@ public final class InitialSyncState {
      * @param frame frame
      * @param apply synchronous configuration application
      */
-    public synchronized void accept(final WebsocketSyncFrame frame, final Consumer<String> apply) {
-        if (failed || ended || Objects.isNull(requestId) || !Objects.equals(requestId, frame.getRequestId())) {
+    public void accept(final WebsocketSyncFrame frame, final Consumer<String> apply) {
+        accept(frame.getRequestId(), frame.getSequence(), frame.getPayload(), apply, Signal.FRAMED);
+    }
+
+    /**
+     * Apply a structured frame before acknowledging it.
+     * @param frame frame
+     * @param apply synchronous configuration application over the parsed payload
+     */
+    public void accept(final WebsocketSyncFrameV2 frame, final Consumer<JsonElement> apply) {
+        accept(frame.getRequestId(), frame.getSequence(), frame.getPayload(), apply, Signal.STRUCTURED);
+    }
+
+    private synchronized <T> void accept(final String frameRequestId, final int frameSequence,
+                                         final T payload, final Consumer<T> apply, final Signal protocol) {
+        if (failed || ended || Objects.isNull(requestId) || !Objects.equals(requestId, frameRequestId)) {
             return;
         }
-        if (System.nanoTime() - startedAt >= TimeUnit.SECONDS.toNanos(60) || frame.getSequence() != sequence) {
+        boolean expired = System.nanoTime() - startedAt >= TIMEOUT_NANOS;
+        if (expired || frameSequence != sequence) {
+            channel.signal(expired ? Signal.INITIAL_SYNC_TIMEOUT : Signal.OUT_OF_SEQUENCE, frameSequence);
             failed = true;
             return;
         }
-        if (Objects.isNull(frame.getPayload())) {
+        channel.signal(protocol, frameSequence);
+        if (Objects.isNull(payload)) {
             ended = true;
             completeIfApplied();
             return;
@@ -109,8 +140,9 @@ public final class InitialSyncState {
             pending++;
             sequence++;
             String attempt = requestId;
-            InitialSyncApplication.run(() -> apply.accept(frame.getPayload())).whenComplete((ignored, error) -> applied(attempt, error));
+            InitialSyncApplication.run(() -> apply.accept(payload)).whenComplete((ignored, error) -> applied(attempt, error));
         } catch (RuntimeException ex) {
+            channel.signal(Signal.APPLICATION_FAILED, 0);
             failed = true;
             throw ex;
         }
@@ -132,6 +164,7 @@ public final class InitialSyncState {
         try {
             InitialSyncApplication.run(action).whenComplete((ignored, error) -> applied(attempt, error));
         } catch (RuntimeException ex) {
+            channel.signal(Signal.APPLICATION_FAILED, 0);
             failed = true;
             throw ex;
         }
@@ -143,15 +176,17 @@ public final class InitialSyncState {
         }
         pending--;
         if (Objects.nonNull(error)) {
+            channel.signal(Signal.APPLICATION_FAILED, 0);
             failed = true;
         }
         completeIfApplied();
     }
 
     private void completeIfApplied() {
-        if (ended && pending == 0 && !failed && System.nanoTime() - startedAt < TimeUnit.SECONDS.toNanos(60)) {
+        if (ended && pending == 0 && !failed && System.nanoTime() - startedAt < TIMEOUT_NANOS) {
             ready.set(true);
             requestId = null;
+            channel.signal(Signal.COMPLETE, 0);
             onComplete.run();
         }
     }
@@ -170,5 +205,24 @@ public final class InitialSyncState {
     public synchronized void invalidate() {
         requestId = null;
         failed = true;
+        channel.signal(Signal.INVALIDATED, 0);
+    }
+
+    /**
+     * Whether the initial attempt has timed out before completing.
+     *
+     * @return true if timed out
+     */
+    public synchronized boolean isTimedOut() {
+        return !ready.get() && startedAt > 0 && (System.nanoTime() - startedAt >= TimeUnit.SECONDS.toNanos(60));
+    }
+
+    /**
+     * Whether the initial attempt has failed or timed out.
+     *
+     * @return true if failed or timed out
+     */
+    public synchronized boolean isFailed() {
+        return !ready.get() && (failed || isTimedOut());
     }
 }

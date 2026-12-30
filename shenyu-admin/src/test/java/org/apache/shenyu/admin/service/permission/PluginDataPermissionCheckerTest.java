@@ -58,6 +58,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -73,6 +75,10 @@ public final class PluginDataPermissionCheckerTest {
     private static final String GRPC = "grpc";
 
     private static final String[] LEGACY_GLOBAL_GRANTS = {"system:plugin:edit", "system:plugin:disable", "system:plugin:delete"};
+
+    private static final String NAMESPACE_A = "namespace-a";
+
+    private static final String NAMESPACE_B = "namespace-b";
 
     private final Map<String, SelectorDO> selectors = new HashMap<>();
 
@@ -91,6 +97,9 @@ public final class PluginDataPermissionCheckerTest {
 
     @Mock
     private PluginMapper pluginMapper;
+
+    @Mock
+    private NamespacePermissionResolver namespacePermissionResolver;
 
     @Mock
     private Subject subject;
@@ -258,10 +267,214 @@ public final class PluginDataPermissionCheckerTest {
         assertAllowed(Collections.singletonList(() -> checker.checkCreateRule(RuleDTO.builder().id(" ").selectorId(selectorOf(DIVIDE)).build())));
     }
 
+    @Test
+    public void namespaceRoleWithGlobalGrantsCanWriteEveryPluginOfItsNamespaceOnly() {
+        bind(NAMESPACE_A, LEGACY_GLOBAL_GRANTS);
+        assertAllowed(writesIn(DIVIDE, NAMESPACE_A));
+        assertAllowed(writesIn(GRPC, NAMESPACE_A));
+        assertDenied(writesIn(DIVIDE, NAMESPACE_B));
+        // the objects of the existing cases belong to no namespace
+        assertDenied(writesOn(DIVIDE));
+    }
+
+    @Test
+    public void namespaceRoleWithPluginGrantsCanWriteThatPluginOfItsNamespaceOnly() {
+        bind(NAMESPACE_A, generatedPermissionsOf(DIVIDE));
+        assertAllowed(writesIn(DIVIDE, NAMESPACE_A));
+        assertDenied(writesIn(GRPC, NAMESPACE_A));
+        assertDenied(writesIn(DIVIDE, NAMESPACE_B));
+    }
+
+    @Test
+    public void readOnlyNamespaceRoleCannotWrite() {
+        bind(NAMESPACE_A, "system:plugin:list", "plugin:divideSelector:query", "plugin:divideRule:query");
+        assertDenied(writesIn(DIVIDE, NAMESPACE_A));
+    }
+
+    @Test
+    public void namespaceGrantOnlyCoversItsOwnEndpoints() {
+        bind(NAMESPACE_A, "system:plugin:disable");
+        assertAllowed(Arrays.asList(enableSelectorIn(DIVIDE, NAMESPACE_A), enableRuleIn(DIVIDE, NAMESPACE_A)));
+        assertDenied(Arrays.asList(createSelectorIn(DIVIDE, NAMESPACE_A), updateSelectorIn(DIVIDE, NAMESPACE_A), deleteSelectorIn(DIVIDE, NAMESPACE_A),
+                createRuleIn(DIVIDE, NAMESPACE_A), updateRuleIn(DIVIDE, NAMESPACE_A), deleteRuleIn(DIVIDE, NAMESPACE_A)));
+    }
+
+    @Test
+    public void globalAndNamespaceGrantsAreUnited() {
+        grant(generatedPermissionsOf(DIVIDE));
+        bind(NAMESPACE_A, generatedPermissionsOf(GRPC));
+        final List<Executable> batchOfBothPlugins = batchesOn(Arrays.asList(selectorIn(DIVIDE, NAMESPACE_A), selectorIn(GRPC, NAMESPACE_A)),
+                Arrays.asList(ruleIn(DIVIDE, NAMESPACE_A), ruleIn(GRPC, NAMESPACE_A)));
+        assertAllowed(batchOfBothPlugins);
+        // the global grant keeps covering every namespace, the namespace grant does not leave its namespace
+        assertAllowed(writesIn(DIVIDE, NAMESPACE_B));
+        assertDenied(writesIn(GRPC, NAMESPACE_B));
+    }
+
+    @Test
+    public void batchAcrossNamespacesIsDeniedWhenAnyNamespaceLacksTheGrant() {
+        final List<Executable> batchOfBothNamespaces = batchesOn(Arrays.asList(selectorIn(DIVIDE, NAMESPACE_A), selectorIn(DIVIDE, NAMESPACE_B)),
+                Arrays.asList(ruleIn(DIVIDE, NAMESPACE_A), ruleIn(DIVIDE, NAMESPACE_B)));
+        bind(NAMESPACE_A, LEGACY_GLOBAL_GRANTS);
+        assertDenied(batchOfBothNamespaces);
+
+        bind(NAMESPACE_B, "system:plugin:list");
+        assertDenied(batchOfBothNamespaces);
+
+        bind(NAMESPACE_B, generatedPermissionsOf(DIVIDE));
+        assertAllowed(batchOfBothNamespaces);
+    }
+
+    @Test
+    public void namespacePermissionsAreResolvedOncePerNamespaceInACall() {
+        bind(NAMESPACE_A, "plugin:divideRule:delete", "plugin:grpcRule:delete");
+        bind(NAMESPACE_B, "plugin:divideRule:delete");
+        checker.checkDeleteRules(Arrays.asList(ruleIn(DIVIDE, NAMESPACE_A), ruleIn(GRPC, NAMESPACE_A), ruleIn(DIVIDE, NAMESPACE_B), ruleIn(DIVIDE, NAMESPACE_A)));
+        verify(namespacePermissionResolver, times(1)).getEffectivePermissions(NAMESPACE_A);
+        verify(namespacePermissionResolver, times(1)).getEffectivePermissions(NAMESPACE_B);
+    }
+
+    @Test
+    public void globalGrantOfAGlobalRoleDoesNotResolveTheNamespace() {
+        grant(LEGACY_GLOBAL_GRANTS);
+        assertAllowed(writesIn(DIVIDE, NAMESPACE_A));
+        verifyNoInteractions(namespacePermissionResolver);
+    }
+
+    @Test
+    public void pluginGrantOfAGlobalRoleDoesNotResolveTheNamespace() {
+        grant(generatedPermissionsOf(DIVIDE));
+        assertAllowed(writesIn(DIVIDE, NAMESPACE_A));
+        verifyNoInteractions(namespacePermissionResolver);
+    }
+
+    @Test
+    public void newSelectorIsCheckedInTheRequestedNamespace() {
+        bind(NAMESPACE_A, "plugin:divideSelector:add");
+        assertAllowed(Collections.singletonList(() -> checker.checkCreateSelector(SelectorDTO.builder().pluginId(idOf(DIVIDE)).namespaceId(NAMESPACE_A).build())));
+        assertDenied(Arrays.asList(
+            () -> checker.checkCreateSelector(SelectorDTO.builder().pluginId(idOf(DIVIDE)).namespaceId(NAMESPACE_B).build()),
+            () -> checker.checkCreateSelector(SelectorDTO.builder().pluginId(idOf(DIVIDE)).build())));
+    }
+
+    @Test
+    public void newRuleIsCheckedInTheNamespaceOfItsPersistedSelector() {
+        bind(NAMESPACE_A, "plugin:divideRule:add");
+        // the namespace of the request body is not trusted
+        assertAllowed(Collections.singletonList(
+            () -> checker.checkCreateRule(RuleDTO.builder().selectorId(selectorIn(DIVIDE, NAMESPACE_A)).namespaceId(NAMESPACE_B).build())));
+        assertDenied(Collections.singletonList(
+            () -> checker.checkCreateRule(RuleDTO.builder().selectorId(selectorIn(DIVIDE, NAMESPACE_B)).namespaceId(NAMESPACE_A).build())));
+    }
+
+    @Test
+    public void updateIsCheckedInTheNamespaceOfThePersistedObject() {
+        bind(NAMESPACE_A, "plugin:divideSelector:edit", "plugin:divideRule:edit");
+        // the namespace of the request body is not trusted
+        assertAllowed(Arrays.asList(
+            () -> checker.checkCreateSelector(SelectorDTO.builder().id(selectorIn(DIVIDE, NAMESPACE_A)).pluginId(idOf(DIVIDE)).namespaceId(NAMESPACE_B).build()),
+            () -> checker.checkCreateRule(RuleDTO.builder().id(ruleIn(DIVIDE, NAMESPACE_A)).selectorId(selectorIn(DIVIDE, NAMESPACE_A)).namespaceId(NAMESPACE_B).build())));
+        assertDenied(Arrays.asList(
+            () -> checker.checkCreateSelector(SelectorDTO.builder().id(selectorIn(DIVIDE, NAMESPACE_B)).pluginId(idOf(DIVIDE)).namespaceId(NAMESPACE_A).build()),
+            () -> checker.checkCreateRule(RuleDTO.builder().id(ruleIn(DIVIDE, NAMESPACE_B)).selectorId(selectorIn(DIVIDE, NAMESPACE_A)).namespaceId(NAMESPACE_A).build())));
+    }
+
+    @Test
+    public void ruleIsCheckedInItsOwnPersistedNamespace() {
+        // a rule row carries its own namespace, which is the one that authorizes writes to it
+        rules.put("rule-of-b-under-selector-of-a", RuleDO.builder().id("rule-of-b-under-selector-of-a")
+                .selectorId(selectorIn(DIVIDE, NAMESPACE_A)).namespaceId(NAMESPACE_B).build());
+        final List<Executable> writes = Arrays.asList(
+            () -> checker.checkUpdateRule("rule-of-b-under-selector-of-a"),
+            () -> checker.checkEnableRules(Collections.singletonList("rule-of-b-under-selector-of-a")),
+            () -> checker.checkDeleteRules(Collections.singletonList("rule-of-b-under-selector-of-a")));
+        bind(NAMESPACE_A, generatedPermissionsOf(DIVIDE));
+        assertDenied(writes);
+
+        bind(NAMESPACE_B, generatedPermissionsOf(DIVIDE));
+        assertAllowed(writes);
+    }
+
+    @Test
+    public void unresolvedObjectIsNotPermittedByANamespaceRole() {
+        bind(NAMESPACE_A, LEGACY_GLOBAL_GRANTS);
+        assertDenied(Arrays.asList(
+            () -> checker.checkCreateSelector(SelectorDTO.builder().pluginId("missing-plugin").namespaceId(NAMESPACE_A).build()),
+            () -> checker.checkUpdateSelector("missing-selector"),
+            () -> checker.checkDeleteSelectors(Arrays.asList(selectorIn(DIVIDE, NAMESPACE_A), "missing-selector")),
+            () -> checker.checkEnableSelectors(Collections.emptyList()),
+            () -> checker.checkCreateRule(RuleDTO.builder().selectorId("missing-selector").namespaceId(NAMESPACE_A).build()),
+            () -> checker.checkUpdateRule("missing-rule"),
+            () -> checker.checkDeleteRules(Arrays.asList(ruleIn(DIVIDE, NAMESPACE_A), "missing-rule")),
+            () -> checker.checkEnableRules(Collections.emptyList())));
+        verifyNoInteractions(namespacePermissionResolver);
+    }
+
     private void addPlugin(final String name) {
         plugins.put(idOf(name), PluginDO.builder().id(idOf(name)).name(name).build());
         selectors.put(selectorOf(name), SelectorDO.builder().id(selectorOf(name)).pluginId(idOf(name)).build());
         rules.put(ruleOf(name), RuleDO.builder().id(ruleOf(name)).selectorId(selectorOf(name)).build());
+        for (String namespaceId : new String[] {NAMESPACE_A, NAMESPACE_B}) {
+            selectors.put(selectorIn(name, namespaceId), SelectorDO.builder().id(selectorIn(name, namespaceId)).pluginId(idOf(name)).namespaceId(namespaceId).build());
+            rules.put(ruleIn(name, namespaceId), RuleDO.builder().id(ruleIn(name, namespaceId)).selectorId(selectorIn(name, namespaceId)).namespaceId(namespaceId).build());
+        }
+    }
+
+    private void bind(final String namespaceId, final String... permissions) {
+        when(namespacePermissionResolver.getEffectivePermissions(namespaceId)).thenReturn(new HashSet<>(Arrays.asList(permissions)));
+    }
+
+    private List<Executable> writesIn(final String plugin, final String namespaceId) {
+        return Arrays.asList(createSelectorIn(plugin, namespaceId), updateSelectorIn(plugin, namespaceId), enableSelectorIn(plugin, namespaceId), deleteSelectorIn(plugin, namespaceId),
+                createRuleIn(plugin, namespaceId), updateRuleIn(plugin, namespaceId), enableRuleIn(plugin, namespaceId), deleteRuleIn(plugin, namespaceId));
+    }
+
+    private List<Executable> batchesOn(final List<String> selectorIds, final List<String> ruleIds) {
+        return Arrays.asList(
+            () -> checker.checkEnableSelectors(selectorIds),
+            () -> checker.checkDeleteSelectors(selectorIds),
+            () -> checker.checkEnableRules(ruleIds),
+            () -> checker.checkDeleteRules(ruleIds));
+    }
+
+    private Executable createSelectorIn(final String plugin, final String namespaceId) {
+        return () -> checker.checkCreateSelector(SelectorDTO.builder().pluginId(idOf(plugin)).namespaceId(namespaceId).build());
+    }
+
+    private Executable updateSelectorIn(final String plugin, final String namespaceId) {
+        return () -> checker.checkUpdateSelector(selectorIn(plugin, namespaceId));
+    }
+
+    private Executable enableSelectorIn(final String plugin, final String namespaceId) {
+        return () -> checker.checkEnableSelectors(Collections.singletonList(selectorIn(plugin, namespaceId)));
+    }
+
+    private Executable deleteSelectorIn(final String plugin, final String namespaceId) {
+        return () -> checker.checkDeleteSelectors(Collections.singletonList(selectorIn(plugin, namespaceId)));
+    }
+
+    private Executable createRuleIn(final String plugin, final String namespaceId) {
+        return () -> checker.checkCreateRule(RuleDTO.builder().selectorId(selectorIn(plugin, namespaceId)).namespaceId(namespaceId).build());
+    }
+
+    private Executable updateRuleIn(final String plugin, final String namespaceId) {
+        return () -> checker.checkUpdateRule(ruleIn(plugin, namespaceId));
+    }
+
+    private Executable enableRuleIn(final String plugin, final String namespaceId) {
+        return () -> checker.checkEnableRules(Collections.singletonList(ruleIn(plugin, namespaceId)));
+    }
+
+    private Executable deleteRuleIn(final String plugin, final String namespaceId) {
+        return () -> checker.checkDeleteRules(Collections.singletonList(ruleIn(plugin, namespaceId)));
+    }
+
+    private static String selectorIn(final String plugin, final String namespaceId) {
+        return selectorOf(plugin) + "-" + namespaceId;
+    }
+
+    private static String ruleIn(final String plugin, final String namespaceId) {
+        return ruleOf(plugin) + "-" + namespaceId;
     }
 
     private void grant(final String... permissions) {

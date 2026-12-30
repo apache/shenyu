@@ -10,6 +10,17 @@ non-goals. Give each SPEC observable WHEN/THEN scenarios, including invalid
 input and relevant failure cases. Keep questions for genuinely unresolved
 decisions; settle routine reversible choices using repository evidence.
 
+When a maintainer answers a blocking QUESTION in a separate reply, record the
+decision and the reply's permalink in the original QUESTION's Resolution Log.
+For a plain QUESTION, use the pinned CLI from the repository root:
+
+~~~bash
+issue-spec question resolve --repo apache/shenyu --issue <issue-number> --id <question-id> --resolution-file <decision-file>
+~~~
+
+Read back the original comment to verify its status and the recorded decision.
+Carry the decision into the affected design or SPEC for its usual review.
+
 Trace changed contracts through shared DTOs, Admin validation/persistence/events,
 data sync, gateway caches/consumers and starters. Include maintained SQL dialects
 and upgrade paths when persistence or seed metadata changes. Public SPI,

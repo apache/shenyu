@@ -20,6 +20,8 @@ package org.apache.shenyu.admin.listener.nacos;
 import com.alibaba.nacos.api.config.ConfigService;
 import com.alibaba.nacos.api.exception.NacosException;
 import org.apache.shenyu.admin.listener.utils.NodeDataPathUtils;
+import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.constant.DefaultNodeConstants;
 import org.apache.shenyu.common.constant.NacosPathConstants;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -67,6 +69,6 @@ public class NacosDataChangedInitTest {
     }
 
     private String join(final String text) {
-        return NodeDataPathUtils.appendListStuff(text);
+        return Constants.SYS_DEFAULT_NAMESPACE_ID + DefaultNodeConstants.JOIN_POINT + NodeDataPathUtils.appendListStuff(text);
     }
 }

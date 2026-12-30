@@ -42,6 +42,19 @@ does not contain an unmerged candidate. The [compatibility matrix](java-client-c
 preserves dated evidence for specific commits; its historical rows do not set the
 baseline for new migration contributions or certify newer commits.
 
+The same mapping as a decision flow:
+
+```mermaid
+flowchart TD
+    A["Change to make"] --> B{"Which area?"}
+    B -->|"Client annotations, registration,<br/>auto-config, starters, examples"| C["apache/shenyu-client-java<br/>migration work for issue 7602"]
+    B -->|"Client code staged in main"| D["apache/shenyu<br/>check the external candidate too"]
+    B -->|"Historical Java 8 maintenance"| E["apache/shenyu-client-java<br/>historical branch"]
+    B -->|"Admin, gateway, protocol,<br/>shared foundations"| D
+    B -->|"Wire change affecting<br/>producer and consumer"| F["Coordinated PRs in<br/>both repositories"]
+    B -->|"Published website docs"| G["apache/shenyu-website"]
+```
+
 | Change | Repository and scope |
 | --- | --- |
 | Migrating business-client annotations, registration, auto-configuration, starters or client-dependent examples | `apache/shenyu-client-java`, on the migration work identified by #7602 and the relevant PR |
@@ -263,6 +276,16 @@ sources last. Each artifact coordinate must have one release owner. Candidate
 SNAPSHOTs, local source checks and closed documentation issues do not satisfy these
 gates. Use the migration guide's rollback rules rather than adding a reverse
 client dependency to main.
+
+The release order is sequential; a candidate artifact does not advance it:
+
+```mermaid
+flowchart LR
+    A["1. Release main-owned<br/>protocol and foundations"] --> B["2. Ownership handoff and<br/>compatibility verification"]
+    B --> C["3. Publish the external client"]
+    C --> D["4. Remove staged main<br/>sources last"]
+    N["Candidate SNAPSHOT, local source check,<br/>closed documentation issue"] -.->|"not sufficient evidence"| B
+```
 
 ## PR checklists
 

@@ -17,12 +17,14 @@
 
 package org.apache.shenyu.plugin.grpc.resolver;
 
+import io.grpc.LoadBalancer;
 import io.grpc.NameResolver;
 import io.grpc.Status;
 import io.grpc.SynchronizationContext;
 import io.grpc.internal.SharedResourceHolder;
 import org.apache.shenyu.common.dto.convert.selector.GrpcUpstream;
 import org.apache.shenyu.plugin.grpc.cache.ApplicationConfigCache;
+import org.apache.shenyu.plugin.grpc.loadbalance.SubChannels;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -38,6 +40,7 @@ import java.util.concurrent.Executor;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -110,15 +113,44 @@ public class ShenyuNameResolverTest {
     }
 
     @Test
+    public void testUpdatesDuringResolutionPublishLatestAddresses() {
+        updateUpstream("127.0.0.1:8080");
+        doAnswer(invocation -> {
+            updateUpstream("127.0.0.1:8081");
+            updateUpstream("127.0.0.1:8082");
+            return null;
+        }).doNothing().when(listener).onResult(any(NameResolver.ResolutionResult.class));
+
+        resolver.start(listener);
+
+        ArgumentCaptor<NameResolver.ResolutionResult> results = verifySuccessfulResults(2);
+        assertEquals(new InetSocketAddress("127.0.0.1", 8080), results.getAllValues().get(0).getAddresses().get(0).getAddresses().get(0));
+        assertEquals(new InetSocketAddress("127.0.0.1", 8082), results.getValue().getAddresses().get(0).getAddresses().get(0));
+    }
+
+    @Test
+    public void testShutdownDiscardsUpdateDuringResolution() {
+        updateUpstream("127.0.0.1:8080");
+        doAnswer(invocation -> {
+            updateUpstream("127.0.0.1:8081");
+            resolver.shutdown();
+            return null;
+        }).when(listener).onResult(any(NameResolver.ResolutionResult.class));
+
+        resolver.start(listener);
+
+        verifySuccessfulResults(1);
+    }
+
+    @Test
     public void testEmptyUpstreamsReportErrorAndCanRecover() {
         updateUpstream("127.0.0.1:8080");
         resolver.start(listener);
         updateUpstream("127.0.0.1:8080");
 
-        cache.invalidate(APP_NAME);
+        cache.handlerUpstream(APP_NAME, Collections.emptyList());
         resolver.refresh();
         updateUpstream("127.0.0.1:8080");
-        resolver.refresh();
 
         verify(listener, times(2)).onResult(any(NameResolver.ResolutionResult.class));
         ArgumentCaptor<Status> error = ArgumentCaptor.forClass(Status.class);
@@ -248,6 +280,39 @@ public class ShenyuNameResolverTest {
         cache.handlerUpstream(APP_NAME, changed);
 
         verifySuccessfulResults(2);
+    }
+
+    @Test
+    public void testStatusChangePublishesAnotherResult() {
+        cache.handlerUpstream(APP_NAME, upstreams(2));
+        resolver.start(listener);
+        List<GrpcUpstream> changed = upstreams(2);
+        changed.get(1).setStatus(false);
+        cache.handlerUpstream(APP_NAME, changed);
+        cache.handlerUpstream(APP_NAME, upstreams(2));
+        cache.handlerUpstream(APP_NAME, upstreams(2));
+
+        ArgumentCaptor<NameResolver.ResolutionResult> results = verifySuccessfulResults(3);
+        assertEquals("false", statusOfSecondUpstream(results.getAllValues().get(1)));
+        assertEquals("true", statusOfSecondUpstream(results.getAllValues().get(2)));
+    }
+
+    @Test
+    public void testWeightChangePublishesAnotherResult() {
+        cache.handlerUpstream(APP_NAME, upstreams(2));
+        resolver.start(listener);
+        List<GrpcUpstream> changed = upstreams(2);
+        changed.get(0).setWeight(10);
+        Collections.reverse(changed);
+        cache.handlerUpstream(APP_NAME, changed);
+
+        verifySuccessfulResults(2);
+    }
+
+    private String statusOfSecondUpstream(final NameResolver.ResolutionResult result) {
+        LoadBalancer.Subchannel subchannel = mock(LoadBalancer.Subchannel.class);
+        when(subchannel.getAttributes()).thenReturn(result.getAddresses().get(1).getAttributes());
+        return SubChannels.getStatus(subchannel);
     }
 
     private ArgumentCaptor<NameResolver.ResolutionResult> verifySuccessfulResults(final int count) {

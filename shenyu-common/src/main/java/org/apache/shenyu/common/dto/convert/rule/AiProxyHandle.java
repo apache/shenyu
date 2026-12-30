@@ -17,17 +17,29 @@
 
 package org.apache.shenyu.common.dto.convert.rule;
 
+import com.google.gson.JsonParseException;
 import org.apache.shenyu.common.enums.AiModelProviderEnum;
+import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.common.utils.UriUtils;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 /**
  * this is Ai Proxy plugin handle.
  */
 public class AiProxyHandle {
+
+    private static final Pattern PATH_PREFIX = Pattern.compile("(?:/(?!\\.{1,2}(?:/|$))[a-zA-Z0-9._~-]++)++");
+
+    private String mode;
+
+    private String stripPrefix;
+
+    private transient String selectorSource;
 
     /**
      * provider.
@@ -43,6 +55,17 @@ public class AiProxyHandle {
      * api key.
      */
     private String apiKey;
+
+    /**
+     * Enable the OpenAI-compatible model discovery endpoint for routed selectors.
+     */
+    private boolean modelDiscoveryEnabled;
+
+    private AiModelRoutingPolicy modelRouting;
+
+    private String credentialRef;
+
+    private String credentialVersion;
 
     /**
      * model.
@@ -80,7 +103,9 @@ public class AiProxyHandle {
     private Map<String, FallbackConfig> fallbackTargets = Collections.emptyMap();
 
     /**
-     * AI protocol identifier.
+     * AI protocol identifier. The canonical identifiers live in
+     * {@code org.apache.shenyu.plugin.ai.protocol.AiProtocols} (module {@code shenyu-plugin-ai-protocol});
+     * the default literal is kept here to avoid the reverse dependency.
      */
     private String protocol = "openai-chat";
 
@@ -93,6 +118,12 @@ public class AiProxyHandle {
      * fully disabled and responses pass through byte for byte.
      */
     private AiStructuredOutputConfig structuredOutput;
+
+    /**
+     * Opt-in evaluation sample export for this selector (issue #8256); absent means
+     * the route produces no samples and holds no state.
+     */
+    private AiEvaluationRouteConfig evaluation;
 
     // flat fallback fields (to fit dashboard flat handle capability)
     private String fallbackEnabled;
@@ -110,9 +141,118 @@ public class AiProxyHandle {
     private Integer fallbackMaxTokens;
 
     /**
-     * enable proxy apikey authentication. When true, header X-API-KEY is required.
+     * Enable proxy key authentication using X-API-KEY by default.
      */
     private String proxyEnabled;
+
+    private boolean proxyBearerEnabled;
+
+    /**
+     * Read and validate an AI Proxy selector handle without including secrets in parse failures.
+     *
+     * @param source serialized selector handle
+     * @return validated handle bound to this exact selector update
+     */
+    public static AiProxyHandle fromSelectorHandle(final String source) {
+        final AiProxyHandle handle;
+        try {
+            handle = GsonUtils.getInstance().fromJson(source, AiProxyHandle.class);
+        } catch (JsonParseException | NumberFormatException e) {
+            throw new IllegalArgumentException("selector.invalidHandle");
+        }
+        if (Objects.isNull(handle)) {
+            throw new IllegalArgumentException("selector.invalidHandle");
+        }
+        handle.validateMode();
+        if (handle.modelDiscoveryEnabled && Objects.isNull(handle.modelRouting)) {
+            throw new IllegalArgumentException("modelDiscoveryEnabled.requiresModelRouting");
+        }
+        handle.selectorSource = source;
+        return handle;
+    }
+
+    /**
+     * Whether this cached handle belongs to the selector version matched for this request.
+     *
+     * @param source serialized handle of the matched selector
+     * @return true if the cached handle has the same source
+     */
+    public boolean matchesSelectorHandle(final String source) {
+        return Objects.equals(selectorSource, source);
+    }
+
+    /**
+     * Check the opt-in and fields used to route caller credentials.
+     */
+    public void validateMode() {
+        if (proxyBearerEnabled && (isPassthrough() || !Boolean.parseBoolean(proxyEnabled))) {
+            throw new IllegalArgumentException("proxyBearerEnabled.requiresConvertedProxy");
+        }
+        if (Objects.isNull(mode) || "converted".equals(mode)) {
+            if (hasProxyKeyIdentities() && !Boolean.parseBoolean(proxyEnabled)) {
+                throw new IllegalArgumentException("proxyKeyIdentities.requiresConvertedProxy");
+            }
+            return;
+        }
+        if (!isPassthrough()) {
+            throw new IllegalArgumentException("mode.unsupported");
+        }
+        if (Objects.nonNull(modelRouting)) {
+            throw new IllegalArgumentException("mode.passthroughModelRouting");
+        }
+        if (Objects.nonNull(credentialRef) || Objects.nonNull(credentialVersion)) {
+            throw new IllegalArgumentException("mode.passthroughManagedCredential");
+        }
+        UriUtils.parseHttpEndpoint(baseUrl);
+        if (Objects.nonNull(stripPrefix) && !stripPrefix.isEmpty() && !PATH_PREFIX.matcher(stripPrefix).matches()) {
+            throw new IllegalArgumentException("stripPrefix.invalidPath");
+        }
+    }
+
+    /**
+     * Check the explicit vendor-native opt-in.
+     *
+     * @return whether this selector forwards native requests
+     */
+    public boolean isPassthrough() {
+        return "passthrough".equals(mode);
+    }
+
+    /**
+     * Get the configured request mode.
+     *
+     * @return selector mode, or null for legacy conversion
+     */
+    public String getMode() {
+        return mode;
+    }
+
+    /**
+     * Set the selector request mode.
+     *
+     * @param mode request mode
+     */
+    public void setMode(final String mode) {
+        this.mode = mode;
+    }
+
+    /**
+     * Get the literal gateway prefix removed from the raw request path.
+     *
+     * @return optional path prefix
+     */
+    public String getStripPrefix() {
+        return stripPrefix;
+    }
+
+    /**
+     * Set the literal gateway prefix removed from the raw request path.
+     *
+     * @param stripPrefix optional path prefix
+     */
+    public void setStripPrefix(final String stripPrefix) {
+        this.stripPrefix = stripPrefix;
+    }
 
     /**
      * new default instance.
@@ -129,6 +269,48 @@ public class AiProxyHandle {
         aiProxyHandle.setStream(false);
         aiProxyHandle.setFallbackConfig(new FallbackConfig());
         return aiProxyHandle;
+    }
+
+    /**
+     * Whether this selector exposes its authorized virtual-model aliases.
+     *
+     * @return true when model discovery is enabled
+     */
+    public boolean isModelDiscoveryEnabled() {
+        return modelDiscoveryEnabled;
+    }
+
+    /**
+     * Enable the selector-local model discovery endpoint.
+     *
+     * @param modelDiscoveryEnabled whether to expose authorized model aliases
+     */
+    public void setModelDiscoveryEnabled(final boolean modelDiscoveryEnabled) {
+        this.modelDiscoveryEnabled = modelDiscoveryEnabled;
+    }
+
+    /**
+     * Get the optional selector-scoped model routing policy.
+     * @return validated model routing policy
+     */
+    public AiModelRoutingPolicy getModelRouting() {
+        return modelRouting;
+    }
+
+    /**
+     * Check whether this routed selector binds authenticated proxy keys to identities.
+     * @return true when at least one binding is configured
+     */
+    public boolean hasProxyKeyIdentities() {
+        return Objects.nonNull(modelRouting) && !modelRouting.proxyKeyIdentities().isEmpty();
+    }
+
+    /**
+     * Set the selector-scoped model routing policy.
+     * @param modelRouting validated policy
+     */
+    public void setModelRouting(final AiModelRoutingPolicy modelRouting) {
+        this.modelRouting = modelRouting;
     }
 
     /**
@@ -183,6 +365,38 @@ public class AiProxyHandle {
      */
     public void setApiKey(final String apiKey) {
         this.apiKey = apiKey;
+    }
+
+    /**
+     * Get the optional gateway-mounted credential reference.
+     * @return credential reference
+     */
+    public String getCredentialRef() {
+        return credentialRef;
+    }
+
+    /**
+     * Configure the gateway-mounted credential reference.
+     * @param credentialRef credential reference
+     */
+    public void setCredentialRef(final String credentialRef) {
+        this.credentialRef = credentialRef;
+    }
+
+    /**
+     * Get the optional version selected by the trusted configuration.
+     * @return credential version
+     */
+    public String getCredentialVersion() {
+        return credentialVersion;
+    }
+
+    /**
+     * Set the version of the referenced outbound credential.
+     * @param credentialVersion immutable source version
+     */
+    public void setCredentialVersion(final String credentialVersion) {
+        this.credentialVersion = credentialVersion;
     }
 
     /**
@@ -348,6 +562,24 @@ public class AiProxyHandle {
     }
 
     /**
+     * Get the opt-in evaluation sample export policy of this selector.
+     *
+     * @return evaluation route config, or {@code null} when disabled
+     */
+    public AiEvaluationRouteConfig getEvaluation() {
+        return evaluation;
+    }
+
+    /**
+     * Set the opt-in evaluation sample export policy of this selector.
+     *
+     * @param evaluation evaluation route config
+     */
+    public void setEvaluation(final AiEvaluationRouteConfig evaluation) {
+        this.evaluation = evaluation;
+    }
+
+    /**
      * Normalize this handle by assembling nested FallbackConfig from flat fields when enabled.
      *
      * @return this handle after normalization
@@ -435,6 +667,24 @@ public class AiProxyHandle {
         this.proxyEnabled = proxyEnabled;
     }
 
+    /**
+     * Whether this selector also accepts proxy keys as Bearer tokens.
+     *
+     * @return true when Bearer admission is enabled
+     */
+    public boolean isProxyBearerEnabled() {
+        return proxyBearerEnabled;
+    }
+
+    /**
+     * Allow a converted selector to accept proxy keys as Bearer tokens.
+     *
+     * @param proxyBearerEnabled whether to accept Bearer tokens
+     */
+    public void setProxyBearerEnabled(final boolean proxyBearerEnabled) {
+        this.proxyBearerEnabled = proxyBearerEnabled;
+    }
+
     @Override
     public boolean equals(final Object o) {
         if (this == o) {
@@ -445,8 +695,14 @@ public class AiProxyHandle {
         }
         AiProxyHandle that = (AiProxyHandle) o;
         return Objects.equals(provider, that.provider)
+                && modelDiscoveryEnabled == that.modelDiscoveryEnabled
+                && Objects.equals(modelRouting, that.modelRouting)
+                && Objects.equals(mode, that.mode)
+                && Objects.equals(stripPrefix, that.stripPrefix)
                 && Objects.equals(baseUrl, that.baseUrl)
                 && Objects.equals(apiKey, that.apiKey)
+                && Objects.equals(credentialRef, that.credentialRef)
+                && Objects.equals(credentialVersion, that.credentialVersion)
                 && Objects.equals(model, that.model)
                 && Objects.equals(temperature, that.temperature)
                 && Objects.equals(maxTokens, that.maxTokens)
@@ -456,13 +712,15 @@ public class AiProxyHandle {
                 && Objects.equals(fallbackTargets, that.fallbackTargets)
                 && Objects.equals(requestBodyOverrides, that.requestBodyOverrides)
                 && Objects.equals(requestBodyForceOverride, that.requestBodyForceOverride)
-                && Objects.equals(proxyEnabled, that.proxyEnabled);
+                && Objects.equals(proxyEnabled, that.proxyEnabled)
+                && proxyBearerEnabled == that.proxyBearerEnabled;
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(provider, baseUrl, apiKey, model, temperature, maxTokens, stream, fallbackConfig,
-                requestBodyOverrides, requestBodyForceOverride, dynamicFallbackEnabled, fallbackTargets, proxyEnabled);
+        return Objects.hash(provider, modelDiscoveryEnabled, modelRouting, mode, stripPrefix, baseUrl, apiKey, credentialRef, credentialVersion,
+                model, temperature, maxTokens, stream, fallbackConfig, dynamicFallbackEnabled, fallbackTargets, requestBodyOverrides, requestBodyForceOverride,
+                proxyEnabled, proxyBearerEnabled);
     }
 
     @Override
@@ -482,6 +740,7 @@ public class AiProxyHandle {
                 + (Objects.isNull(requestBodyOverrides) ? null : requestBodyOverrides.keySet())
                 + ", requestBodyForceOverride=" + requestBodyForceOverride
                 + ", proxyEnabled=" + proxyEnabled
+                + ", proxyBearerEnabled=" + proxyBearerEnabled
                 + '}';
     }
 

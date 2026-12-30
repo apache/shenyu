@@ -422,6 +422,8 @@ public class NettyHttpProperties {
 
         private List<SslCrtAndKeyFile> certificates;
 
+        private Integer reloadIntervalSeconds = 0;
+
         /**
          * Get default kubernetes secret namespace.
          *
@@ -502,6 +504,22 @@ public class NettyHttpProperties {
          */
         public void setCertificates(final List<SslCrtAndKeyFile> certificates) {
             this.certificates = certificates;
+        }
+
+        /**
+         * get the interval in seconds for re-reading manual certificate files, zero disables it.
+         * @return reload interval seconds
+         */
+        public Integer getReloadIntervalSeconds() {
+            return reloadIntervalSeconds;
+        }
+
+        /**
+         * set the interval in seconds for re-reading manual certificate files, zero disables it.
+         * @param reloadIntervalSeconds reload interval seconds
+         */
+        public void setReloadIntervalSeconds(final Integer reloadIntervalSeconds) {
+            this.reloadIntervalSeconds = reloadIntervalSeconds;
         }
     }
 }

@@ -17,8 +17,12 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.shenyu.common.ai.AiNormalizedRequestView;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.dto.PluginData;
@@ -35,6 +39,7 @@ import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.common.metrics.AiTerminalEvent;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
+import org.apache.shenyu.plugin.ai.common.view.AiRequestViewOperations;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiProxyApiKeyCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
@@ -50,6 +55,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigSe
 import org.apache.shenyu.plugin.ai.proxy.enhanced.subscriber.CommonAiProxyApiKeyDataSubscriber;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiTransportException;
+import org.apache.shenyu.plugin.ai.protocol.AiProtocols;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -57,9 +63,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
@@ -73,6 +82,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.TimeoutException;
@@ -83,6 +93,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * Compatibility tests through AiProxyEngine instead of Spring AI clients.
@@ -135,6 +149,20 @@ class AiProxyPluginTest {
         assertEquals("Hello", forwarded.get("messages").get(0).get("content").asText());
     }
 
+    @Test
+    void nativeClientCredentialsDoNotEnablePassthroughOnAnExistingSelector() {
+        exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/vendor/v1/messages?key=client-query-key")
+                .header("Authorization", "Bearer client-key").header("x-api-key", "client-header-key").body(REQUEST_BODY));
+        StepVerifier.create(execute(plugin(request -> Mono.just(response(200, "{}"))))).verifyComplete();
+
+        assertEquals(HttpStatus.OK, exchange.getResponse().getStatusCode());
+        assertEquals(1, requests.size());
+        AiUpstreamRequest upstream = requests.get(0);
+        assertEquals("https://main.example/v1/chat/completions", upstream.getUri().toString());
+        assertEquals(List.of("Bearer primary-key"), upstream.getHeaders().get("Authorization"));
+        assertFalse(upstream.getHeaders().keySet().stream().anyMatch(Constants.X_API_KEY::equalsIgnoreCase));
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {400, 401, 429, 500, 503})
     void forwardsUpstreamErrorsAndHeaders(final int status) {
@@ -179,11 +207,107 @@ class AiProxyPluginTest {
     }
 
     @Test
-    void testExecuteWithValidProxyApiKey() {
+    void testExecuteWithBlankProtocolResolvedFromRequestPath() {
+        // a fresh handler carries no global defaults, so a blank selector protocol reaches the engine blank
+        handle.setProtocol("");
+        exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/v1/responses").body("{\"input\":\"hello\"}"));
+        AiProxyEngine engine = mock(AiProxyEngine.class);
+        when(engine.execute(any(), any(JsonNode.class), any(), any(), any())).thenReturn(Mono.empty());
+        handler.getSelectorCachedHandle().cachedHandle(CacheKeyUtils.INST.getKey(SELECTOR_ID, Constants.DEFAULT_RULE), handle);
+        AiProxyPlugin plugin = new AiProxyPlugin(new AiProxyConfigService(handler), engine, handler, null);
+        StepVerifier.create(execute(plugin)).verifyComplete();
+        ArgumentCaptor<JsonNode> payloadCaptor = ArgumentCaptor.forClass(JsonNode.class);
+        ArgumentCaptor<AiCommonConfig> configCaptor = ArgumentCaptor.forClass(AiCommonConfig.class);
+        verify(engine).execute(any(), payloadCaptor.capture(), configCaptor.capture(), any(), any());
+        assertEquals("openai-responses", configCaptor.getValue().getProtocol());
+        assertEquals("hello", payloadCaptor.getValue().get("input").asText());
+    }
+
+    @Test
+    void blankProtocolPublishesTheResolvedIdentityOnTheView() {
+        handle.setProtocol("");
+        // the path resolves responses even though the body keeps the chat shape
+        exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/v1/responses").body(REQUEST_BODY));
+        AiProxyEngine engine = mock(AiProxyEngine.class);
+        when(engine.execute(any(), any(JsonNode.class), any(), any(), any())).thenReturn(Mono.empty());
+        handler.getSelectorCachedHandle().cachedHandle(CacheKeyUtils.INST.getKey(SELECTOR_ID, Constants.DEFAULT_RULE), handle);
+        AiProxyPlugin plugin = new AiProxyPlugin(new AiProxyConfigService(handler), engine, handler, null);
+        StepVerifier.create(execute(plugin)).verifyComplete();
+
+        AiNormalizedRequestView view = AiRequestViewOperations.snapshot(exchange).orElseThrow();
+        assertEquals("openai-responses", view.protocol());
+        assertFalse(view.supported());
+    }
+
+    @Test
+    void configuredProtocolStaysAuthoritativeAndReportsADetectionMismatch() {
+        Logger logger = (Logger) LoggerFactory.getLogger(AiProxyPlugin.class);
+        ListAppender<ILoggingEvent> messages = new ListAppender<>();
+        messages.start();
+        logger.addAppender(messages);
+        try {
+            // a preceding AI plugin already published the detected identity
+            handle.setProtocol(AiProtocols.OPENAI_CHAT);
+            exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/v1/responses").body(REQUEST_BODY));
+            exchange.getAttributes().put(Constants.AI_PROTOCOL, AiProtocols.OPENAI_RESPONSES);
+            AiProxyEngine engine = mock(AiProxyEngine.class);
+            when(engine.execute(any(), any(JsonNode.class), any(), any(), any())).thenReturn(Mono.empty());
+            handler.getSelectorCachedHandle().cachedHandle(CacheKeyUtils.INST.getKey(SELECTOR_ID, Constants.DEFAULT_RULE), handle);
+            AiProxyPlugin plugin = new AiProxyPlugin(new AiProxyConfigService(handler), engine, handler, null);
+            StepVerifier.create(execute(plugin)).verifyComplete();
+
+            ArgumentCaptor<AiCommonConfig> configCaptor = ArgumentCaptor.forClass(AiCommonConfig.class);
+            verify(engine).execute(any(), any(JsonNode.class), configCaptor.capture(), any(), any());
+            assertEquals(AiProtocols.OPENAI_CHAT, configCaptor.getValue().getProtocol());
+            assertTrue(messages.list.stream().map(ILoggingEvent::getFormattedMessage)
+                    .anyMatch(message -> message.contains("contradicts") && message.contains("/v1/responses")));
+        } finally {
+            logger.detachAppender(messages);
+            messages.stop();
+        }
+    }
+
+    @Test
+    void detectionMismatchIsNotReportedForACustomProtocol() {
+        Logger logger = (Logger) LoggerFactory.getLogger(AiProxyPlugin.class);
+        ListAppender<ILoggingEvent> messages = new ListAppender<>();
+        messages.start();
+        logger.addAppender(messages);
+        try {
+            // a custom protocol bean is outside the built-in descriptors, so detection cannot contradict it
+            handle.setProtocol("custom-chat");
+            exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/v1/responses").body(REQUEST_BODY));
+            exchange.getAttributes().put(Constants.AI_PROTOCOL, AiProtocols.OPENAI_RESPONSES);
+            AiProxyEngine engine = mock(AiProxyEngine.class);
+            when(engine.execute(any(), any(JsonNode.class), any(), any(), any())).thenReturn(Mono.empty());
+            handler.getSelectorCachedHandle().cachedHandle(CacheKeyUtils.INST.getKey(SELECTOR_ID, Constants.DEFAULT_RULE), handle);
+            AiProxyPlugin plugin = new AiProxyPlugin(new AiProxyConfigService(handler), engine, handler, null);
+            StepVerifier.create(execute(plugin)).verifyComplete();
+
+            assertTrue(messages.list.stream().map(ILoggingEvent::getFormattedMessage)
+                    .noneMatch(message -> message.contains("contradicts")));
+        } finally {
+            logger.detachAppender(messages);
+            messages.stop();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,proxy-valid,", "false,proxy-valid,Bearer unrelated", "true,proxy-valid,",
+            "true,,bEaReR   proxy-valid", "true,proxy-valid,Bearer proxy-valid"})
+    void testExecuteWithValidProxyApiKey(final boolean bearerEnabled, final String key, final String authorization) {
         handle.setProxyEnabled("true");
+        handle.setProxyBearerEnabled(bearerEnabled);
         AiProxyApiKeyCache.getInstance().cache(ProxyApiKeyData.builder().id("internal-id").selectorId(SELECTOR_ID).proxyApiKey("proxy-valid")
                 .realApiKey("real-key").enabled(true).build());
-        exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/test").header(Constants.X_API_KEY, "proxy-valid").body(REQUEST_BODY));
+        MockServerHttpRequest.BodyBuilder builder = MockServerHttpRequest.post("/test");
+        if (Objects.nonNull(key)) {
+            builder.header(Constants.X_API_KEY, key);
+        }
+        if (Objects.nonNull(authorization)) {
+            builder.header(HttpHeaders.AUTHORIZATION, authorization);
+        }
+        exchange = MockServerWebExchange.from(builder.body(REQUEST_BODY));
         List<org.apache.shenyu.common.audit.AgentInvocationAuditEvent> audits = new java.util.concurrent.CopyOnWriteArrayList<>();
         StepVerifier.create(execute(plugin(request -> Mono.just(response(200, "ok")),
                 org.apache.shenyu.common.audit.AgentInvocationAuditBridge.ai(null, audits::add)))).verifyComplete();
@@ -200,6 +324,42 @@ class AiProxyPluginTest {
         exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/test").header(Constants.X_API_KEY, "invalid").body(REQUEST_BODY));
         StepVerifier.create(execute(plugin(request -> Mono.just(response(200, "unexpected"))))).verifyComplete();
         assertEquals(HttpStatus.UNAUTHORIZED, exchange.getResponse().getStatusCode());
+        assertTrue(requests.isEmpty());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Bearer other-key", "Bearer PROXY-VALID", "Bearer", "Bearer proxy-valid extra",
+            "Bearer proxy-valid, Bearer other-key", "Basic proxy-valid", ""})
+    void rejectsConflictingOrMalformedAuthorizationBeforeReadingTheBody(final String authorization) {
+        handle.setProxyBearerEnabled(true);
+        assertRejectedCredentials(MockServerHttpRequest.post("/test")
+                .header(Constants.X_API_KEY, "proxy-valid").header(HttpHeaders.AUTHORIZATION, authorization), SELECTOR_ID);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Authorization,Bearer proxy-valid", "X-API-KEY,proxy-valid"})
+    void rejectsRepeatedProxyCredentials(final String header, final String value) {
+        handle.setProxyBearerEnabled(true);
+        assertRejectedCredentials(MockServerHttpRequest.post("/test").header(header, value, value), SELECTOR_ID);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,selector-test", "true,other-selector"})
+    void bearerKeysRequireAnOptedInSelectorWithItsOwnMapping(final boolean enabled, final String mappingSelector) {
+        handle.setProxyBearerEnabled(enabled);
+        assertRejectedCredentials(MockServerHttpRequest.post("/test").header(HttpHeaders.AUTHORIZATION, "Bearer proxy-valid"), mappingSelector);
+    }
+
+    private void assertRejectedCredentials(final MockServerHttpRequest.BodyBuilder builder, final String mappingSelector) {
+        handle.setProxyEnabled("true");
+        AiProxyApiKeyCache.getInstance().cache(ProxyApiKeyData.builder().selectorId(mappingSelector).proxyApiKey("proxy-valid")
+                .realApiKey("real-key").enabled(true).build());
+        BodyProbe body = new BodyProbe();
+        exchange = MockServerWebExchange.from(builder.body(body.flux(REQUEST_BODY)));
+        StepVerifier.create(execute(plugin(request -> Mono.just(response(200, "unexpected"))))).verifyComplete();
+        assertEquals(HttpStatus.UNAUTHORIZED, exchange.getResponse().getStatusCode());
+        StepVerifier.create(exchange.getResponse().getBody()).verifyComplete();
+        assertBodyNotSubscribed(body);
         assertTrue(requests.isEmpty());
     }
 
@@ -279,6 +439,43 @@ class AiProxyPluginTest {
         StepVerifier.create(execute(plugin(request -> Mono.just(response(200, "unexpected"))))).verifyComplete();
         assertEquals(HttpStatus.BAD_REQUEST, exchange.getResponse().getStatusCode());
         assertTrue(requests.isEmpty());
+        AiNormalizedRequestView view = AiRequestViewOperations.snapshot(exchange).orElseThrow();
+        assertFalse(view.supported());
+        assertEquals(AiProtocols.OPENAI_CHAT, view.protocol());
+        assertEquals(AiNormalizedRequestView.ViewKind.WIRE, view.viewKind());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", "{", "[]", "{\"input\":1,\"input\":2}", "{\"input\":\"hi\"} {}"})
+    void rejectedBodySupersedesAnEarlierInspection(final String body) {
+        handle.setProtocol("");
+        exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/v1/responses").body(body));
+        final AiNormalizedRequestView wire = AiRequestViewOperations.ensurePublished(exchange, "{\"input\":\"before\"}", null);
+        AiRequestViewOperations.snapshotAndRecordInspection(exchange, "consumer");
+        StepVerifier.create(execute(plugin(request -> Mono.just(response(200, "unexpected"))))).verifyComplete();
+
+        assertEquals(HttpStatus.BAD_REQUEST, exchange.getResponse().getStatusCode());
+        assertTrue(requests.isEmpty());
+        AiNormalizedRequestView view = AiRequestViewOperations.snapshot(exchange).orElseThrow();
+        assertFalse(view.supported());
+        assertEquals(AiProtocols.OPENAI_RESPONSES, view.protocol());
+        assertEquals(wire.generation() + 1, view.generation());
+        assertEquals(wire, AiRequestViewOperations.wireSnapshot(exchange).orElseThrow());
+        assertFalse(AiRequestViewOperations.inspectionReport(exchange).get(0).current());
+    }
+
+    @Test
+    void emptyPublisherKeepsTheCachedProtocolOnTheRejectedView() {
+        handle.setProtocol("");
+        exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/test").build());
+        exchange.getAttributes().put(Constants.AI_PROTOCOL, AiProtocols.OPENAI_RESPONSES);
+        StepVerifier.create(execute(plugin(request -> Mono.just(response(200, "unexpected"))))).verifyComplete();
+        assertEquals(HttpStatus.BAD_REQUEST, exchange.getResponse().getStatusCode());
+        assertTrue(requests.isEmpty());
+        AiNormalizedRequestView view = AiRequestViewOperations.snapshot(exchange).orElseThrow();
+        assertFalse(view.supported());
+        assertEquals(AiProtocols.OPENAI_RESPONSES, view.protocol());
+        assertEquals("request body is empty", view.unsupportedReason());
     }
 
     @Test
@@ -395,6 +592,45 @@ class AiProxyPluginTest {
         assertNull(events.get(1).context().getSubject());
         assertNotEquals("forged", events.get(0).context().getRequestId());
         assertNotEquals(events.get(0).context().getRequestId(), events.get(1).context().getRequestId());
+    }
+
+    @Test
+    void standaloneProxyKeepsLogicalRequestIdAndRefreshesRouteIdentity() {
+        final List<AiTerminalEvent> events = new ArrayList<>();
+        final AiProxyPlugin plugin = plugin(request -> Mono.just(response(200, "{}")), events::add);
+        final MockServerWebExchange current = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/test").body(REQUEST_BODY));
+        final AgentRequestContext correlation = new AgentRequestContext(
+                "correlation-id", "llm", "aiRequestId-selector", "aiRequestId-rule");
+        rule.setId("proxy-rule");
+
+        StepVerifier.create(plugin.doExecute(current, ignored -> Mono.empty(), selector, rule)
+                        .contextWrite(context -> context.put(AgentRequestContext.REACTOR_KEY, correlation)))
+                .verifyComplete();
+
+        assertEquals(1, events.size());
+        assertEquals("correlation-id", events.get(0).context().getRequestId());
+        assertEquals(SELECTOR_ID, events.get(0).context().getSelectorId());
+        assertEquals("proxy-rule", events.get(0).context().getRuleId());
+    }
+
+    @Test
+    void standaloneProxyReplacesUnsafeExistingRequestId() {
+        final List<AiTerminalEvent> events = new ArrayList<>();
+        final AiProxyPlugin plugin = plugin(request -> Mono.just(response(200, "{}")), events::add);
+        final MockServerWebExchange current = MockServerWebExchange.from(
+                MockServerHttpRequest.post("/test").body(REQUEST_BODY));
+        final AgentRequestContext unsafe = new AgentRequestContext(
+                "bad id", "llm", "aiRequestId-selector", "aiRequestId-rule");
+        rule.setId("proxy-rule");
+
+        StepVerifier.create(plugin.doExecute(current, ignored -> Mono.empty(), selector, rule)
+                        .contextWrite(context -> context.put(AgentRequestContext.REACTOR_KEY, unsafe)))
+                .verifyComplete();
+
+        assertEquals(1, events.size());
+        assertNotEquals("bad id", events.get(0).context().getRequestId());
+        assertTrue(AgentRequestContext.isReusableRequestId(events.get(0).context().getRequestId()));
     }
 
     @Test

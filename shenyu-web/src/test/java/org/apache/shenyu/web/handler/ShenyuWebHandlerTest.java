@@ -20,12 +20,15 @@ package org.apache.shenyu.web.handler;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.PluginHandlerEventEnum;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
 import org.apache.shenyu.plugin.base.cache.PluginHandlerEvent;
+import org.apache.shenyu.plugin.base.revision.NamespaceRevisionRegistry;
 import org.apache.shenyu.web.loader.ShenyuLoaderService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,6 +36,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -41,11 +45,21 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.lang.reflect.Modifier;
+import java.lang.reflect.Proxy;
 import java.net.InetSocketAddress;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import ch.qos.logback.classic.Level;
@@ -57,7 +71,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * test for ShenyuWebHandler.
@@ -97,6 +115,33 @@ public final class ShenyuWebHandlerTest {
         Mono<Void> handle = shenyuWebHandler.handle(exchange);
         StepVerifier.create(handle).expectSubscription().verifyComplete();
 
+    }
+
+    @Test
+    public void guardedForkRestoresItsConstraintAfterAPluginReplacesTheReactorContext() {
+        var parent = MockServerWebExchange.from(MockServerHttpRequest.get("/mcp"));
+        var child = MockServerWebExchange.from(MockServerHttpRequest.get("/orders"));
+        var guard = mock(HttpToolDispatchGuard.class);
+        ShenyuPlugin entry = new TestPlugin1() {
+            @Override
+            public Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
+                return exchange == parent ? chain.fork(guard).execute(child)
+                        : chain.execute(exchange).contextWrite(ignored -> reactor.util.context.Context.empty());
+            }
+        };
+        ShenyuPlugin transport = new TestPlugin3() {
+            @Override
+            public Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
+                return Mono.deferContextual(context -> {
+                    assertEquals(child, exchange);
+                    assertEquals(guard, context.get(HttpToolDispatchGuard.class));
+                    return Mono.empty();
+                });
+            }
+        };
+        var handler = new ShenyuWebHandler(List.of(entry, transport), shenyuLoaderService, new ShenyuConfig());
+        StepVerifier.create(handler.handle(parent)).verifyComplete();
+        verify(guard, times(2)).checkRoute(child);
     }
 
     @Test
@@ -174,6 +219,54 @@ public final class ShenyuWebHandlerTest {
     }
 
     @Test
+    public void warnsOnceWhenRequestsArriveBeforeTheFirstRevision() throws Exception {
+        NamespaceRevisionRegistry revisions = new NamespaceRevisionRegistry();
+        shenyuWebHandler.setNamespaceRevisionRegistry(revisions);
+        String namespace = "waiting-for-first-revision";
+        Logger logger = (Logger) LoggerFactory.getLogger(NamespaceRevisionRegistry.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        int callers = 4;
+        ExecutorService pool = Executors.newFixedThreadPool(callers);
+        try {
+            MockServerWebExchange legacy = MockServerWebExchange.from(MockServerHttpRequest.get("/"));
+            StepVerifier.create(shenyuWebHandler.handle(legacy)).verifyComplete();
+            revisions.expectNamespaceRevision(namespace);
+            assertTrue(appender.list.isEmpty());
+
+            CyclicBarrier start = new CyclicBarrier(callers);
+            Callable<Void> request = () -> {
+                start.await(10, TimeUnit.SECONDS);
+                assertRequestUnavailable();
+                return null;
+            };
+            for (Future<Void> result : pool.invokeAll(Collections.nCopies(callers, request), 15, TimeUnit.SECONDS)) {
+                result.get();
+            }
+            revisions.expectNamespaceRevision(namespace);
+            assertRequestUnavailable();
+            assertEquals(1, appender.list.size());
+            ILoggingEvent warning = appender.list.get(0);
+            assertEquals(Level.WARN, warning.getLevel());
+            String message = warning.getFormattedMessage();
+            assertTrue(message.contains(namespace));
+            assertTrue(message.contains("503"));
+            assertTrue(message.contains("first valid configuration revision"));
+        } finally {
+            pool.shutdownNow();
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    private void assertRequestUnavailable() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/"));
+        StepVerifier.create(shenyuWebHandler.handle(exchange)).verifyComplete();
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, exchange.getResponse().getStatusCode());
+    }
+
+    @Test
     public void putExtPlugins() {
         shenyuWebHandler.putExtPlugins(Collections.emptyList());
         shenyuWebHandler.putExtPlugins(Collections.singletonList(new TestPlugin2()));
@@ -190,6 +283,95 @@ public final class ShenyuWebHandlerTest {
         shenyuWebHandler.removeExtPlugins(Collections.emptySet());
         shenyuWebHandler.removeExtPlugins(Set.of(plugin1.named()));
         assertEquals(Collections.singletonList(plugin2), shenyuWebHandler.getPlugins());
+    }
+
+    @Test
+    public void removeExtPluginsRestoresConfiguredCacheOrder() {
+        assertExtensionRemovalRestoresCacheOrder(false, false);
+    }
+
+    @Test
+    public void removeExtPluginsByClassLoaderRestoresConfiguredCacheOrder() {
+        assertExtensionRemovalRestoresCacheOrder(true, false);
+    }
+
+    @Test
+    public void removeExtPluginsRestoresOrderWhenConfiguredSortsTie() {
+        assertExtensionRemovalRestoresCacheOrder(false, true);
+    }
+
+    @Test
+    public void removeExtPluginsByClassLoaderRestoresOrderWhenConfiguredSortsTie() {
+        assertExtensionRemovalRestoresCacheOrder(true, true);
+    }
+
+    private void assertExtensionRemovalRestoresCacheOrder(final boolean byClassLoader, final boolean equalSort) {
+        String extensionName = "test-auth-extension";
+        int cacheSort = PluginEnum.CACHE.getCode();
+        int rewriteSort = equalSort ? cacheSort : PluginEnum.REWRITE.getCode();
+        BaseDataCache dataCache = BaseDataCache.getInstance();
+        Map<String, PluginData> previous = new HashMap<>();
+        for (String name : List.of("cache", "rewrite", extensionName)) {
+            previous.put(name, dataCache.obtainPluginData(name));
+            dataCache.removePluginDataByPluginName(name);
+        }
+        try {
+            dataCache.cachePluginData(PluginData.builder().name("cache").sort(cacheSort).enabled(true).build());
+            dataCache.cachePluginData(PluginData.builder().name("rewrite").sort(rewriteSort).enabled(true).build());
+            PluginData extensionData = PluginData.builder().name(extensionName).role("Authentication")
+                    .sort(PluginEnum.KEY_AUTH.getCode()).enabled(true).build();
+            dataCache.cachePluginData(extensionData);
+            List<String> executions = new ArrayList<>();
+            ShenyuPlugin cache = recordingPlugin("cache", PluginEnum.CACHE.getCode(), executions);
+            ShenyuPlugin rewrite = recordingPlugin("rewrite", PluginEnum.REWRITE.getCode(), executions);
+            ShenyuPlugin delegate = recordingPlugin(extensionName, PluginEnum.KEY_AUTH.getCode(), executions);
+            ClassLoader extensionLoader = new ClassLoader(ShenyuPlugin.class.getClassLoader()) { };
+            ShenyuPlugin extension = (ShenyuPlugin) Proxy.newProxyInstance(extensionLoader, new Class<?>[] {ShenyuPlugin.class},
+                    (proxy, method, args) -> method.invoke(delegate, args));
+            ShenyuConfig config = new ShenyuConfig();
+            config.getScheduler().setEnabled(false);
+            ShenyuWebHandler handler = new ShenyuWebHandler(List.of(cache, rewrite), shenyuLoaderService, config);
+            handler.putExtPlugins(List.of(extension));
+            List<ShenyuPlugin> previousOrder = handler.getPlugins();
+            assertEquals(List.of(rewrite, extension, cache), previousOrder);
+            StepVerifier.create(handler.handle(MockServerWebExchange.from(MockServerHttpRequest.get("/original"))))
+                    .expectComplete().verify(Duration.ofSeconds(2));
+            assertEquals(List.of("rewrite:/original", extensionName + ":/rewritten", "cache:/rewritten"), executions);
+            if (byClassLoader) {
+                handler.removeExtPluginsByClassLoader(extensionLoader);
+            } else {
+                handler.removeExtPlugins(Set.of(extensionName));
+            }
+            assertEquals(List.of(cache, rewrite), handler.getPlugins());
+            assertEquals(List.of(rewrite, extension, cache), previousOrder);
+            executions.clear();
+            StepVerifier.create(handler.handle(MockServerWebExchange.from(MockServerHttpRequest.get("/original"))))
+                    .expectComplete().verify(Duration.ofSeconds(2));
+            assertEquals(List.of("cache:/original", "rewrite:/original"), executions);
+            handler.onApplicationEvent(new PluginHandlerEvent(PluginHandlerEventEnum.ENABLED, extensionData));
+            assertEquals(List.of(cache, rewrite), handler.getPlugins());
+        } finally {
+            previous.forEach((name, data) -> {
+                dataCache.removePluginDataByPluginName(name);
+                dataCache.cachePluginData(data);
+            });
+        }
+    }
+
+    private ShenyuPlugin recordingPlugin(final String name, final int order, final List<String> executions) {
+        ShenyuPlugin plugin = mock(ShenyuPlugin.class, name);
+        when(plugin.named()).thenReturn(name);
+        when(plugin.getOrder()).thenReturn(order);
+        when(plugin.execute(any(), any())).thenAnswer(invocation -> {
+            ServerWebExchange exchange = invocation.getArgument(0);
+            ShenyuPluginChain chain = invocation.getArgument(1);
+            executions.add(name + ":" + exchange.getRequest().getPath().value());
+            if ("rewrite".equals(name)) {
+                exchange = exchange.mutate().request(exchange.getRequest().mutate().path("/rewritten").build()).build();
+            }
+            return chain.execute(exchange);
+        });
+        return plugin;
     }
 
     @Test

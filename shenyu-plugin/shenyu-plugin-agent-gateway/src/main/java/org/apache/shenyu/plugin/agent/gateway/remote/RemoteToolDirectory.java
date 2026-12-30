@@ -36,19 +36,26 @@ import reactor.core.publisher.Mono;
 /** Complete bounded remote directory with stable exposed-name lookup and native result routing. */
 public final class RemoteToolDirectory {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = RemoteMcpHttpSupport.JSON;
 
     private final Map<String, Entry> entries;
 
     private final RemoteResourceDirectory resources;
+
+    private final RemotePromptDirectory prompts;
 
     private RemoteToolDirectory(final Map<String, Entry> values) {
         this(values, RemoteResourceDirectory.empty());
     }
 
     private RemoteToolDirectory(final Map<String, Entry> values, final RemoteResourceDirectory resources) {
+        this(values, resources, RemotePromptDirectory.empty());
+    }
+
+    private RemoteToolDirectory(final Map<String, Entry> values, final RemoteResourceDirectory resources, final RemotePromptDirectory prompts) {
         entries = Map.copyOf(values);
         this.resources = resources;
+        this.prompts = prompts;
     }
 
     /**
@@ -95,7 +102,8 @@ public final class RemoteToolDirectory {
                 .collectList()
                 .map(pages -> build(pages, maxTools))
                 .flatMap(directory -> RemoteResourceDirectory.discover(targets.stream().map(Target::resources).filter(Objects::nonNull).toList())
-                        .map(resources -> new RemoteToolDirectory(directory.entries, resources)))
+                        .flatMap(resources -> RemotePromptDirectory.discover(targets.stream().map(Target::prompts).filter(Objects::nonNull).toList())
+                                .map(prompts -> new RemoteToolDirectory(directory.entries, resources, prompts))))
                 .timeout(Duration.ofSeconds(5))
         );
     }
@@ -114,12 +122,11 @@ public final class RemoteToolDirectory {
         }
         return Mono.defer(() -> target.pages().apply(cursor)).flatMap(reply -> {
             for (McpSchema.Tool tool : reply.tools()) {
-                if (Objects.isNull(tool.name()) || tool.name().isBlank() || Objects.isNull(tool.description()) || tool.description().isBlank()) {
+                if (Objects.isNull(tool) || Objects.isNull(tool.name()) || tool.name().isBlank() || Objects.isNull(tool.inputSchema())) {
                     return Mono.error(new IllegalArgumentException("Invalid tool definition"));
                 }
-                org.apache.shenyu.plugin.agent.gateway.tool.AgentToolRegistry.validateDefinition(
-                    target.name() + "." + tool.name(),
-                    tool.description(),
+                // Remote MCP tools may omit description per the MCP spec; local providers remain strictly non-blank.
+                org.apache.shenyu.plugin.agent.gateway.tool.AgentToolDefinition.validateInputSchema(
                     com.google.gson.JsonParser.parseString(JSON.valueToTree(tool.inputSchema()).toString()).getAsJsonObject()
                 );
                 // SDK records contain nested mutable maps; the directory owns an independent copy.
@@ -203,6 +210,10 @@ public final class RemoteToolDirectory {
         return resources;
     }
 
+    public RemotePromptDirectory prompts() {
+        return prompts;
+    }
+
     /**
      * definitions.
      * @param rule trusted rule value
@@ -244,7 +255,7 @@ public final class RemoteToolDirectory {
                 throw new IllegalArgumentException("Combined local/remote tool budget exceeded");
             }
         }
-        return new RemoteToolDirectory(result, resources);
+        return new RemoteToolDirectory(result, resources, prompts);
     }
 
     /**
@@ -315,8 +326,16 @@ public final class RemoteToolDirectory {
         Function<String, Mono<McpSchema.ListToolsResult>> pages,
         Function<McpSchema.CallToolRequest, Mono<McpSchema.CallToolResult>> calls,
         Function<McpSchema.CallToolRequest, Mono<ObjectNode>> rawCalls,
-        RemoteResourceDirectory.Target resources
+        RemoteResourceDirectory.Target resources,
+        RemotePromptDirectory.Target prompts
     ) {
+
+        public Target(final String name, final Function<String, Mono<McpSchema.ListToolsResult>> pages,
+                      final Function<McpSchema.CallToolRequest, Mono<McpSchema.CallToolResult>> calls,
+                      final Function<McpSchema.CallToolRequest, Mono<ObjectNode>> rawCalls, final RemoteResourceDirectory.Target resources) {
+            this(name, pages, calls, rawCalls, resources, null);
+        }
+
         public Target(final String name, final Function<String, Mono<McpSchema.ListToolsResult>> pages,
                       final Function<McpSchema.CallToolRequest, Mono<McpSchema.CallToolResult>> calls,
                       final Function<McpSchema.CallToolRequest, Mono<ObjectNode>> rawCalls) {

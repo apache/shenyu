@@ -38,7 +38,7 @@ Apache ShenYu is a Java-based gateway for service proxying, protocol conversion,
 | Registration and discovery | Client SDKs register service addresses and API metadata with Admin. Registry integrations support discovery; an optional Kubernetes controller reconciles Ingress and Endpoints resources. |
 | Security and traffic control | WAF, signing, authentication plugins, load balancing, rate limiting, and fault tolerance through Resilience4j and Sentinel; deprecated Hystrix remains available as an external plugin (see [plugin-store-hystrix](docs/plugin-store-hystrix.md)). |
 | Caching and transformation | In-memory or Redis-backed response caching, URL rewriting, redirection, and request/response transformation. |
-| Dynamic configuration | Admin persists plugins, selectors, rules, metadata, and authentication data. WebSocket sync is the default; HTTP long polling, ZooKeeper, Nacos, and etcd are available. Apollo remains available during its deprecation release and is planned to move to an external extension (see [Apollo migration](docs/plugin-store-apollo.md)). Consul sync is available as an external extension (see [plugin-store-consul](docs/plugin-store-consul.md)). Gateway replicas apply updates to their local caches. |
+| Dynamic configuration | Admin persists plugins, selectors, rules, metadata, and authentication data. WebSocket sync is the default; HTTP long polling, ZooKeeper, Nacos, and etcd are available. Apollo sync and registry are available as an external extension (see [Apollo migration](docs/plugin-store-apollo.md)). Consul sync is available as an external extension (see [plugin-store-consul](docs/plugin-store-consul.md)). Gateway replicas apply updates to their local caches. |
 | Observability | Metrics and logging plugins, including Kafka and Elasticsearch destinations; email and DingTalk alerts from Admin. |
 | AI and MCP | AI proxy, prompt processing, token limits, sensitive-word filtering, AI request/response transformation, and an MCP server plugin with SSE and Streamable HTTP. |
 
@@ -77,6 +77,8 @@ docker run -d --name shenyu-bootstrap --network shenyu -p 127.0.0.1:9195:9195 \
   -e SHENYU_LOCAL_ENABLED=true -e SHENYU_LOCAL_SHA512KEY \
   apache/shenyu-bootstrap:latest
 ```
+
+Local management controllers are registered only when `SHENYU_LOCAL_ENABLED=true`; omitting it disables the controllers and their dispatch filter together.
 
 Admin listens on `http://localhost:9095`; the gateway listens on `http://localhost:9195`. Wait for both services to start, then check their health endpoints:
 
@@ -133,6 +135,7 @@ The name reflects three ideas:
 ## Community and Support
 
 * [Contribute to ShenYu](https://shenyu.apache.org/community/contributor-guide)
+* [AI-assisted contribution policy](docs/ai-assisted-contributions.md)
 * [Windows checkout and long-path troubleshooting](docs/windows-checkout.md)
 * [Split Java client migration and contribution guide](docs/split-client-contribution.md)
 * [Join the development mailing list](mailto:dev@shenyu.apache.org)

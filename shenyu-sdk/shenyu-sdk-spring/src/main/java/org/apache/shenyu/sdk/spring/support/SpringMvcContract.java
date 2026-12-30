@@ -21,6 +21,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.sdk.core.ShenyuRequest;
 import org.apache.shenyu.sdk.core.common.RequestTemplate;
 import org.apache.shenyu.sdk.spring.ShenyuClientFactoryBean;
+import org.apache.shenyu.sdk.spring.annotation.RequestParamParameterProcessor;
 import org.apache.shenyu.sdk.spring.factory.Contract;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.io.DefaultResourceLoader;
@@ -84,14 +85,18 @@ public class SpringMvcContract extends Contract.BaseContract {
             if (StringUtils.isNotBlank(pathValue)) {
                 pathValue = resolve(pathValue);
                 // Append path from @RequestMapping if value is present on method
-                if (!pathValue.startsWith("/")
-                        && StringUtils.isNotBlank(shenyuClientFactoryBean.getPath())
-                        && !shenyuClientFactoryBean.getPath().endsWith("/")) {
+                final String clientPath = shenyuClientFactoryBean.getPath();
+                final boolean clientPathEndsWithSlash = Objects.nonNull(clientPath) && clientPath.endsWith("/");
+                if (!StringUtils.isAllBlank(clientPath, pathValue)
+                        && !pathValue.startsWith("/") && !clientPathEndsWithSlash) {
                     pathValue = "/" + pathValue;
                 }
                 requestTemplate.setPath(pathValue);
             }
         }
+
+        // params
+        parseParams(requestTemplate, methodMapping);
 
         // produces
         parseProduces(requestTemplate, methodMapping);
@@ -102,6 +107,24 @@ public class SpringMvcContract extends Contract.BaseContract {
         // headers
         parseHeaders(requestTemplate, methodMapping);
 
+    }
+
+    /**
+     * Adds the fixed query conditions, such as {@code params = "state=active"}. The other conditions
+     * ({@code "name"}, {@code "!name"} and {@code "name!=value"}) do not say what to send.
+     */
+    private void parseParams(final RequestTemplate requestTemplate, final RequestMapping annotation) {
+        StringBuilder path = new StringBuilder(Objects.toString(requestTemplate.getPath(), ""));
+        for (String param : annotation.params()) {
+            int index = param.indexOf('=');
+            if (index > 0 && !param.startsWith("!") && param.charAt(index - 1) != '!') {
+                path.append(path.indexOf("?") < 0 ? '?' : '&')
+                        .append(RequestParamParameterProcessor.encodeQueryComponent(resolve(param.substring(0, index))))
+                        .append('=')
+                        .append(RequestParamParameterProcessor.encodeQueryComponent(resolve(param.substring(index + 1))));
+                requestTemplate.setPath(path.toString());
+            }
+        }
     }
 
     private void parseProduces(final RequestTemplate requestTemplate, final RequestMapping annotation) {

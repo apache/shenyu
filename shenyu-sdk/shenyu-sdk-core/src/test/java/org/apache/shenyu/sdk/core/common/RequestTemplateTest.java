@@ -19,9 +19,9 @@ package org.apache.shenyu.sdk.core.common;
 
 import org.apache.shenyu.common.utils.UUIDUtils;
 import org.apache.shenyu.sdk.core.ShenyuRequest;
-import org.junit.Assert;
-import org.junit.Before;
-import org.junit.Test;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
@@ -42,7 +42,7 @@ public class RequestTemplateTest {
 
     private RequestTemplate requestTemplate;
 
-    @Before
+    @BeforeEach
     public void setUp() throws NoSuchMethodException {
         requestTemplate = new RequestTemplate();
 
@@ -83,15 +83,15 @@ public class RequestTemplateTest {
         RequestTemplate copy = RequestTemplate.from(requestTemplate);
         copy.getHeaders().get("header").add("header3");
 
-        Assert.assertEquals(Arrays.asList("header1", "header2"), requestTemplate.getHeaders().get("header"));
-        Assert.assertTrue(copy.getHeaders().get("header").contains("header3"));
+        Assertions.assertEquals(Arrays.asList("header1", "header2"), requestTemplate.getHeaders().get("header"));
+        Assertions.assertTrue(copy.getHeaders().get("header").contains("header3"));
     }
 
     @Test
     public void testRequest() {
         assertNotNull(requestTemplate);
         ShenyuRequest shenyuRequest = requestTemplate.request();
-        Assert.assertNotNull(shenyuRequest);
+        Assertions.assertNotNull(shenyuRequest);
     }
 
     @Test
@@ -102,21 +102,21 @@ public class RequestTemplateTest {
 
         ShenyuRequest shenyuRequest = template.request();
 
-        Assert.assertEquals("http://gateway", shenyuRequest.getUrl());
+        Assertions.assertEquals("http://gateway", shenyuRequest.getUrl());
     }
 
     public void assertNotNull(final RequestTemplate requestTemplate) {
-        Assert.assertNotNull(requestTemplate);
-        Assert.assertNotNull(requestTemplate.getReturnType());
-        Assert.assertNotNull(requestTemplate.getMethod());
-        Assert.assertNotNull(requestTemplate.getName());
-        Assert.assertNotNull(requestTemplate.getUrl());
-        Assert.assertNotNull(requestTemplate.getPath());
-        Assert.assertNotNull(requestTemplate.getContextId());
-        Assert.assertNotNull(requestTemplate.getHttpMethod());
-        Assert.assertNotNull(requestTemplate.getHeaders());
-        Assert.assertNotNull(requestTemplate.getBody());
-        Assert.assertNotNull(requestTemplate.getParamMetadataList());
+        Assertions.assertNotNull(requestTemplate);
+        Assertions.assertNotNull(requestTemplate.getReturnType());
+        Assertions.assertNotNull(requestTemplate.getMethod());
+        Assertions.assertNotNull(requestTemplate.getName());
+        Assertions.assertNotNull(requestTemplate.getUrl());
+        Assertions.assertNotNull(requestTemplate.getPath());
+        Assertions.assertNotNull(requestTemplate.getContextId());
+        Assertions.assertNotNull(requestTemplate.getHttpMethod());
+        Assertions.assertNotNull(requestTemplate.getHeaders());
+        Assertions.assertNotNull(requestTemplate.getBody());
+        Assertions.assertNotNull(requestTemplate.getParamMetadataList());
     }
 
     /**

@@ -65,6 +65,15 @@ public interface AiProxyProtocol {
     boolean matches(JsonNode payload);
 
     /**
+     * Whether body-only detection can distinguish this envelope from existing protocols.
+     * Ambiguous native envelopes may require explicit selector protocol configuration.
+     * @return true for existing auto-detected protocols
+     */
+    default boolean supportsAutoDetection() {
+        return true;
+    }
+
+    /**
      * Decode client request into ShenYu internal request.
      *
      * <p>Validate the protocol envelope and set the protocol, operation, raw body

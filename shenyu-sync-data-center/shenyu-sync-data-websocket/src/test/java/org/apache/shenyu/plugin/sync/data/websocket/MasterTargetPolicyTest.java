@@ -20,6 +20,7 @@ package org.apache.shenyu.plugin.sync.data.websocket;
 import org.junit.jupiter.api.Test;
 
 import java.net.URI;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
@@ -112,5 +113,47 @@ final class MasterTargetPolicyTest {
                 Collections.emptyList(), List.of("ws://seed:9095/websocket"), Collections.emptyList(), false));
         assertFalse(MasterTargetPolicy.isTrustedMaster(URI.create("ws://seed:9095/websocket"), null,
                 Collections.emptyList(), List.of("ws://seed:9095/websocket"), Collections.emptyList(), false));
+        assertFalse(MasterTargetPolicy.isTrustedMaster(null, CURRENT,
+                Collections.emptyList(), List.of("ws://seed:9095/websocket"), Collections.emptyList(), false));
+        assertFalse(MasterTargetPolicy.isTrustedMaster(URI.create("ws:///websocket"), CURRENT,
+                Collections.emptyList(), List.of("ws://seed:9095/websocket"), Collections.emptyList(), false));
+    }
+
+    @Test
+    void currentOriginIsTrustedCaseInsensitivelyWithoutLists() {
+        final URI upperCaseCurrent = URI.create("WS://SEED:9095/websocket");
+        assertTrue(MasterTargetPolicy.isTrustedMaster(upperCaseCurrent, CURRENT,
+                null, null, null, false));
+    }
+
+    @Test
+    void defaultPortsAreNormalizedByScheme() {
+        final URI wsDefault = URI.create("ws://master.example/websocket");
+        final URI wssDefault = URI.create("wss://master.example/websocket");
+        assertTrue(MasterTargetPolicy.isTrustedMaster(wsDefault, CURRENT, Collections.emptyList(),
+                Collections.emptyList(), List.of("master.example:80"), false));
+        assertFalse(MasterTargetPolicy.isTrustedMaster(wsDefault, CURRENT, Collections.emptyList(),
+                Collections.emptyList(), List.of("master.example:443"), false));
+        assertTrue(MasterTargetPolicy.isTrustedMaster(wssDefault, CURRENT, Collections.emptyList(),
+                Collections.emptyList(), List.of("master.example:443"), false));
+        assertFalse(MasterTargetPolicy.isTrustedMaster(wssDefault, CURRENT, Collections.emptyList(),
+                Collections.emptyList(), List.of("master.example:80"), false));
+    }
+
+    @Test
+    void nullBlankAndMalformedEntriesAreIgnoredSafely() {
+        final URI master = URI.create("ws://master.example:9095/websocket");
+        final List<URI> connectedWithNull = Arrays.asList(null, URI.create("ws:///missing-host"));
+        final List<String> seedsWithInvalid = Arrays.asList(null, "  ", "http://[invalid", "master.example:9095");
+        assertTrue(MasterTargetPolicy.isTrustedMaster(master, CURRENT, connectedWithNull,
+                seedsWithInvalid, Collections.emptyList(), false));
+
+        final List<String> malformedTrusted = Arrays.asList(
+                null, " ", "[2001:db8::1", "[2001:db8::1]:abc", "master.example:notaport", "ws://[invalid");
+        assertFalse(MasterTargetPolicy.isTrustedMaster(master, CURRENT, connectedWithNull,
+                Collections.emptyList(), malformedTrusted, false));
+
+        assertTrue(MasterTargetPolicy.isTrustedMaster(master, CURRENT, Collections.emptyList(),
+                Collections.emptyList(), List.of("  master.example:9095  "), false));
     }
 }

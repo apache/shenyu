@@ -20,7 +20,7 @@
 curPath=$(readlink -f "$(dirname "$0")")
 PRGDIR=$(dirname "$(dirname "$curPath")")
 echo "$PRGDIR"
-bash "$PRGDIR"/script/storage/storage_init_mysql.sh
+bash "$PRGDIR"/script/storage/storage_init_mysql.sh || exit $?
 
 # init kubernetes for mysql
 kubectl apply -f "${PRGDIR}"/shenyu-mysql.yml

@@ -33,7 +33,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -42,6 +41,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * ShenyuNameResolver.
@@ -51,6 +51,8 @@ public class ShenyuNameResolver extends NameResolver implements Consumer<Object>
     private static final Logger LOG = LoggerFactory.getLogger(ShenyuNameResolver.class);
 
     private boolean resolving;
+
+    private boolean pendingUpstreamUpdate;
 
     private Listener2 listener;
 
@@ -88,7 +90,12 @@ public class ShenyuNameResolver extends NameResolver implements Consumer<Object>
     @Override
     public void accept(final Object o) {
         syncContext.execute(() -> {
-            if (Objects.nonNull(this.listener)) {
+            if (Objects.isNull(this.listener)) {
+                return;
+            }
+            if (this.resolving) {
+                this.pendingUpstreamUpdate = true;
+            } else {
                 resolve();
             }
         });
@@ -117,6 +124,7 @@ public class ShenyuNameResolver extends NameResolver implements Consumer<Object>
     @Override
     public void shutdown() {
         this.listener = null;
+        this.pendingUpstreamUpdate = false;
         ApplicationConfigCache.getInstance().unwatch(appName, this);
         if (Objects.nonNull(this.executor)) {
             this.executor = SharedResourceHolder.release(this.executorResource, this.executor);
@@ -150,6 +158,10 @@ public class ShenyuNameResolver extends NameResolver implements Consumer<Object>
                     final List<GrpcUpstream> newInstanceList = resultContainer.get();
                     if (Objects.nonNull(newInstanceList) && Objects.nonNull(ShenyuNameResolver.this.listener)) {
                         ShenyuNameResolver.this.instanceList = newInstanceList;
+                    }
+                    if (ShenyuNameResolver.this.pendingUpstreamUpdate) {
+                        ShenyuNameResolver.this.pendingUpstreamUpdate = false;
+                        ShenyuNameResolver.this.resolve();
                     }
                 });
             }
@@ -192,12 +204,25 @@ public class ShenyuNameResolver extends NameResolver implements Consumer<Object>
                 return true;
             }
             // Avoid allocating a set for repeated notifications with equal lists in the same order.
-            if (this.savedInstanceList.equals(newInstanceList)) {
+            if (IntStream.range(0, newInstanceList.size()).allMatch(i -> isUnchanged(this.savedInstanceList.get(i), newInstanceList.get(i)))) {
                 return false;
             }
-            // Membership equivalence with List.contains relies on consistent GrpcUpstream.equals/hashCode.
-            final Set<GrpcUpstream> newInstances = new HashSet<>(newInstanceList);
-            return !newInstances.containsAll(this.savedInstanceList);
+            final Set<UpstreamState> newInstances = newInstanceList.stream().map(UpstreamState::of).collect(Collectors.toSet());
+            return !this.savedInstanceList.stream().map(UpstreamState::of).allMatch(newInstances::contains);
+        }
+
+        private boolean isUnchanged(final GrpcUpstream saved, final GrpcUpstream current) {
+            return saved.equals(current) && saved.isStatus() == current.isStatus() && saved.getWeight() == current.getWeight();
+        }
+    }
+
+    /**
+     * The equality of an upstream does not include its status and its weight, but the load balancer has to know when they change.
+     */
+    private record UpstreamState(GrpcUpstream upstream, boolean status, int weight) {
+
+        private static UpstreamState of(final GrpcUpstream upstream) {
+            return new UpstreamState(upstream, upstream.isStatus(), upstream.getWeight());
         }
     }
 }

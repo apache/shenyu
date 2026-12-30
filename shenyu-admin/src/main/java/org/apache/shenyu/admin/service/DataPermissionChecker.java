@@ -26,6 +26,12 @@ package org.apache.shenyu.admin.service;
 public interface DataPermissionChecker {
 
     /**
+     * Require an authenticated member of the namespace or the global administrator.
+     * @param namespaceId persisted namespace ID
+     */
+    void requireNamespaceMember(String namespaceId);
+
+    /**
      * Require the current caller to be able to read the selector.
      *
      * @param selectorId selector id

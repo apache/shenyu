@@ -99,6 +99,21 @@ public final class AgentResourceRegistry {
      * @return nonempty independent resource contents
      */
     public Mono<JsonArray> read(final String uri, final Set<String> allowed, final Supplier<AgentToolInvocation> context) {
+        return read(uri, allowed, context, () -> { });
+    }
+
+    /**
+     * Read one authorized provider, invoking {@code onAttempt} once immediately before provider execution.
+     * @param uri requested identifier
+     * @param allowed effective resource grants
+     * @param context trusted input factory
+     * @param onAttempt callback run only after authorization and validation succeed
+     * @return nonempty independent resource contents
+     */
+    public Mono<JsonArray> read(final String uri, final Set<String> allowed, final Supplier<AgentToolInvocation> context,
+                                final Runnable onAttempt) {
+        Objects.requireNonNull(context, "context");
+        Objects.requireNonNull(onAttempt, "onAttempt");
         Set<String> permissions = Set.copyOf(allowed);
         return Mono.defer(() -> {
             AgentResourceContent.text(uri, null, "");
@@ -112,6 +127,7 @@ public final class AgentResourceRegistry {
             }
             AgentResourceDefinition definition = matches.get(0);
             AgentResourceInvocation input = new AgentResourceInvocation(context.get(), uri, definition.variables(uri));
+            onAttempt.run();
             return providers.get(definition.getName()).read(input)
                     .switchIfEmpty(Mono.error(new IllegalStateException("Resource completed without content")))
                     .map(content -> {

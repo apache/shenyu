@@ -43,6 +43,7 @@ import org.apache.shenyu.admin.model.vo.AppAuthListVO;
 import org.apache.shenyu.admin.model.vo.AppAuthVO;
 import org.apache.shenyu.admin.model.vo.AuthPathVO;
 import org.apache.shenyu.admin.service.impl.AppAuthServiceImpl;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.dto.AppAuthData;
@@ -51,6 +52,7 @@ import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.exception.CommonErrorCode;
 import org.apache.shenyu.common.utils.SignUtils;
 import org.apache.shenyu.common.utils.UUIDUtils;
+import org.apache.shiro.authz.UnauthorizedException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -78,6 +80,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -85,6 +88,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -116,12 +121,25 @@ public final class AppAuthServiceTest {
     @Mock
     private AppAuthRequestMapper appAuthRequestMapper;
 
+    @Mock
+    private NamespacePermissionResolver namespacePermissionResolver;
+
     private final AppAuthDO appAuthDO = buildAppAuthDO();
 
     @Test
     public void testApplyCreate() {
         testApplyCreateParameterError();
         testApplyCreateSuccess();
+    }
+
+    @Test
+    public void testApplyCreateWritesEachPathOnce() {
+        AuthApplyDTO authApplyDTO = buildAuthApplyDTO();
+        authApplyDTO.setPathList(List.of("/b", "/a", "/b"));
+        given(this.appAuthMapper.insert(any())).willReturn(1);
+        given(this.authParamMapper.save(any())).willReturn(1);
+        assertEquals(ShenyuResultMessage.CREATE_SUCCESS, this.appAuthService.applyCreate(authApplyDTO).getMessage());
+        verify(authPathMapper).batchSave(argThat(paths -> List.of("/b", "/a").equals(paths.stream().map(AuthPathDO::getPath).toList())));
     }
 
     @Test
@@ -170,6 +188,239 @@ public final class AppAuthServiceTest {
         verify(eventPublisher).publishEvent(eventCaptor.capture());
         AppAuthData publishedData = (AppAuthData) eventCaptor.getValue().getSource().get(0);
         assertEquals(Boolean.TRUE, publishedData.getOpen());
+    }
+
+    @Test
+    public void testApplyUpdateUpdatesExistingAppParam() {
+        final AuthApplyDTO authApplyDTO = buildAuthApplyDTO();
+        authApplyDTO.setOpen(null);
+        authApplyDTO.setPathList(null);
+        authApplyDTO.setAppParam("{\"env\":\"updated\"}");
+        authApplyDTO.setNamespaceId("request-ns");
+        appAuthDO.setNamespaceId("stored-ns");
+        final AuthParamDO existingParam = AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), "{\"env\":\"old\"}");
+        final String existingParamId = existingParam.getId();
+        given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
+        given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName())).willReturn(existingParam);
+
+        ShenyuAdminResult result = appAuthService.applyUpdate(authApplyDTO);
+
+        assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, result.getMessage());
+        verify(authParamMapper).update(argThat(param -> existingParamId.equals(param.getId())
+                && "{\"env\":\"updated\"}".equals(param.getAppParam())));
+        verify(authParamMapper, never()).save(any());
+        ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        assertEquals(ConfigGroupEnum.APP_AUTH, eventCaptor.getValue().getGroupKey());
+        assertEquals(DataEventTypeEnum.UPDATE, ReflectionTestUtils.invokeMethod(eventCaptor.getValue(), "getEventType"));
+        verify(namespacePermissionResolver).requirePermission("stored-ns", "system:authen:edit");
+        verify(namespacePermissionResolver, never()).requirePermission(eq("request-ns"), any());
+    }
+
+    @Test
+    public void testApplyUpdateWithUnchangedAppParamNeedsNoEditPermission() {
+        final AuthApplyDTO authApplyDTO = buildAuthApplyDTO();
+        final AuthParamDO existingParam = AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), authApplyDTO.getAppParam());
+        given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
+        given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName())).willReturn(existingParam);
+        given(authPathMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName()))
+                .willReturn(List.of(storedPath("/testPath", authApplyDTO.getAppName(), true)));
+        lenient().doThrow(new UnauthorizedException("no edit permission")).when(namespacePermissionResolver).requirePermission(any(), any());
+
+        ShenyuAdminResult result = appAuthService.applyUpdate(authApplyDTO);
+
+        assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, result.getMessage());
+        verifyNoInteractions(namespacePermissionResolver);
+        verify(authParamMapper, never()).update(any());
+        verify(authParamMapper, never()).save(any());
+        verify(appAuthMapper).updateSelective(argThat(updated -> authApplyDTO.getPhone().equals(updated.getPhone())
+                && Boolean.TRUE.equals(updated.getOpen())));
+        verify(authPathMapper).batchSave(argThat(paths -> paths.size() == 1
+                && authApplyDTO.getPathList().get(0).equals(paths.get(0).getPath())));
+        verify(eventPublisher).publishEvent(any(DataChangedEvent.class));
+    }
+
+    @Test
+    public void testApplyUpdateSavesFirstAppParamWithoutEditPermission() {
+        final AuthApplyDTO authApplyDTO = buildAuthApplyDTO();
+        authApplyDTO.setOpen(null);
+        authApplyDTO.setPathList(null);
+        authApplyDTO.setAppParam("{\"env\":\"first\"}");
+        given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
+        given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName())).willReturn(null);
+
+        ShenyuAdminResult result = appAuthService.applyUpdate(authApplyDTO);
+
+        assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, result.getMessage());
+        ArgumentCaptor<AuthParamDO> savedParam = ArgumentCaptor.forClass(AuthParamDO.class);
+        verify(authParamMapper).save(savedParam.capture());
+        assertEquals(appAuthDO.getId(), savedParam.getValue().getAuthId());
+        assertEquals(authApplyDTO.getAppName(), savedParam.getValue().getAppName());
+        assertEquals("{\"env\":\"first\"}", savedParam.getValue().getAppParam());
+        verify(authParamMapper, never()).update(any());
+        verifyNoInteractions(namespacePermissionResolver);
+    }
+
+    @Test
+    public void testApplyUpdateKeepsExistingAppParamWhenOmitted() {
+        final AuthApplyDTO authApplyDTO = buildAuthApplyDTO();
+        authApplyDTO.setOpen(null);
+        authApplyDTO.setPathList(null);
+        authApplyDTO.setAppParam(null);
+        final AuthParamDO existingParam = AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), "{\"env\":\"old\"}");
+        given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
+        given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName())).willReturn(existingParam);
+
+        ShenyuAdminResult result = appAuthService.applyUpdate(authApplyDTO);
+
+        assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, result.getMessage());
+        verify(authParamMapper, never()).update(any());
+        verify(authParamMapper, never()).save(any());
+        verifyNoInteractions(namespacePermissionResolver);
+    }
+
+    @Test
+    public void testApplyUpdateRejectsAppParamReplacementWithoutEditPermission() {
+        final AuthApplyDTO authApplyDTO = buildAuthApplyDTO();
+        authApplyDTO.setOpen(null);
+        authApplyDTO.setPathList(null);
+        authApplyDTO.setAppParam("{\"env\":\"updated\"}");
+        authApplyDTO.setNamespaceId("request-ns");
+        appAuthDO.setNamespaceId("stored-ns");
+        final AuthParamDO existingParam = AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), "{\"env\":\"old\"}");
+        given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
+        given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName())).willReturn(existingParam);
+        doThrow(new UnauthorizedException("no edit permission"))
+                .when(namespacePermissionResolver).requirePermission("stored-ns", "system:authen:edit");
+
+        assertThrows(UnauthorizedException.class, () -> appAuthService.applyUpdate(authApplyDTO));
+
+        verify(namespacePermissionResolver).requirePermission("stored-ns", "system:authen:edit");
+        verify(namespacePermissionResolver, never()).requirePermission(eq("request-ns"), any());
+        verify(appAuthMapper, never()).updateSelective(any());
+        verify(authParamMapper, never()).update(any());
+        verify(authParamMapper, never()).save(any());
+        verifyNoInteractions(eventPublisher);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"tier\":1,\"env\":\"old\"}", "{ \"env\" : \"old\", \"tier\" : 1 }"})
+    public void testApplyUpdateWithReformattedAppParamNeedsNoEditPermission(final String reformatted) {
+        final AuthApplyDTO authApplyDTO = buildAuthApplyDTO();
+        authApplyDTO.setOpen(null);
+        authApplyDTO.setPathList(null);
+        authApplyDTO.setAppParam(reformatted);
+        final AuthParamDO existingParam = AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), "{\"env\":\"old\",\"tier\":1}");
+        given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
+        given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName())).willReturn(existingParam);
+        lenient().doThrow(new UnauthorizedException("no edit permission")).when(namespacePermissionResolver).requirePermission(any(), any());
+
+        assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, appAuthService.applyUpdate(authApplyDTO).getMessage());
+
+        verifyNoInteractions(namespacePermissionResolver);
+        verify(authParamMapper, never()).update(any());
+        verify(authParamMapper, never()).save(any());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {"tenant=a | tenant=b", "{\"env\":\"old\"} | {\"env\":\"old\"}x", "{\"env\":\"old\"} | {\"env\":\"new\"}",
+        "{\"env\":1} | {\"env\":1.0}", "'' | '   '"})
+    public void testApplyUpdateTreatsDifferentAppParamAsReplacement(final String stored, final String requested) {
+        final AuthApplyDTO authApplyDTO = buildAuthApplyDTO();
+        authApplyDTO.setOpen(null);
+        authApplyDTO.setPathList(null);
+        authApplyDTO.setAppParam(requested);
+        appAuthDO.setNamespaceId("stored-ns");
+        final AuthParamDO existingParam = AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), stored);
+        given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
+        given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName())).willReturn(existingParam);
+        doThrow(new UnauthorizedException("no edit permission"))
+                .when(namespacePermissionResolver).requirePermission("stored-ns", "system:authen:edit");
+
+        assertThrows(UnauthorizedException.class, () -> appAuthService.applyUpdate(authApplyDTO));
+
+        verify(appAuthMapper, never()).updateSelective(any());
+        verify(authParamMapper, never()).update(any());
+        verifyNoInteractions(eventPublisher);
+    }
+
+    @Test
+    public void testApplyUpdateRejectsPathReplacementWithoutEditPermission() {
+        final AuthApplyDTO authApplyDTO = buildAuthApplyDTO();
+        authApplyDTO.setPathList(List.of("/new"));
+        authApplyDTO.setNamespaceId("request-ns");
+        appAuthDO.setNamespaceId("stored-ns");
+        given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
+        given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName()))
+                .willReturn(AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), authApplyDTO.getAppParam()));
+        given(authPathMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName()))
+                .willReturn(List.of(storedPath("/old", authApplyDTO.getAppName(), true)));
+        doThrow(new UnauthorizedException("no edit permission"))
+                .when(namespacePermissionResolver).requirePermission("stored-ns", "system:authen:edit");
+
+        assertThrows(UnauthorizedException.class, () -> appAuthService.applyUpdate(authApplyDTO));
+
+        verify(namespacePermissionResolver, never()).requirePermission(eq("request-ns"), any());
+        verify(appAuthMapper, never()).updateSelective(any());
+        verify(authPathMapper, never()).deleteByAuthIdAndAppName(any(), any());
+        verify(authPathMapper, never()).batchSave(any());
+        verifyNoInteractions(eventPublisher);
+    }
+
+    @Test
+    public void testApplyUpdateReplacesPathsWithEditPermission() {
+        final AuthApplyDTO authApplyDTO = buildAuthApplyDTO();
+        authApplyDTO.setPathList(List.of("/new"));
+        appAuthDO.setNamespaceId("stored-ns");
+        given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
+        given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName()))
+                .willReturn(AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), authApplyDTO.getAppParam()));
+        given(authPathMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName()))
+                .willReturn(List.of(storedPath("/old", authApplyDTO.getAppName(), true)));
+
+        assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, appAuthService.applyUpdate(authApplyDTO).getMessage());
+
+        verify(namespacePermissionResolver).requirePermission("stored-ns", "system:authen:edit");
+        verify(authPathMapper).deleteByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName());
+        verify(authPathMapper).batchSave(argThat(paths -> paths.size() == 1 && "/new".equals(paths.get(0).getPath())));
+    }
+
+    @Test
+    public void testApplyUpdateResendsPathsInAnotherOrderWithoutEditPermission() {
+        final AuthApplyDTO authApplyDTO = buildAuthApplyDTO();
+        authApplyDTO.setPathList(List.of("/b", "/a", "/b"));
+        given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
+        given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName()))
+                .willReturn(AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), authApplyDTO.getAppParam()));
+        given(authPathMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName()))
+                .willReturn(List.of(storedPath("/a", authApplyDTO.getAppName(), true), storedPath("/b", authApplyDTO.getAppName(), false)));
+        lenient().doThrow(new UnauthorizedException("no edit permission")).when(namespacePermissionResolver).requirePermission(any(), any());
+
+        assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, appAuthService.applyUpdate(authApplyDTO).getMessage());
+
+        verifyNoInteractions(namespacePermissionResolver);
+        verify(authPathMapper).batchSave(argThat(paths -> List.of("/b", "/a").equals(paths.stream().map(AuthPathDO::getPath).toList())));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    public void testApplyUpdateRejectsOpenChangeWithoutEditPermission(final boolean storedOpen) {
+        final AuthApplyDTO authApplyDTO = buildAuthApplyDTO();
+        authApplyDTO.setOpen(!storedOpen);
+        authApplyDTO.setPathList(storedOpen ? null : List.of("/testPath"));
+        appAuthDO.setOpen(storedOpen);
+        appAuthDO.setNamespaceId("stored-ns");
+        given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
+        given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName()))
+                .willReturn(AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), authApplyDTO.getAppParam()));
+        doThrow(new UnauthorizedException("no edit permission"))
+                .when(namespacePermissionResolver).requirePermission("stored-ns", "system:authen:edit");
+
+        assertThrows(UnauthorizedException.class, () -> appAuthService.applyUpdate(authApplyDTO));
+
+        verify(appAuthMapper, never()).updateSelective(any());
+        verify(authPathMapper, never()).batchSave(any());
+        verifyNoInteractions(eventPublisher);
     }
 
     @Test
@@ -541,6 +792,92 @@ public final class AppAuthServiceTest {
 
         assertNotNull(configImportResult);
         Assertions.assertEquals(configImportResult.getSuccessCount(), appAuthDTOList.size());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testImportDataPublishesCreateEventWithPathsAndParams() {
+        when(appAuthMapper.selectAll()).thenReturn(Collections.emptyList());
+        when(appAuthMapper.insertSelective(any())).thenReturn(1);
+        AppAuthDTO appAuthDTO = buildAppAuthDTO();
+        appAuthDTO.setNamespaceId("namespace-import");
+        appAuthDTO.setAuthPathList(Collections.singletonList(requestedPath("/imported", "testAppName", true)));
+        appAuthDTO.setAuthParamList(Collections.singletonList(buildAuthParamDTO()));
+
+        ConfigImportResult result = this.appAuthService.importData(Collections.singletonList(appAuthDTO));
+
+        assertEquals(1, result.getSuccessCount());
+        ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        DataChangedEvent event = eventCaptor.getValue();
+        assertEquals(ConfigGroupEnum.APP_AUTH, event.getGroupKey());
+        assertEquals(DataEventTypeEnum.CREATE, ReflectionTestUtils.invokeMethod(event, "getEventType"));
+        assertEquals("namespace-import", event.getNamespaceId());
+        List<AppAuthData> dataList = (List<AppAuthData>) event.getSource();
+        assertEquals(1, dataList.size());
+        AppAuthData data = dataList.get(0);
+        assertEquals("testAppKey", data.getAppKey());
+        assertEquals("namespace-import", data.getNamespaceId());
+        assertEquals(1, data.getPathDataList().size());
+        assertEquals("/imported", data.getPathDataList().get(0).getPath());
+        assertEquals(1, data.getParamDataList().size());
+        assertEquals("testAppName", data.getParamDataList().get(0).getAppName());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testNamespaceImportDataPublishesCreateEvent() {
+        String namespace = "namespace-import";
+        when(appAuthMapper.selectAllByNamespaceId(namespace)).thenReturn(Collections.emptyList());
+        when(appAuthMapper.insertSelective(any())).thenReturn(1);
+
+        ConfigImportResult result = this.appAuthService.importData(namespace, Collections.singletonList(buildAppAuthDTO()));
+
+        assertEquals(1, result.getSuccessCount());
+        ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        DataChangedEvent event = eventCaptor.getValue();
+        assertEquals(ConfigGroupEnum.APP_AUTH, event.getGroupKey());
+        assertEquals(DataEventTypeEnum.CREATE, ReflectionTestUtils.invokeMethod(event, "getEventType"));
+        assertEquals(namespace, event.getNamespaceId());
+        List<AppAuthData> dataList = (List<AppAuthData>) event.getSource();
+        assertEquals(1, dataList.size());
+        assertEquals(namespace, dataList.get(0).getNamespaceId());
+        assertEquals("testAppKey", dataList.get(0).getAppKey());
+    }
+
+    @Test
+    public void testImportAllDuplicatesDoesNotPublishEvent() {
+        AppAuthDO existing = new AppAuthDO();
+        existing.setAppKey("testAppKey");
+        when(appAuthMapper.selectAll()).thenReturn(Collections.singletonList(existing));
+
+        ConfigImportResult result = this.appAuthService.importData(Collections.singletonList(buildAppAuthDTO()));
+
+        assertEquals(0, result.getSuccessCount());
+        verifyNoInteractions(eventPublisher);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testPartialImportPublishesOnlyInsertedRecord() {
+        AppAuthDO existing = new AppAuthDO();
+        existing.setAppKey("existing-key");
+        when(appAuthMapper.selectAll()).thenReturn(Collections.singletonList(existing));
+        when(appAuthMapper.insertSelective(any())).thenReturn(1);
+        AppAuthDTO duplicate = buildAppAuthDTO();
+        duplicate.setAppKey("existing-key");
+        AppAuthDTO fresh = buildAppAuthDTO();
+        fresh.setAppKey("fresh-key");
+
+        ConfigImportResult result = this.appAuthService.importData(List.of(duplicate, fresh));
+
+        assertEquals(1, result.getSuccessCount());
+        ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        List<AppAuthData> dataList = (List<AppAuthData>) eventCaptor.getValue().getSource();
+        assertEquals(1, dataList.size());
+        assertEquals("fresh-key", dataList.get(0).getAppKey());
     }
 
     @Test

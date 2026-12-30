@@ -35,16 +35,15 @@ services:
     networks:
       - shenyu
   shenyu-examples-dubbo:
-    image: shenyu-examples-apache-dubbo-service:latest
+    image: shenyu-examples-apache-dubbo-fixture:latest
     container_name: shenyu-examples-dubbo
     environment:
-      - shenyu.register.serverLists=http://shenyu-admin:9095
       - dubbo.registry.address=zookeeper://shenyu-zookeeper:2181
     ports:
-      - "8011:8011"
+      - "31187:8011"
       - "20888:20888"
     healthcheck:
-      test: [ "CMD-SHELL", "wget -q -O - http://localhost:8081/actuator/health | grep UP || exit 1" ]
+      test: [ "CMD-SHELL", "wget -q -O - http://localhost:8011/actuator/health | grep UP || exit 1" ]
       interval: 10s
       timeout: 2s
       retries: 3

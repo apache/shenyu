@@ -90,6 +90,16 @@ public interface AbstractMessageType {
     }
 
     /**
+     * pubRec.
+     *
+     * @param ctx ctx
+     * @param msg msg
+     */
+    default void pubRec(final ChannelHandlerContext ctx, final MqttMessage msg) {
+
+    }
+
+    /**
      * Publish Release, third message of the QoS 2 protocol flow.
      * @param ctx ctx
      * @param msg msg

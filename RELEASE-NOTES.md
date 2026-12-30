@@ -1,3 +1,52 @@
+## 2.7.3
+
+### Gateway Matching
+
+- Gateway deployments can set `shenyu.match-sort-first: true` to prefer a lower
+  `sort` when multiple selectors or conditional rules match. Equal sort values
+  use the existing condition specificity score. The default is `false`, which
+  gives specificity first priority.
+- Before enabling the option, compare selector, rule and resulting plugin
+  actions for overlapping routes in staging. A different selector can expose a
+  different rule set. Set the same value on all gateway replicas and restart
+  them to apply the change.
+
+### Removed Modules
+
+- The Apollo registry, sync data and admin listener artifacts leave the reactor
+  (#7599). The `apollo` type, stored keys and `ApolloPathConstants` compatibility
+  shim are retained, and the replacement artifacts ship from the
+  shenyu-plugin-store. See [the migration guide](docs/plugin-store-apollo.md).
+
+### Behavior Changes
+
+- The gateway now refuses to start when `shenyu.httpclient.strategy` holds a value that no http
+  client plugin is selected for. The property accepts `netty` and `webClient`, matched
+  case-insensitively the same way the plugin selection conditions match, and keeps defaulting to
+  `netty` when it is absent. A value that is present but empty is rejected as well, because the
+  plugin selection conditions cannot match it either. Before this change a mistyped value such as
+  `web-client` matched neither condition, so the gateway started successfully without any http
+  client plugin and every proxied request failed without a startup hint. Deployments that
+  currently run with an unsupported value have to correct it before upgrading. (#8321)
+- Admin now turns the path variables that Spring MVC and Spring WebSocket clients register into
+  wildcards again. These clients percent-encode the path, so `/order/{id}` got a rule for the
+  literal path `/order/%7Bid%7D`, which no request matches. Rules that were created that way are
+  not changed by the upgrade, because a registration keeps an existing rule with the same name.
+  Correct their condition, here to the path `/order/**` with the operator `pathPattern`, or delete
+  them before the client registers again. (#9345)
+
+- Modify Response rules that rewrite response bodies now default to a 1 MiB
+  (1,048,576 bytes) buffering limit when `maxBodySize` is omitted. A body at
+  the limit can still be rewritten; a larger body is rejected with an empty
+  HTTP 413 response if the response has not been committed. Before upgrading,
+  inventory existing body-rewrite rules and configure a suitable positive byte
+  limit for routes that legitimately return larger bodies. Set `maxBodySize`
+  to `0` only when explicitly accepting the previous unbounded buffering
+  behavior and its memory risk. SSE responses bypass body rewriting, while
+  header and status rules remain effective. Rules without body modifications
+  are unaffected. Validate representative large responses and streaming routes
+  before rolling out across gateway replicas. (#9323)
+
 ## 2.7.2
 
 ### Dependency Upgrade Notes
@@ -101,6 +150,15 @@
   Existing ELASTIC deployments must review saturation behavior before upgrading. See the
   [capacity and migration guide](docs/performance/http-connection-pools.md). (#7644)
 
+- `AbstractShenyuWasmPlugin()` now selects the JSON request/configuration/result
+  bridge rather than no-op host functions. Results require versioned UTF-8 JSON
+  within 1 MiB; invalid results fail the request with HTTP 500. Subclasses that
+  require the former no-op callbacks can call `super((Consumer<Store>) null)`;
+  the Consumer constructor retains custom adapters and existing overrides.
+  The default Java continuation hook now delegates to the chain and argument
+  IDs are generated automatically. Register a bean destroy method or call
+  `close()` explicitly for shutdown cleanup; no starter wiring is added. (#7561)
+
 - The `leastActive` load balancer now sees outstanding requests for the websocket
   plugin and for apache dubbo gray routing, not only for the divide plugin. A
   proxied websocket session is counted for as long as it runs, and a gray routed
@@ -150,6 +208,23 @@
   configuration. Existing tools-only deployments retain their discovery behavior;
   resource reads reuse the owned cancellation/deadline and directory-generation
   lifecycle. No generic file/URL fetching, prompts or subscriptions are added.
+
+- Admin now validates all six HTTP client registration endpoints before
+  publishing registration events and returns HTTP 400 for invalid required
+  fields. Metadata registration requires non-blank `appName`, `rpcType`, and
+  `path`; URI registration and offline requests require non-blank `appName`
+  and `rpcType`. For compatibility with existing clients, metadata accepts
+  missing, null or empty `contextPath`, `ruleName`, and `host`; URI registration
+  and offline requests accept missing, null or empty `contextPath` and `host`.
+  Whitespace-only values for these compatibility fields return HTTP 400.
+  Admin defaults a missing, null or empty metadata `ruleName` to `path`,
+  including metadata nested in MCP registrations. Before upgrading Admin,
+  ensure clients supply the required fields listed in
+  [the registration field contract](shenyu-register-center/shenyu-register-protocol/README.md#field-contract).
+  Validation is implemented in Admin; protocol DTOs remain JDK-only.
+  Successful responses still acknowledge enqueueing, not completion of
+  registration. (#6713)
+
 - Agent Gateway accepts opt-in `mcp.httpTools` plans for fixed existing gateway
   HTTP routes. GET/query and POST/query or flat scalar JSON-body mappings use
   request-local plugin cursors, attributes and captured responses; upstream

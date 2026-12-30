@@ -22,6 +22,7 @@ import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
 import java.net.URISyntaxException;
 import java.nio.charset.Charset;
@@ -30,17 +31,24 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import okhttp3.Cookie;
+import okhttp3.CookieJar;
 import okhttp3.FormBody;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
 import okio.Buffer;
 import okio.BufferedSource;
-import org.junit.Assert;
-import org.junit.Test;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
 
 /**
  * Test case for {@link HttpUtils}.
@@ -71,60 +79,60 @@ public class HttpUtilsTest {
     @Test
     public void buildRequestBuilderForGETTest() {
         Request.Builder builder = HttpUtils.buildRequestBuilder(TEST_URL, formMap, HttpUtils.HTTPMethod.GET);
-        Assert.assertNotNull(builder);
-        Assert.assertEquals(builder.build().method(), HttpUtils.HTTPMethod.GET.value());
-        Assert.assertEquals(TEST_URL, builder.build().url().newBuilder().query(null).build().toString());
-        Assert.assertEquals("123", builder.build().url().queryParameter("param-1"));
-        Assert.assertEquals("456", builder.build().url().queryParameter("param-2"));
+        Assertions.assertNotNull(builder);
+        Assertions.assertEquals(builder.build().method(), HttpUtils.HTTPMethod.GET.value());
+        Assertions.assertEquals(TEST_URL, builder.build().url().newBuilder().query(null).build().toString());
+        Assertions.assertEquals("123", builder.build().url().queryParameter("param-1"));
+        Assertions.assertEquals("456", builder.build().url().queryParameter("param-2"));
     }
 
     @Test
     public void buildRequestBuilderForPOSTTest() {
         Request.Builder builder = HttpUtils.buildRequestBuilder(TEST_URL, formMap, HttpUtils.HTTPMethod.POST);
-        Assert.assertNotNull(builder);
-        Assert.assertNotNull(builder.build().body());
-        Assert.assertEquals(builder.build().method(), HttpUtils.HTTPMethod.POST.value());
-        Assert.assertEquals(builder.build().url().toString(), TEST_URL);
+        Assertions.assertNotNull(builder);
+        Assertions.assertNotNull(builder.build().body());
+        Assertions.assertEquals(builder.build().method(), HttpUtils.HTTPMethod.POST.value());
+        Assertions.assertEquals(builder.build().url().toString(), TEST_URL);
     }
 
     @Test
     public void buildRequestBuilderForDELETETest() {
         Request.Builder builder = HttpUtils.buildRequestBuilder(TEST_URL, formMap, HttpUtils.HTTPMethod.DELETE);
-        Assert.assertNotNull(builder);
-        Assert.assertNotNull(builder.build().body());
-        Assert.assertEquals(builder.build().method(), HttpUtils.HTTPMethod.DELETE.value());
-        Assert.assertEquals(builder.build().url().toString(), TEST_URL);
+        Assertions.assertNotNull(builder);
+        Assertions.assertNotNull(builder.build().body());
+        Assertions.assertEquals(builder.build().method(), HttpUtils.HTTPMethod.DELETE.value());
+        Assertions.assertEquals(builder.build().url().toString(), TEST_URL);
     }
 
     @Test
     public void buildRequestBuilderForPUTTest() {
         Request.Builder builder = HttpUtils.buildRequestBuilder(TEST_URL, formMap, HttpUtils.HTTPMethod.PUT);
-        Assert.assertNotNull(builder);
-        Assert.assertNotNull(builder.build().body());
-        Assert.assertEquals(builder.build().method(), HttpUtils.HTTPMethod.PUT.value());
-        Assert.assertEquals(builder.build().url().toString(), TEST_URL);
+        Assertions.assertNotNull(builder);
+        Assertions.assertNotNull(builder.build().body());
+        Assertions.assertEquals(builder.build().method(), HttpUtils.HTTPMethod.PUT.value());
+        Assertions.assertEquals(builder.build().url().toString(), TEST_URL);
     }
 
     @Test
     public void buildRequestBuilderForHEADTest() {
         Request.Builder builder = HttpUtils.buildRequestBuilder(TEST_URL, formMap, HttpUtils.HTTPMethod.HEAD);
         String url = builder.build().url().toString();
-        Assert.assertNotNull(builder);
-        Assert.assertEquals(builder.build().method(), HttpUtils.HTTPMethod.HEAD.value());
-        Assert.assertTrue(url.contains("param-1=123"));
-        Assert.assertTrue(url.contains("param-2=456"));
+        Assertions.assertNotNull(builder);
+        Assertions.assertEquals(builder.build().method(), HttpUtils.HTTPMethod.HEAD.value());
+        Assertions.assertTrue(url.contains("param-1=123"));
+        Assertions.assertTrue(url.contains("param-2=456"));
     }
 
     @Test
     public void buildHttpUrlTest() {
         HttpUrl httpUrl = HttpUtils.buildHttpUrl(TEST_URL, formMap);
-        Assert.assertNotNull(httpUrl);
+        Assertions.assertNotNull(httpUrl);
     }
 
     @Test
     public void buildFormBodyTest() {
         FormBody formBody = HttpUtils.buildFormBody(formMap);
-        Assert.assertNotNull(formBody);
+        Assertions.assertNotNull(formBody);
     }
 
     @Test
@@ -162,8 +170,8 @@ public class HttpUtilsTest {
         HttpUtils httpUtils = new HttpUtils();
         String redirectUrl = LOCALHOST_BASE_URL + redirectServer.getAddress().getPort() + REDIRECT_PATH;
         try (Response response = httpUtils.requestForResponse(redirectUrl, new HashMap<>(), new HashMap<>(), HttpUtils.HTTPMethod.GET, false)) {
-            Assert.assertEquals(HTTP_STATUS_REDIRECT, response.code());
-            Assert.assertEquals(redirectLocation, response.header("Location"));
+            Assertions.assertEquals(HTTP_STATUS_REDIRECT, response.code());
+            Assertions.assertEquals(redirectLocation, response.header("Location"));
         } finally {
             redirectServer.stop(0);
             targetServer.stop(0);
@@ -193,7 +201,7 @@ public class HttpUtilsTest {
         HttpUtils httpUtils = new HttpUtils();
         String redirectUrl = LOCALHOST_BASE_URL + redirectServer.getAddress().getPort() + REDIRECT_PATH;
         try (Response response = httpUtils.requestForResponse(redirectUrl, new HashMap<>(), new HashMap<>(), HttpUtils.HTTPMethod.GET)) {
-            Assert.assertEquals(HTTP_STATUS_OK, response.code());
+            Assertions.assertEquals(HTTP_STATUS_OK, response.code());
         } finally {
             redirectServer.stop(0);
             targetServer.stop(0);
@@ -207,7 +215,7 @@ public class HttpUtilsTest {
         config.setReadTimeoutSeconds(5);
         config.setWriteTimeoutSeconds(5);
         HttpUtils httpUtils = new HttpUtils(config);
-        Assert.assertNotNull(httpUtils);
+        Assertions.assertNotNull(httpUtils);
     }
 
     @Test
@@ -216,25 +224,25 @@ public class HttpUtilsTest {
         config.setConnectTimeoutSeconds(10);
         config.setReadTimeoutSeconds(15);
         config.setWriteTimeoutSeconds(20);
-        Assert.assertEquals(10, config.getConnectTimeoutSeconds());
-        Assert.assertEquals(15, config.getReadTimeoutSeconds());
-        Assert.assertEquals(20, config.getWriteTimeoutSeconds());
+        Assertions.assertEquals(10, config.getConnectTimeoutSeconds());
+        Assertions.assertEquals(15, config.getReadTimeoutSeconds());
+        Assertions.assertEquals(20, config.getWriteTimeoutSeconds());
     }
 
     @Test
     public void httpMethodFromValueTest() {
-        Assert.assertEquals(HttpUtils.HTTPMethod.GET, HttpUtils.HTTPMethod.fromValue("GET"));
-        Assert.assertEquals(HttpUtils.HTTPMethod.POST, HttpUtils.HTTPMethod.fromValue("post"));
-        Assert.assertEquals(HttpUtils.HTTPMethod.PUT, HttpUtils.HTTPMethod.fromValue("Put"));
+        Assertions.assertEquals(HttpUtils.HTTPMethod.GET, HttpUtils.HTTPMethod.fromValue("GET"));
+        Assertions.assertEquals(HttpUtils.HTTPMethod.POST, HttpUtils.HTTPMethod.fromValue("post"));
+        Assertions.assertEquals(HttpUtils.HTTPMethod.PUT, HttpUtils.HTTPMethod.fromValue("Put"));
     }
 
     @Test
     public void httpMethodValueTest() {
-        Assert.assertEquals("GET", HttpUtils.HTTPMethod.GET.value());
-        Assert.assertEquals("POST", HttpUtils.HTTPMethod.POST.value());
-        Assert.assertEquals("PUT", HttpUtils.HTTPMethod.PUT.value());
-        Assert.assertEquals("DELETE", HttpUtils.HTTPMethod.DELETE.value());
-        Assert.assertEquals("HEAD", HttpUtils.HTTPMethod.HEAD.value());
+        Assertions.assertEquals("GET", HttpUtils.HTTPMethod.GET.value());
+        Assertions.assertEquals("POST", HttpUtils.HTTPMethod.POST.value());
+        Assertions.assertEquals("PUT", HttpUtils.HTTPMethod.PUT.value());
+        Assertions.assertEquals("DELETE", HttpUtils.HTTPMethod.DELETE.value());
+        Assertions.assertEquals("HEAD", HttpUtils.HTTPMethod.HEAD.value());
     }
 
     @Test
@@ -242,10 +250,10 @@ public class HttpUtilsTest {
         File tempFile = File.createTempFile("test", ".txt");
         tempFile.deleteOnExit();
         HttpUtils.UploadFile uploadFile = new HttpUtils.UploadFile("test", tempFile);
-        Assert.assertNotNull(uploadFile);
-        Assert.assertEquals("test", uploadFile.getName());
-        Assert.assertEquals(tempFile.getName(), uploadFile.getFileName());
-        Assert.assertNotNull(uploadFile.getFileData());
+        Assertions.assertNotNull(uploadFile);
+        Assertions.assertEquals("test", uploadFile.getName());
+        Assertions.assertEquals(tempFile.getName(), uploadFile.getFileName());
+        Assertions.assertNotNull(uploadFile.getFileData());
     }
 
     @Test
@@ -253,21 +261,21 @@ public class HttpUtilsTest {
         String testData = "test data";
         ByteArrayInputStream inputStream = new ByteArrayInputStream(testData.getBytes());
         HttpUtils.UploadFile uploadFile = new HttpUtils.UploadFile("test", "test.txt", inputStream);
-        Assert.assertNotNull(uploadFile);
-        Assert.assertEquals("test", uploadFile.getName());
-        Assert.assertEquals("test.txt", uploadFile.getFileName());
-        Assert.assertArrayEquals(testData.getBytes(), uploadFile.getFileData());
+        Assertions.assertNotNull(uploadFile);
+        Assertions.assertEquals("test", uploadFile.getName());
+        Assertions.assertEquals("test.txt", uploadFile.getFileName());
+        Assertions.assertArrayEquals(testData.getBytes(), uploadFile.getFileData());
     }
 
     @Test
     public void uploadFileConstructorWithByteArrayTest() {
         byte[] data = "test data".getBytes();
         HttpUtils.UploadFile uploadFile = new HttpUtils.UploadFile("test", "test.txt", data);
-        Assert.assertNotNull(uploadFile);
-        Assert.assertEquals("test", uploadFile.getName());
-        Assert.assertEquals("test.txt", uploadFile.getFileName());
-        Assert.assertArrayEquals(data, uploadFile.getFileData());
-        Assert.assertNotNull(uploadFile.getMd5());
+        Assertions.assertNotNull(uploadFile);
+        Assertions.assertEquals("test", uploadFile.getName());
+        Assertions.assertEquals("test.txt", uploadFile.getFileName());
+        Assertions.assertArrayEquals(data, uploadFile.getFileData());
+        Assertions.assertNotNull(uploadFile.getMd5());
     }
 
     @Test
@@ -277,10 +285,10 @@ public class HttpUtilsTest {
         uploadFile.setFileName("newFile.txt");
         uploadFile.setFileData("newData".getBytes());
         uploadFile.setMd5("newMd5");
-        Assert.assertEquals("newName", uploadFile.getName());
-        Assert.assertEquals("newFile.txt", uploadFile.getFileName());
-        Assert.assertArrayEquals("newData".getBytes(), uploadFile.getFileData());
-        Assert.assertEquals("newMd5", uploadFile.getMd5());
+        Assertions.assertEquals("newName", uploadFile.getName());
+        Assertions.assertEquals("newFile.txt", uploadFile.getFileName());
+        Assertions.assertArrayEquals("newData".getBytes(), uploadFile.getFileData());
+        Assertions.assertEquals("newMd5", uploadFile.getMd5());
     }
 
     @Test
@@ -288,7 +296,7 @@ public class HttpUtilsTest {
         String testData = "test data";
         ByteArrayInputStream inputStream = new ByteArrayInputStream(testData.getBytes());
         byte[] result = HttpUtils.FileUtils.toBytes(inputStream);
-        Assert.assertArrayEquals(testData.getBytes(), result);
+        Assertions.assertArrayEquals(testData.getBytes(), result);
     }
 
     @Test
@@ -306,7 +314,7 @@ public class HttpUtilsTest {
         String url = LOCALHOST_BASE_URL + server.getAddress().getPort() + "/test";
         try {
             String result = httpUtils.get(url, new HashMap<>());
-            Assert.assertEquals("Hello World", result);
+            Assertions.assertEquals("Hello World", result);
         } finally {
             server.stop(0);
         }
@@ -327,7 +335,7 @@ public class HttpUtilsTest {
         String url = LOCALHOST_BASE_URL + server.getAddress().getPort() + "/test";
         try {
             String result = httpUtils.request(url, new HashMap<>(), new HashMap<>(), HttpUtils.HTTPMethod.POST);
-            Assert.assertEquals("POST response", result);
+            Assertions.assertEquals("POST response", result);
         } finally {
             server.stop(0);
         }
@@ -350,7 +358,7 @@ public class HttpUtilsTest {
         headers.put("Content-Type", "application/json");
         try {
             Response response = httpUtils.requestJson(url, "{\"test\":\"data\"}", headers, HttpUtils.HTTPMethod.POST);
-            Assert.assertEquals(200, response.code());
+            Assertions.assertEquals(200, response.code());
         } finally {
             server.stop(0);
         }
@@ -373,7 +381,7 @@ public class HttpUtilsTest {
         files.add(new HttpUtils.UploadFile("file", "test.txt", "content".getBytes()));
         try {
             String result = httpUtils.requestFileString(url, new HashMap<>(), new HashMap<>(), files);
-            Assert.assertEquals("File uploaded", result);
+            Assertions.assertEquals("File uploaded", result);
         } finally {
             server.stop(0);
         }
@@ -396,7 +404,7 @@ public class HttpUtilsTest {
         files.add(new HttpUtils.UploadFile("file", "test.txt", "content".getBytes()));
         try {
             Response response = httpUtils.requestFile(url, new HashMap<>(), new HashMap<>(), files);
-            Assert.assertEquals(200, response.code());
+            Assertions.assertEquals(200, response.code());
         } finally {
             server.stop(0);
         }
@@ -419,7 +427,7 @@ public class HttpUtilsTest {
         files.add(new HttpUtils.UploadFile("file", "test.txt", "content".getBytes()));
         try {
             Response response = httpUtils.requestCall(url, new HashMap<>(), new HashMap<>(), HttpUtils.HTTPMethod.POST, files);
-            Assert.assertEquals(200, response.code());
+            Assertions.assertEquals(200, response.code());
         } finally {
             server.stop(0);
         }
@@ -434,7 +442,7 @@ public class HttpUtilsTest {
 
         String result = HttpUtils.readLimitedResponseBody(responseBody, 1024);
 
-        Assert.assertEquals(body, result);
+        Assertions.assertEquals(body, result);
     }
 
     @Test
@@ -445,7 +453,7 @@ public class HttpUtilsTest {
                 responseBody(body.getBytes(StandardCharsets.UTF_8), -1L,
                         MediaType.parse("text/plain")), 10L);
 
-        Assert.assertEquals(body, result);
+        Assertions.assertEquals(body, result);
     }
 
     @Test
@@ -491,7 +499,7 @@ public class HttpUtilsTest {
 
         String result = HttpUtils.readLimitedResponseBody(responseBody, 100);
 
-        Assert.assertEquals(expected, result);
+        Assertions.assertEquals(expected, result);
     }
 
     @Test
@@ -503,7 +511,7 @@ public class HttpUtilsTest {
 
         String result = HttpUtils.readLimitedResponseBody(responseBody, 1024);
 
-        Assert.assertEquals(body, result);
+        Assertions.assertEquals(body, result);
     }
 
     private static ResponseBody responseBody(final byte[] bytes, final long contentLength,
@@ -527,6 +535,117 @@ public class HttpUtilsTest {
     }
 
     @Test
+    public void cookieStoreShouldKeepEveryEntryUnderConcurrentSaves() throws Exception {
+        // Exercises concurrent distinct-host saves; same-host concurrent saves remain last-writer-wins by design.
+        HttpUtils httpUtils = new HttpUtils();
+        CookieJar cookieJar = getCookieJar(httpUtils);
+        int threadCount = 8;
+        int savesPerThread = 1000;
+        ExecutorService executor = Executors.newFixedThreadPool(threadCount);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<?>> futures = new ArrayList<>();
+        for (int thread = 0; thread < threadCount; thread++) {
+            final int threadIndex = thread;
+            futures.add(executor.submit(() -> {
+                try {
+                    start.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+                for (int i = 0; i < savesPerThread; i++) {
+                    String host = hostName(threadIndex, i);
+                    HttpUrl url = HttpUrl.parse("http://" + host + "/");
+                    Cookie cookie = Cookie.parse(url, "id=" + host + "; Path=/");
+                    cookieJar.saveFromResponse(url, List.of(cookie));
+                }
+                return null;
+            }));
+        }
+        start.countDown();
+        try {
+            for (Future<?> future : futures) {
+                future.get(30, TimeUnit.SECONDS);
+            }
+        } finally {
+            executor.shutdownNow();
+        }
+        for (int thread = 0; thread < threadCount; thread++) {
+            for (int i = 0; i < savesPerThread; i++) {
+                String host = hostName(thread, i);
+                HttpUrl url = HttpUrl.parse("http://" + host + "/");
+                List<Cookie> cookies = cookieJar.loadForRequest(url);
+                Assertions.assertEquals(1, cookies.size(), "missing cookie for " + host);
+                Assertions.assertEquals(host, cookies.get(0).value());
+            }
+        }
+    }
+
+    @Test
+    public void setCookieStoreShouldRetainProvidedCookies() throws Exception {
+        HttpUtils httpUtils = new HttpUtils();
+        HttpUrl url = HttpUrl.parse("http://example.com/");
+        Cookie cookie = Cookie.parse(url, "token=abc; Path=/");
+        Map<String, List<Cookie>> initialStore = new HashMap<>();
+        initialStore.put(url.host(), List.of(cookie));
+        httpUtils.setCookieStore(initialStore);
+
+        List<Cookie> loaded = getCookieJar(httpUtils).loadForRequest(url);
+        Assertions.assertEquals(1, loaded.size());
+        Assertions.assertEquals("abc", loaded.get(0).value());
+    }
+
+    @Test
+    public void setCookieStoreShouldHandleNullMapAndIgnoreNullEntries() throws Exception {
+        HttpUtils httpUtils = new HttpUtils();
+        CookieJar cookieJar = getCookieJar(httpUtils);
+        HttpUrl clearedUrl = HttpUrl.parse("http://cleared.example.com/");
+        cookieJar.saveFromResponse(clearedUrl, List.of(Cookie.parse(clearedUrl, "token=old; Path=/")));
+        Assertions.assertEquals(1, cookieJar.loadForRequest(clearedUrl).size());
+
+        httpUtils.setCookieStore(null);
+        Assertions.assertTrue(cookieJar.loadForRequest(clearedUrl).isEmpty());
+
+        HttpUrl validUrl = HttpUrl.parse("http://valid.example.com/");
+        Cookie cookie = Cookie.parse(validUrl, "token=valid; Path=/");
+        Map<String, List<Cookie>> storeWithNullEntries = new HashMap<>();
+        storeWithNullEntries.put(null, List.of(cookie));
+        storeWithNullEntries.put("null-val.example.com", null);
+        storeWithNullEntries.put(validUrl.host(), List.of(cookie));
+        httpUtils.setCookieStore(storeWithNullEntries);
+
+        List<Cookie> loaded = cookieJar.loadForRequest(validUrl);
+        Assertions.assertEquals(1, loaded.size());
+        Assertions.assertEquals("valid", loaded.get(0).value());
+        HttpUrl nullValueUrl = HttpUrl.parse("http://null-val.example.com/");
+        Assertions.assertTrue(cookieJar.loadForRequest(nullValueUrl).isEmpty());
+    }
+
+    @Test
+    public void saveFromResponseShouldHandleNullCookieList() throws Exception {
+        HttpUtils httpUtils = new HttpUtils();
+        CookieJar cookieJar = getCookieJar(httpUtils);
+        HttpUrl url = HttpUrl.parse("http://null-list.example.com/");
+        Cookie cookie = Cookie.parse(url, "token=removed; Path=/");
+        cookieJar.saveFromResponse(url, List.of(cookie));
+        Assertions.assertEquals(1, cookieJar.loadForRequest(url).size());
+
+        cookieJar.saveFromResponse(url, null);
+
+        Assertions.assertTrue(cookieJar.loadForRequest(url).isEmpty());
+    }
+
+    private static CookieJar getCookieJar(final HttpUtils httpUtils) throws ReflectiveOperationException {
+        Field httpClientField = HttpUtils.class.getDeclaredField("httpClient");
+        httpClientField.setAccessible(true);
+        return ((OkHttpClient) httpClientField.get(httpUtils)).cookieJar();
+    }
+
+    private static String hostName(final int threadIndex, final int saveIndex) {
+        return "host-" + threadIndex + "-" + saveIndex + ".example.com";
+    }
+
+    @Test
     public void downloadFileMethodTest() throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
         server.createContext("/test", exchange -> {
@@ -539,12 +658,28 @@ public class HttpUtilsTest {
 
         HttpUtils httpUtils = new HttpUtils();
         String url = LOCALHOST_BASE_URL + server.getAddress().getPort() + "/test";
+        try (InputStream inputStream = httpUtils.downloadFile(url, new HashMap<>(), new HashMap<>())) {
+            Assertions.assertNotNull(inputStream);
+            Assertions.assertEquals("File content",
+                    new String(inputStream.readAllBytes(), StandardCharsets.UTF_8));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    public void downloadFileShouldReturnNullForUnsuccessfulResponse() throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/missing", exchange -> {
+            exchange.sendResponseHeaders(404, -1);
+            exchange.close();
+        });
+        server.start();
+
+        HttpUtils httpUtils = new HttpUtils();
+        String url = LOCALHOST_BASE_URL + server.getAddress().getPort() + "/missing";
         try {
-            InputStream inputStream = httpUtils.downloadFile(url, new HashMap<>(), new HashMap<>());
-            Assert.assertNotNull(inputStream);
-            // Note: Due to the current implementation closing the response immediately,
-            // we can only verify the stream is returned, not read its content
-            // This is a limitation of the current downloadFile implementation
+            Assertions.assertNull(httpUtils.downloadFile(url, new HashMap<>(), new HashMap<>()));
         } finally {
             server.stop(0);
         }

@@ -29,9 +29,10 @@ import org.apache.shenyu.admin.exception.ExceptionHandlers;
 import org.apache.shenyu.admin.mapper.DiscoveryHandlerMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryRelMapper;
+import org.apache.shenyu.admin.mapper.DiscoveryUpstreamMapper;
+import org.apache.shenyu.admin.mapper.PluginMapper;
 import org.apache.shenyu.admin.mapper.ProxySelectorMapper;
 import org.apache.shenyu.admin.mapper.SelectorMapper;
-import org.apache.shenyu.admin.service.SelectorService;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.service.impl.DiscoveryServiceImpl;
 import org.junit.jupiter.api.AfterEach;
@@ -78,8 +79,8 @@ class SelectorDiscoveryLookupTest {
         DiscoveryMapper discoveryMapper = new SqlSessionTemplate(sessionFactory(dataSource, "h2")).getMapper(DiscoveryMapper.class);
         DiscoveryServiceImpl service = new DiscoveryServiceImpl(discoveryMapper,
                 mock(ProxySelectorMapper.class), mock(DiscoveryRelMapper.class), mock(DiscoveryHandlerMapper.class),
-                mock(SelectorService.class), mock(SelectorMapper.class), mock(DiscoveryProcessorHolder.class),
-                mock(RegistrationFencingGuard.class), new DataSourceTransactionManager(dataSource));
+                mock(SelectorMapper.class), mock(DiscoveryProcessorHolder.class),
+                mock(RegistrationFencingGuard.class), new DataSourceTransactionManager(dataSource), mock(PluginMapper.class), mock(DiscoveryUpstreamMapper.class));
         mockMvc = MockMvcBuilders.standaloneSetup(new DiscoveryController(service))
                 .setControllerAdvice(new ExceptionHandlers(null))
                 .build();

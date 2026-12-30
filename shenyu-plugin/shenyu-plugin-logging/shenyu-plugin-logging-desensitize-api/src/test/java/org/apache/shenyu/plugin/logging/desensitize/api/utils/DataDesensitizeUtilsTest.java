@@ -81,6 +81,15 @@ public class DataDesensitizeUtilsTest {
     }
 
     @Test
+    public void desensitizeNullJsonBodyTest() {
+        // JSON null has no fields to mask and must keep its original representation.
+        for (String source : List.of("null", " \n null \t ")) {
+            Assertions.assertEquals(source, DataDesensitizeUtils.desensitizeBody(true, source, keyWordMatch,
+                    DataDesensitizeEnum.MD5_ENCRYPT.getDataDesensitizeAlg()));
+        }
+    }
+
+    @Test
     public void desensitizeQueryParamsTest() {
         String source = "id=123&name=jack&empty=&debug&name=rose";
         String jack = DigestUtils.md5Hex("jack");

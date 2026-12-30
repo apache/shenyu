@@ -21,6 +21,7 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.aspect.annotation.Pageable;
 import org.apache.shenyu.admin.config.properties.DashboardProperties;
+import org.apache.shenyu.admin.mapper.NamespaceUserRoleMapper;
 import org.apache.shenyu.admin.mapper.PermissionMapper;
 import org.apache.shenyu.admin.mapper.ResourceMapper;
 import org.apache.shenyu.admin.mapper.RoleMapper;
@@ -73,6 +74,8 @@ public class RoleServiceImpl implements RoleService {
 
     private final UserRoleMapper userRoleMapper;
     
+    private final NamespaceUserRoleMapper namespaceUserRoleMapper;
+    
     private final RoleEventPublisher roleEventPublisher;
     
     public RoleServiceImpl(final RoleMapper roleMapper,
@@ -80,12 +83,14 @@ public class RoleServiceImpl implements RoleService {
                            final PermissionMapper permissionMapper,
                            final ResourceMapper resourceMapper,
                            final UserRoleMapper userRoleMapper,
+                           final NamespaceUserRoleMapper namespaceUserRoleMapper,
                            final RoleEventPublisher roleEventPublisher) {
         this.roleMapper = roleMapper;
         this.properties = properties;
         this.permissionMapper = permissionMapper;
         this.resourceMapper = resourceMapper;
         this.userRoleMapper = userRoleMapper;
+        this.namespaceUserRoleMapper = namespaceUserRoleMapper;
         this.roleEventPublisher = roleEventPublisher;
     }
     
@@ -136,6 +141,7 @@ public class RoleServiceImpl implements RoleService {
         Assert.isTrue(!ids.contains(AdminConstants.ROLE_SUPER_ID)
                 && roles.stream().noneMatch(role -> "super".equals(role.getRoleName())), "The super role cannot be deleted");
         userRoleMapper.deleteByRoleIdList(ids);
+        namespaceUserRoleMapper.deleteByRoleIdList(ids);
         final int deleteCount = roleMapper.delete(ids);
         if (deleteCount > 0) {
             roleEventPublisher.onDeleted(roles);

@@ -25,7 +25,12 @@ import java.util.Objects;
  * and return type.
  */
 public class ShenyuMcpServer {
-    
+
+    /**
+     * The message endpoint of a selector handle which names none.
+     */
+    public static final String DEFAULT_MESSAGE_ENDPOINT = "/message";
+
     private String path;
     
     private String messageEndpoint;
@@ -49,7 +54,7 @@ public class ShenyuMcpServer {
     public static ShenyuMcpServer newInstance() {
         ShenyuMcpServer shenyuMcpServer = new ShenyuMcpServer();
         shenyuMcpServer.setPath("");
-        shenyuMcpServer.setMessageEndpoint("/message");
+        shenyuMcpServer.setMessageEndpoint(DEFAULT_MESSAGE_ENDPOINT);
         return shenyuMcpServer;
     }
     

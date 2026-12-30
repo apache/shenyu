@@ -188,6 +188,23 @@
                   )
     </select>
 
+    <select id="selectByUserNameAndNamespaceId" resultType="org.apache.shenyu.admin.model.entity.ResourceDO">
+        select
+            <include refid="Base_Column_List"/>
+        from resource r
+        where exists(select 1
+                     from permission p
+                     where r.id = p.resource_id
+                       and object_id in (select role_id
+                                         from namespace_user_role nur
+                                         where nur.namespace_id = #{namespaceId}
+                                           and exists(select 1
+                                                      from dashboard_user u
+                                                      where u.id = nur.user_id
+                                                        and u.user_name = #{userName}))
+                  )
+    </select>
+
     <insert id="insert" parameterType="org.apache.shenyu.admin.model.entity.ResourceDO">
         INSERT INTO resource
                     (id,

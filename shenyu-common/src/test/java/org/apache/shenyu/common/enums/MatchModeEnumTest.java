@@ -37,4 +37,10 @@ public final class MatchModeEnumTest {
         assertEquals(orModeEnum.getName(), orEnumName);
         assertNotEquals(andEnumName, orEnumName);
     }
+
+    @Test
+    public void testUnknownMatchModeDefaultsToAnd() {
+        assertEquals(MatchModeEnum.AND.getName(), MatchModeEnum.getMatchModeByCode(-1));
+        assertEquals(MatchModeEnum.AND.getName(), MatchModeEnum.getMatchModeByCode(Integer.MAX_VALUE));
+    }
 }

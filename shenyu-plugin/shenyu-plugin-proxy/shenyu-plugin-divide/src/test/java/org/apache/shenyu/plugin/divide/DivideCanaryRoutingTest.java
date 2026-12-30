@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.divide;
 
+import org.apache.commons.lang3.SerializationUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
@@ -37,6 +38,7 @@ import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.base.utils.LoadbalancerUtils;
 import org.apache.shenyu.plugin.base.utils.UpstreamLabelUtils;
+import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 import org.apache.shenyu.plugin.divide.canary.CanaryDecision;
 import org.apache.shenyu.plugin.divide.canary.CanaryDecisionService;
 import org.apache.shenyu.plugin.divide.canary.DefaultCanaryDecisionService;
@@ -55,6 +57,7 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.io.Serializable;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -63,6 +66,7 @@ import java.util.function.Consumer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -120,6 +124,84 @@ class DivideCanaryRoutingTest {
     void tearDown() {
         new DividePluginDataHandler().removeRule(rule);
         UpstreamCacheManager.getInstance().removeByKey(selector.getId());
+    }
+
+    @Test
+    void testSyncedRuleSharesOnlyTheResolvedPartitionAcrossRequests() {
+        rule.setHandle(GsonUtils.getGson().toJson(handle));
+        new DividePluginDataHandler().handlerRule(rule);
+        Upstream canary = upstream("canary:8080", config.getCanaryLabels());
+        Upstream stable = upstream("stable:8080", config.getStableLabels());
+        UpstreamRoutingContext canaryPartition;
+        UpstreamRoutingContext stablePartition;
+        try (MockedStatic<UpstreamCacheManager> cache = cache(List.of(stable, canary))) {
+            ServerWebExchange first = exchange(null);
+            assertDomain(first, "http://canary:8080");
+            canaryPartition = first.getAttribute(UpstreamRoutingContext.ATTRIBUTE);
+            assertNotNull(canaryPartition);
+            ServerWebExchange second = exchange(null);
+            assertDomain(second, "http://canary:8080");
+            assertSame(canaryPartition, second.getAttribute(UpstreamRoutingContext.ATTRIBUTE));
+            assertNotSame(first.getAttribute(Constants.SHENYU_CANARY_CONTEXT), second.getAttribute(Constants.SHENYU_CANARY_CONTEXT));
+            when(decisions.decide(any(), anyString(), any())).thenReturn(CanaryDecision.STABLE);
+            ServerWebExchange direct = exchange(null);
+            assertDomain(direct, "http://stable:8080");
+            stablePartition = direct.getAttribute(UpstreamRoutingContext.ATTRIBUTE);
+            assertNotNull(stablePartition);
+            assertNotSame(canaryPartition, stablePartition);
+        }
+        when(decisions.decide(any(), anyString(), any())).thenReturn(CanaryDecision.CANARY);
+        try (MockedStatic<UpstreamCacheManager> cache = cache(List.of(stable))) {
+            ServerWebExchange fallback = exchange(null);
+            assertDomain(fallback, "http://stable:8080");
+            assertSame(stablePartition, fallback.getAttribute(UpstreamRoutingContext.ATTRIBUTE));
+        }
+
+        config.setCanaryLabels(Map.of("release", "next"));
+        rule.setHandle(GsonUtils.getGson().toJson(handle));
+        new DividePluginDataHandler().handlerRule(rule);
+        Upstream next = upstream("next:8080", config.getCanaryLabels());
+        List<Upstream> nodes = List.of(stable, canary, next);
+        try (MockedStatic<UpstreamCacheManager> cache = cache(nodes)) {
+            ServerWebExchange updated = exchange(null);
+            assertDomain(updated, "http://next:8080");
+            UpstreamRoutingContext newPartition = updated.getAttribute(UpstreamRoutingContext.ATTRIBUTE);
+            assertEquals(List.of(next), newPartition.filter(selector.getId(), nodes));
+            assertEquals(List.of(canary), canaryPartition.filter(selector.getId(), nodes));
+            assertTrue(canaryPartition.filter("another-selector", nodes).isEmpty());
+        }
+    }
+
+    @Test
+    void testSyncedLabelsRetainTheirSerializedForm() {
+        rule.setHandle(GsonUtils.getGson().toJson(handle));
+        new DividePluginDataHandler().handlerRule(rule);
+        CanaryConfig synced = DividePluginDataHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(rule)).getCanary();
+        assertEquals(config.getStableLabels(), SerializationUtils.roundtrip((Serializable) synced.getStableLabels()));
+        assertEquals(config.getCanaryLabels(), SerializationUtils.roundtrip((Serializable) synced.getCanaryLabels()));
+    }
+
+    @Test
+    void testDecisionServiceCanChangeSyncedLabelsWithoutChangingEarlierRequests() {
+        rule.setHandle(GsonUtils.getGson().toJson(handle));
+        new DividePluginDataHandler().handlerRule(rule);
+        Upstream east = upstream("east:8080", config.getCanaryLabels());
+        Upstream west = upstream("west:8080", Map.of("release", "canary", "region", "west"));
+        List<Upstream> nodes = List.of(east, west);
+        try (MockedStatic<UpstreamCacheManager> cache = cache(nodes)) {
+            ServerWebExchange first = exchange(null);
+            assertDomain(first, "http://east:8080");
+            plugin = new DividePlugin((exchange, ruleId, current) -> {
+                current.getCanaryLabels().put("region", "west");
+                return CanaryDecision.CANARY;
+            });
+            ServerWebExchange second = exchange(null);
+            assertDomain(second, "http://west:8080");
+            UpstreamRoutingContext before = first.getAttribute(UpstreamRoutingContext.ATTRIBUTE);
+            UpstreamRoutingContext after = second.getAttribute(UpstreamRoutingContext.ATTRIBUTE);
+            assertEquals(List.of(east), before.filter(selector.getId(), nodes));
+            assertEquals(List.of(west), after.filter(selector.getId(), nodes));
+        }
     }
 
     @Test

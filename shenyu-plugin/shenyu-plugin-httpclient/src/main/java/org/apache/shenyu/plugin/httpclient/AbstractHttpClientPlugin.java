@@ -39,17 +39,24 @@ import org.apache.shenyu.common.enums.HttpRetryBackoffSpecEnum;
 import org.apache.shenyu.common.enums.RetryEnum;
 import org.apache.shenyu.common.enums.UniqueHeaderEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
+import org.apache.shenyu.common.exception.StreamIdleTimeoutException;
 import org.apache.shenyu.common.utils.LogUtils;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
+import org.apache.shenyu.plugin.base.circuitbreaker.ShenyuLocalRejectException;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
-import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.api.result.ShenyuResultEnum;
 import org.apache.shenyu.plugin.api.result.ShenyuResultWrap;
 import org.apache.shenyu.plugin.api.tracing.TraceContextCarrier;
 import org.apache.shenyu.plugin.api.tracing.TraceContextPropagator;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
+import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
+import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
+import org.apache.shenyu.plugin.base.circuitbreaker.LocalPoolRejectionException;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
+import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
+import org.apache.shenyu.plugin.base.utils.UpstreamRoutingContext;
 import org.apache.shenyu.spi.ExtensionLoader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -58,12 +65,15 @@ import org.springframework.core.io.buffer.DataBufferLimitException;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.InvalidMediaTypeException;
+import org.springframework.http.MediaType;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
+import reactor.netty.internal.shaded.reactor.pool.PoolAcquirePendingLimitException;
 import reactor.util.context.ContextView;
 
 
@@ -71,6 +81,7 @@ import reactor.util.context.ContextView;
  * The type abstract http client plugin.
  */
 public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
+
 
     protected static final Logger LOG = LoggerFactory.getLogger(AbstractHttpClientPlugin.class);
 
@@ -84,6 +95,10 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
      */
     private static final TraceContextPropagator TRACE_CONTEXT_PROPAGATOR = loadTraceContextPropagator();
 
+    private static final long DEFAULT_TIMEOUT_MILLIS = 3000L;
+
+    private static final String OVERSIZE_BODY_REJECT_MESSAGE = "Request body exceeds the maxInMemorySize limit and cannot be cached for retry";
+
     private final long maxInMemorySize;
 
     protected AbstractHttpClientPlugin(final long maxInMemorySize) {
@@ -92,6 +107,14 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
 
     @Override
     public final Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
+        return Mono.deferContextual(context -> {
+            HttpToolDispatchGuard guard = context.getOrDefault(HttpToolDispatchGuard.class, exchange.getAttribute(HttpToolDispatchGuard.ATTRIBUTE));
+            Mono<Void> response = execute(exchange, chain, guard);
+            return Objects.isNull(guard) ? response : response.contextWrite(current -> current.put(HttpToolDispatchGuard.class, guard));
+        });
+    }
+
+    private Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final HttpToolDispatchGuard guard) {
         final ShenyuContext shenyuContext = exchange.getAttribute(Constants.CONTEXT);
         Objects.requireNonNull(shenyuContext);
         final URI uri = exchange.getAttribute(Constants.HTTP_URI);
@@ -99,13 +122,21 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
             Object error = ShenyuResultWrap.error(exchange, ShenyuResultEnum.CANNOT_FIND_URL);
             return WebFluxResultUtils.result(exchange, error);
         }
-        final long timeout = (long) Optional.ofNullable(exchange.getAttribute(Constants.HTTP_TIME_OUT)).orElse(3000L);
+        if (Objects.nonNull(guard)) {
+            guard.verify(exchange, uri);
+        }
+        Long idleMillis = exchange.getAttribute(Constants.STREAM_IDLE_TIMEOUT);
+        return execute(exchange, chain, uri, Objects.isNull(idleMillis) ? null : new ResponseBodyIdleTimeout(idleMillis), guard);
+    }
+
+    private Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final URI uri,
+                               final ResponseBodyIdleTimeout idleTimeout, final HttpToolDispatchGuard guard) {
+        if (Objects.nonNull(idleTimeout)) {
+            exchange.getAttributes().computeIfAbsent(HttpRouteResponseHeaders.ATTRIBUTE, key -> new HttpRouteResponseHeaders());
+        }
+        final long timeout = (long) Optional.ofNullable(exchange.getAttribute(Constants.HTTP_TIME_OUT)).orElse(DEFAULT_TIMEOUT_MILLIS);
         final Duration duration = Duration.ofMillis(timeout);
-        // A probe must describe one attempt against its recovering target.
-        // Retrying it (including failover) could turn that target's failure into
-        // another target's success and incorrectly close the original breaker.
-        final int retryTimes = Boolean.TRUE.equals(exchange.getAttribute(UpstreamCircuitBreaker.HALF_OPEN_PROBE))
-                ? 0 : (int) Optional.ofNullable(exchange.getAttribute(Constants.HTTP_RETRY)).orElse(0);
+        final int retryTimes = retryCount(exchange, guard);
         final String retryStrategy = (String) Optional.ofNullable(exchange.getAttribute(Constants.RETRY_STRATEGY)).orElseGet(RetryEnum.CURRENT::getName);
         final String httpMethod = Objects.nonNull(exchange.getRequest().getMethod())
                 ? exchange.getRequest().getMethod().name() : "UNKNOWN";
@@ -114,27 +145,88 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
         final Flux<DataBuffer> requestBody = cacheRequestBody
                 ? getCachedRequestBody(exchange)
                 : exchange.getRequest().getBody();
-        final Mono<R> response = withAttemptTimeout(exchange, duration, () -> doRequest(exchange, httpMethod, uri, requestBody))
-                .doOnError(e -> LOG.error(e.getMessage(), e));
+        // map an oversize request body to the local-reject marker BEFORE per-attempt
+        // tracking, so a gateway-side rejection is classified by isLocalReject and never
+        // charged to the initial upstream's breaker (#8156)
+        final Mono<R> response = withAttemptTimeout(exchange, duration,
+                () -> checkedAttempt(exchange, uri, () -> doRequest(exchange, httpMethod, uri, requestBody)))
+                .transform(AbstractHttpClientPlugin::mapOversizeBodyReject)
+                .doOnError(error -> logRequestFailure(guard, error));
+        // the initial attempt records its own outcome against the initial upstream's breaker:
+        // a failure is recorded immediately (even when a failover follows), and a success is
+        // only credited when no failover happens, so a successful retry can never clear the
+        // failed upstream's breaker (#8156). The success credit itself is deferred further:
+        // a 200 at the header stage does not clear the target's failures until the serving
+        // body has fully drained, so a body-phase upstream disconnect still counts (#8156).
+        final String initialBreakerKey = exchange.getAttribute(UpstreamCircuitBreaker.INITIAL_BREAKER_KEY);
+        final boolean accountsInitialAttempt = retryTimes > 0 && Objects.nonNull(initialBreakerKey);
+        if (accountsInitialAttempt) {
+            // tell the divide-level fallback that this client owns attempt accounting
+            exchange.getAttributes().put(UpstreamCircuitBreaker.CLIENT_ACCOUNTING, Boolean.TRUE);
+        }
+        final UpstreamCircuitBreaker circuitBreaker = exchange.getAttributeOrDefault(
+                UpstreamCircuitBreaker.ATTRIBUTE, UpstreamCircuitBreaker.getInstance());
+        final AtomicReference<UpstreamCircuitBreaker.ServingAttempt> servingAttempt = new AtomicReference<>();
+        final Mono<R> recordedResponse = accountsInitialAttempt
+                ? circuitBreaker.trackOutcome(response, initialBreakerKey, servingAttempt::set)
+                : response;
         final Mono<R> retriedResponse = retryTimes <= 0
-                ? response
-                : executeWithRetry(response, exchange, duration, retryTimes);
-        final Mono<Void> result = retriedResponse
+                ? recordedResponse
+                : executeWithRetry(recordedResponse, exchange, duration, retryTimes, servingAttempt);
+        Mono<Void> result = retriedResponse
+                .contextWrite(context -> Objects.isNull(idleTimeout) ? context.delete(ResponseBodyIdleTimeout.class)
+                        : context.put(ResponseBodyIdleTimeout.class, idleTimeout))
                 .onErrorMap(ShenyuException.class, th -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                         ShenyuResultEnum.CANNOT_FIND_HEALTHY_UPSTREAM_URL_AFTER_FAILOVER.getMsg(), th))
                 .onErrorMap(AbstractHttpClientPlugin::mapUpstreamTimeout)
-                .onErrorMap(DataBufferLimitException.class, th -> new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE,
-                        "Request body exceeds the maxInMemorySize limit and cannot be cached for retry", th))
-                .flatMap(o -> {
-                    HttpRouteDeadline attempt = exchange.getAttribute(HttpRouteDeadline.ATTEMPT);
-                    return Objects.isNull(attempt) ? chain.execute(exchange)
-                            : attempt.finish(Mono.defer(() -> chain.execute(exchange)))
-                                    .onErrorMap(TimeoutException.class, HttpRouteDeadline::gatewayTimeout);
-                });
+                .flatMap(responseValue -> writeAcceptedResponse(exchange, chain, responseValue));
+        // the downstream chain spans the body write-back, so its terminal signal is the
+        // serving attempt's body phase: completion credits the serving upstream, a body
+        // error (an upstream disconnect mid-response) counts as its failure (#8156)
+        final Mono<Void> bodyTerminalResult = accountsInitialAttempt
+                ? circuitBreaker.recordServingOutcome(result, servingAttempt::get)
+                : result;
+        Mono<Void> watched = watchIdle(exchange, bodyTerminalResult, idleTimeout);
+        return releaseRequestResources(exchange, watched, idleTimeout, cacheRequestBody);
+    }
+
+    private void logRequestFailure(final HttpToolDispatchGuard guard, final Throwable error) {
+        if (Objects.nonNull(guard) && !LocalPoolRejectionException.isLocalRejection(error)) {
+            // A connector exception may embed the outbound Authorization header.
+            LOG.error("Delegated HTTP transport failed ({})", error.getClass().getName());
+        } else {
+            LocalPoolRejectionReporter.INSTANCE.logAttemptError(LOG, error);
+        }
+    }
+
+    private int retryCount(final ServerWebExchange exchange, final HttpToolDispatchGuard guard) {
+        // Both delegated calls and circuit-breaker probes must stay on their one selected attempt.
+        return Objects.nonNull(guard) || Boolean.TRUE.equals(exchange.getAttribute(UpstreamCircuitBreaker.HALF_OPEN_PROBE))
+                ? 0 : (int) Optional.ofNullable(exchange.getAttribute(Constants.HTTP_RETRY)).orElse(0);
+    }
+
+    private Mono<Void> watchIdle(final ServerWebExchange exchange, final Mono<Void> result, final ResponseBodyIdleTimeout idleTimeout) {
+        if (Objects.nonNull(idleTimeout)) {
+            return idleTimeout.watch(result).onErrorMap(StreamIdleTimeoutException.class, error -> {
+                LOG.warn("{} {}", exchange.getLogPrefix(), error.getMessage());
+                if (exchange.getResponse().isCommitted()) {
+                    return error;
+                }
+                exchange.<HttpRouteResponseHeaders>getRequiredAttribute(HttpRouteResponseHeaders.ATTRIBUTE).restore(exchange);
+                return new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, error.getMessage(), error);
+            });
+        }
+        return result;
+    }
+
+    private Mono<Void> releaseRequestResources(final ServerWebExchange exchange, final Mono<Void> result,
+                                               final ResponseBodyIdleTimeout idleTimeout, final boolean cacheRequestBody) {
         // The aggregation subscription intentionally outlives individual retry attempts: a timed out
         // attempt must not discard the body that a later retry still needs. It is disposed when the
         // logical request terminates, which also releases the buffers accumulated so far.
-        Mono<Void> owned = exchange.getAttributes().containsKey(HttpRouteDeadline.REQUEST)
+        boolean ownsResponse = Objects.nonNull(idleTimeout) || exchange.getAttributes().containsKey(HttpRouteDeadline.REQUEST)
+                || exchange.getAttributes().containsKey(SharedHttpRequestDeadline.ATTRIBUTE);
+        Mono<Void> owned = ownsResponse
                 ? result.doFinally(signal -> {
                     if (exchange.getAttributes().remove(HttpRouteDeadline.ATTEMPT) instanceof HttpRouteDeadline attempt) {
                         attempt.abandon();
@@ -143,21 +235,106 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
         return cacheRequestBody ? owned.doFinally(signalType -> disposeCachedRequestBody(exchange)) : owned;
     }
 
+    static <T> Mono<T> checkedAttempt(final ServerWebExchange exchange, final URI target, final Supplier<Mono<T>> send) {
+        UpstreamRoutingContext routing = exchange.getAttribute(UpstreamRoutingContext.ATTRIBUTE);
+        if (Objects.isNull(routing) || !routing.requiresMembershipCheck()) {
+            return send.get();
+        }
+        // Retry publishers can resubscribe after discovery changed or the same address was relabelled.
+        return Mono.defer(() -> {
+            String selectorId = exchange.getAttribute(Constants.DIVIDE_SELECTOR_ID);
+            boolean probe = Boolean.TRUE.equals(exchange.getAttribute(UpstreamCircuitBreaker.HALF_OPEN_PROBE));
+            if (probe && !DefaultRetryStrategy.isSameUpstream(target, URI.create(exchange.getRequiredAttribute(Constants.HTTP_DOMAIN)))) {
+                return Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Developer profile probe target changed"));
+            }
+            UpstreamCircuitBreaker circuitBreaker = exchange.getAttributeOrDefault(
+                    UpstreamCircuitBreaker.ATTRIBUTE, UpstreamCircuitBreaker.getInstance());
+            boolean eligible = routing.currentCandidates(selectorId).stream()
+                    .filter(node -> DefaultRetryStrategy.isSameUpstream(target, URI.create(node.buildDomain())))
+                    .anyMatch(node -> probe || circuitBreaker.isRequestAllowed(UpstreamCircuitBreaker.buildKey(selectorId, node)));
+            return eligible ? send.get() : Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Developer profile upstream unavailable"));
+        }).contextWrite(context -> context.put(ProfileHttpClientConnector.PROFILE_ATTEMPT, true));
+    }
+
+    private Mono<Void> writeAcceptedResponse(final ServerWebExchange exchange, final ShenyuPluginChain chain, final R response) {
+        SharedHttpRequestDeadline shared = exchange.getAttribute(SharedHttpRequestDeadline.ATTRIBUTE);
+        if (Objects.nonNull(shared)) {
+            shared.acceptedHeaders(responseMediaType(response));
+        }
+        HttpRouteDeadline attempt = exchange.getAttribute(HttpRouteDeadline.ATTEMPT);
+        if (Objects.isNull(attempt)) {
+            return chain.execute(exchange);
+        }
+        return attempt.finish(Mono.defer(() -> chain.execute(exchange)))
+                .onErrorMap(TimeoutException.class, HttpRouteDeadline::gatewayTimeout);
+    }
+
+    /**
+     * Read the accepted upstream response's Content-Type before gateway header changes.
+     * @param response the accepted response
+     * @return the upstream Content-Type, or null if unavailable
+     */
+    protected String upstreamContentType(final R response) {
+        return null;
+    }
+
+    private MediaType responseMediaType(final R response) {
+        String contentType = upstreamContentType(response);
+        if (StringUtils.isBlank(contentType)) {
+            return null;
+        }
+        try {
+            return MediaType.parseMediaType(contentType);
+        } catch (InvalidMediaTypeException ex) {
+            // The response cannot opt out of the body deadline without a recognized media type.
+            return null;
+        }
+    }
+
     static <T> Mono<T> withAttemptTimeout(final ServerWebExchange exchange, final Duration duration, final Supplier<Mono<T>> send) {
         HttpRouteDeadline request = exchange.getAttribute(HttpRouteDeadline.REQUEST);
-        if (Objects.isNull(request)) {
-            return send.get()
-                    .timeout(duration, Mono.error(() -> new TimeoutException("Response took longer than timeout: " + duration)));
+        SharedHttpRequestDeadline shared = exchange.getAttribute(SharedHttpRequestDeadline.ATTRIBUTE);
+        if (Objects.isNull(request) && Objects.isNull(shared) && !exchange.getAttributes().containsKey(Constants.STREAM_IDLE_TIMEOUT)) {
+            return limitHeaders(markLocalPoolRejection(send.get()), duration);
         }
-        return Mono.defer(() -> {
-            if (request.expired()) {
+        return Mono.deferContextual(context -> {
+            if (Objects.nonNull(shared) && shared.expired()) {
+                return Mono.error(new SharedHttpRequestDeadline.Expired());
+            }
+            if (Objects.nonNull(request) && request.expired()) {
                 return Mono.error(HttpRouteDeadline.gatewayTimeout(null));
             }
-            HttpRouteDeadline attempt = new HttpRouteDeadline(duration.toMillis());
+            // An opted-in legacy request needs the same response ownership, but only headers have an absolute budget.
+            HttpRouteDeadline attempt = new HttpRouteDeadline(Objects.isNull(request) ? 0 : duration.toMillis());
             exchange.getAttributes().put(HttpRouteDeadline.ATTEMPT, attempt);
-            return attempt.limit(send.get())
-                    .doOnError(error -> attempt.abandon()).doOnCancel(attempt::abandon);
+            ResponseBodyIdleTimeout idle = context.getOrDefault(ResponseBodyIdleTimeout.class, null);
+            Mono<T> timedAttempt = markLocalPoolRejection(send.get());
+            Mono<T> sendAttempt = Objects.isNull(idle) ? timedAttempt : idle.bindAttempt(timedAttempt);
+            Mono<T> response = Objects.isNull(request) ? limitHeaders(sendAttempt, duration) : attempt.limit(sendAttempt);
+            return response.doOnError(error -> attempt.abandon()).doOnCancel(attempt::abandon);
         });
+    }
+
+    /**
+     * Maps an oversize request body to the local-reject marker BEFORE per-attempt
+     * tracking, so a gateway-side rejection is classified by isLocalReject and never
+     * charged to any upstream's breaker (#8156). Applied to the initial attempt and
+     * to every failover resend, because any attempt that reads the body first can hit
+     * the aggregation limit.
+     */
+    static <T> Mono<T> mapOversizeBodyReject(final Mono<T> attempt) {
+        return attempt.onErrorMap(DataBufferLimitException.class,
+                th -> new ShenyuLocalRejectException(HttpStatus.PAYLOAD_TOO_LARGE, OVERSIZE_BODY_REJECT_MESSAGE, th));
+    }
+
+    private static <T> Mono<T> markLocalPoolRejection(final Mono<T> attempt) {
+        return attempt.onErrorMap(error -> !LocalPoolRejectionException.isLocalRejection(error)
+                        && ExceptionUtils.indexOfType(error, PoolAcquirePendingLimitException.class) >= 0,
+                LocalPoolRejectionException::new);
+    }
+
+    private static <T> Mono<T> limitHeaders(final Mono<T> response, final Duration duration) {
+        return response.timeout(duration, Mono.error(() -> new TimeoutException("Response took longer than timeout: " + duration)));
     }
 
     private static Throwable mapUpstreamTimeout(final Throwable throwable) {
@@ -176,20 +353,21 @@ public abstract class AbstractHttpClientPlugin<R> implements ShenyuPlugin {
         return throwable;
     }
 
-    private Mono<R> executeWithRetry(final Mono<R> response, final ServerWebExchange exchange, final Duration duration, final int retryTimes) {
+    private Mono<R> executeWithRetry(final Mono<R> response, final ServerWebExchange exchange, final Duration duration,
+                                     final int retryTimes, final AtomicReference<UpstreamCircuitBreaker.ServingAttempt> servingAttempt) {
         final RetryStrategy<R> strategy;
         final String retryStrategyType = (String) Optional.ofNullable(exchange.getAttribute(Constants.HTTP_RETRY_BACK_OFF_SPEC))
                 .orElse(HttpRetryBackoffSpecEnum.getDefault());
         final HttpRetryBackoffSpecEnum spec = HttpRetryBackoffSpecEnum.acquireByName(retryStrategyType);
         switch (spec) {
             case EXPONENTIAL_BACKOFF:
-                strategy = new ExponentialRetryBackoffStrategy<>(this);
+                strategy = new ExponentialRetryBackoffStrategy<>(this, servingAttempt);
                 break;
             case FIXED_BACKOFF:
-                strategy = new FixedRetryStrategy<>(this);
+                strategy = new FixedRetryStrategy<>(this, servingAttempt);
                 break;
             default:
-                strategy = new DefaultRetryStrategy<>(this);
+                strategy = new DefaultRetryStrategy<>(this, servingAttempt);
         }
         return strategy.execute(response, exchange, duration, retryTimes);
     }
