@@ -48,11 +48,11 @@ class KeyAuthMcpPromptHttpTest {
                 JsonObject result = fixture.success("/" + tenant, "key-" + tenant, "prompts/get", "template-" + tenant);
                 assertEquals("tenant-" + tenant + ":service", result.getAsJsonObject("result").getAsJsonArray("messages")
                         .get(0).getAsJsonObject().getAsJsonObject("content").get("text").getAsString());
-                fixture.request("/" + tenant, "key-" + tenant, "prompts/get", "blocked").expectStatus().isForbidden();
+                fixture.request("/" + tenant, "key-" + tenant, "prompts/get", "blocked").expectStatus().isForbidden().expectBody().returnResult();
             }
-            fixture.request("/a", "key-a", "prompts/get", "template-b").expectStatus().isForbidden();
-            fixture.request("/a", "key-a", "prompts/get", "read-a").expectStatus().isForbidden();
-            fixture.request("/unbound", "key-unbound", "prompts/get", "template-a").expectStatus().isUnauthorized();
+            fixture.request("/a", "key-a", "prompts/get", "template-b").expectStatus().isForbidden().expectBody().returnResult();
+            fixture.request("/a", "key-a", "prompts/get", "read-a").expectStatus().isForbidden().expectBody().returnResult();
+            fixture.request("/unbound", "key-unbound", "prompts/get", "template-a").expectStatus().isUnauthorized().expectBody().returnResult();
             assertEquals(2, calls.get());
             fixture.success("/a", "key-a", "tools/call", "read-a");
             assertEquals(1, fixture.calls());
