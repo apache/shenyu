@@ -23,6 +23,8 @@ import org.apache.shenyu.common.dto.WebsocketSyncFrame;
 import org.apache.shenyu.common.dto.WebsocketSyncFrameV2;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Channel;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
@@ -40,6 +42,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 /**
  * Tests initial synchronization readiness independently of the socket handshake.
@@ -336,5 +341,26 @@ class InitialSyncStateTest {
             release.countDown();
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void reportsCompletionOnlyAfterPendingWork() {
+        Channel channel = mock(Channel.class);
+        AtomicInteger completions = new AtomicInteger();
+        InitialSyncState state = new InitialSyncState(new AtomicBoolean(), completions::incrementAndGet, channel);
+        String attempt = state.begin();
+        CompletableFuture<Void> pending = new CompletableFuture<>();
+        state.accept(new WebsocketSyncFrame(attempt, 0, "data"), value -> InitialSyncApplication.register(pending));
+        state.accept(new WebsocketSyncFrame(attempt, 1, null), value -> { });
+        verify(channel).signal(Signal.PENDING, 0);
+        verify(channel).signal(Signal.FRAMED, 0);
+        verify(channel, never()).signal(Signal.COMPLETE, 0);
+        pending.complete(null);
+        verify(channel).signal(Signal.COMPLETE, 0);
+        assertEquals(1, completions.get());
+        String next = state.begin();
+        state.accept(new WebsocketSyncFrame(next, 3, null), value -> { });
+        verify(channel).signal(Signal.OUT_OF_SEQUENCE, 3);
+        assertFalse(state.isComplete());
     }
 }

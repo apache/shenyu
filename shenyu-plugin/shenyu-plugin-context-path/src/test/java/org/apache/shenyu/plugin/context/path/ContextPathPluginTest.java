@@ -255,4 +255,47 @@ public final class ContextPathPluginTest {
     public void getOrderTest() {
         assertEquals(PluginEnum.CONTEXT_PATH.getCode(), contextPathPlugin.getOrder());
     }
+
+    @Test
+    public void testNonContinuedSelectorKeepsRealUrl() {
+        shenyuContext.setPath("/http/order/findById");
+        shenyuContext.setRealUrl("/http/order/findById");
+        // the data handler caches an empty handle for the default rule of such a selector
+        RuleData defaultRule = RuleData.builder().id(Constants.DEFAULT_RULE).selectorId("non-continued").build();
+        String key = CacheKeyUtils.INST.getKey(defaultRule);
+        CACHED_HANDLE.get().cachedHandle(key, ContextMappingRuleHandle.newInstance());
+        try {
+            contextPathPlugin.doExecute(exchange, chain, selectorData, defaultRule).block();
+
+            assertEquals("/http/order/findById", shenyuContext.getRealUrl());
+        } finally {
+            CACHED_HANDLE.get().removeHandle(key);
+        }
+    }
+
+    @Test
+    public void testRewriteContextPathAloneKeepsRealUrlAndResolvesItsMetadata() {
+        shenyuContext.setPath("/http/order/findById");
+        shenyuContext.setRealUrl("/http/order/findById");
+        ContextMappingRuleHandle handle = new ContextMappingRuleHandle();
+        handle.setRewriteContextPath("/v2");
+        when(ruleData.getId()).thenReturn("rewrite-only");
+        String key = CacheKeyUtils.INST.getKey(ruleData);
+        CACHED_HANDLE.get().cachedHandle(key, handle);
+        MetaData rewritten = new MetaData();
+        MetaDataCache cache = mock(MetaDataCache.class);
+        when(cache.obtain("/v2/http/order/findById")).thenReturn(rewritten);
+        try (MockedStatic<MetaDataCache> mocked = mockStatic(MetaDataCache.class)) {
+            mocked.when(MetaDataCache::getInstance).thenReturn(cache);
+
+            contextPathPlugin.doExecute(exchange, chain, selectorData, ruleData).block();
+
+            assertEquals("/http/order/findById", shenyuContext.getRealUrl());
+            assertEquals("/v2", exchange.getAttribute(Constants.REWRITE_CONTEXT_PATH));
+            assertEquals("/v2/http/order/findById", RequestUrlUtils.getRewrittenRawPath(exchange));
+            assertSame(rewritten, exchange.getAttribute(Constants.META_DATA));
+        } finally {
+            CACHED_HANDLE.get().removeHandle(key);
+        }
+    }
 }

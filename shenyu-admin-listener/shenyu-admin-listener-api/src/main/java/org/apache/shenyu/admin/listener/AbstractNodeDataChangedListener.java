@@ -27,13 +27,14 @@ import org.apache.shenyu.common.dto.ProxySelectorData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
-import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.util.CollectionUtils;
 import org.springframework.util.ObjectUtils;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -70,10 +71,11 @@ public abstract class AbstractNodeDataChangedListener implements DataChangedList
         if (CollectionUtils.isEmpty(changed)) {
             return;
         }
-        final String namespaceId = changed.stream().map(value -> StringUtils.defaultString(value.getNamespaceId(), SYS_DEFAULT_NAMESPACE_ID)).findFirst().get();
-        final String configKeyPrefix = namespaceId + DefaultNodeConstants.JOIN_POINT + changeData.getAuthDataId() + DefaultNodeConstants.JOIN_POINT;
-        this.onCommonChanged(configKeyPrefix, changed, eventType, AppAuthData::getAppKey, AppAuthData.class);
-        LOG.debug("[DataChangedListener] AppAuthChanged {}", configKeyPrefix);
+        groupByNamespace(changed, AppAuthData::getNamespaceId).forEach((namespaceId, namespaceChanged) -> {
+            final String configKeyPrefix = namespaceId + DefaultNodeConstants.JOIN_POINT + changeData.getAuthDataId() + DefaultNodeConstants.JOIN_POINT;
+            this.onCommonChanged(configKeyPrefix, namespaceChanged, eventType, AppAuthData::getAppKey, AppAuthData.class);
+            LOG.debug("[DataChangedListener] AppAuthChanged {}", configKeyPrefix);
+        });
     }
 
     @Override
@@ -81,10 +83,11 @@ public abstract class AbstractNodeDataChangedListener implements DataChangedList
         if (CollectionUtils.isEmpty(changed)) {
             return;
         }
-        final String namespaceId = changed.stream().map(value -> StringUtils.defaultString(value.getNamespaceId(), SYS_DEFAULT_NAMESPACE_ID)).findFirst().get();
-        final String configKeyPrefix = namespaceId + DefaultNodeConstants.JOIN_POINT + changeData.getPluginDataId() + DefaultNodeConstants.JOIN_POINT;
-        this.onCommonChanged(configKeyPrefix, changed, eventType, PluginData::getName, PluginData.class);
-        LOG.debug("[DataChangedListener] PluginChanged {}", configKeyPrefix);
+        groupByNamespace(changed, PluginData::getNamespaceId).forEach((namespaceId, namespaceChanged) -> {
+            final String configKeyPrefix = namespaceId + DefaultNodeConstants.JOIN_POINT + changeData.getPluginDataId() + DefaultNodeConstants.JOIN_POINT;
+            this.onCommonChanged(configKeyPrefix, namespaceChanged, eventType, PluginData::getName, PluginData.class);
+            LOG.debug("[DataChangedListener] PluginChanged {}", configKeyPrefix);
+        });
     }
 
     @Override
@@ -92,10 +95,11 @@ public abstract class AbstractNodeDataChangedListener implements DataChangedList
         if (CollectionUtils.isEmpty(changed)) {
             return;
         }
-        final String namespaceId = changed.stream().map(value -> StringUtils.defaultString(value.getNamespaceId(), SYS_DEFAULT_NAMESPACE_ID)).findFirst().get();
-        final String configKeyPrefix = namespaceId + DefaultNodeConstants.JOIN_POINT + changeData.getMetaDataId() + DefaultNodeConstants.JOIN_POINT;
-        this.onCommonChanged(configKeyPrefix, changed, eventType, MetaData::getId, MetaData.class);
-        LOG.debug("[DataChangedListener] MetaDataChanged {}", changeData.getMetaDataId());
+        groupByNamespace(changed, MetaData::getNamespaceId).forEach((namespaceId, namespaceChanged) -> {
+            final String configKeyPrefix = namespaceId + DefaultNodeConstants.JOIN_POINT + changeData.getMetaDataId() + DefaultNodeConstants.JOIN_POINT;
+            this.onCommonChanged(configKeyPrefix, namespaceChanged, eventType, MetaData::getId, MetaData.class);
+            LOG.debug("[DataChangedListener] MetaDataChanged {}", configKeyPrefix);
+        });
     }
 
     /**
@@ -173,11 +177,11 @@ public abstract class AbstractNodeDataChangedListener implements DataChangedList
         if (CollectionUtils.isEmpty(changed)) {
             return;
         }
-        SelectorData selectorData = changed.stream().findFirst().orElseThrow(() -> new ShenyuException("selectorData is null"));
-        final String configKeyPrefix = StringUtils.defaultString(selectorData.getNamespaceId(), SYS_DEFAULT_NAMESPACE_ID)
-                + DefaultNodeConstants.JOIN_POINT + changeData.getSelectorDataId() + DefaultNodeConstants.JOIN_POINT;
-        this.onCommonMultiChanged(changed, eventType, configKeyPrefix, SelectorData::getPluginName, SelectorData::getId);
-        LOG.debug("[DataChangedListener] SelectorChanged {}", configKeyPrefix);
+        groupByNamespace(changed, SelectorData::getNamespaceId).forEach((namespaceId, namespaceChanged) -> {
+            final String configKeyPrefix = namespaceId + DefaultNodeConstants.JOIN_POINT + changeData.getSelectorDataId() + DefaultNodeConstants.JOIN_POINT;
+            this.onCommonMultiChanged(namespaceChanged, eventType, configKeyPrefix, SelectorData::getPluginName, SelectorData::getId);
+            LOG.debug("[DataChangedListener] SelectorChanged {}", configKeyPrefix);
+        });
     }
 
     @Override
@@ -185,13 +189,14 @@ public abstract class AbstractNodeDataChangedListener implements DataChangedList
         if (CollectionUtils.isEmpty(changed)) {
             return;
         }
-        final String namespaceId = changed.stream().map(value -> StringUtils.defaultString(value.getNamespaceId(), SYS_DEFAULT_NAMESPACE_ID)).findFirst().get();
-        final String configKeyPrefix = namespaceId + DefaultNodeConstants.JOIN_POINT + changeData.getRuleDataId() + DefaultNodeConstants.JOIN_POINT;
-        this.onCommonMultiChanged(changed, eventType,
-                configKeyPrefix,
-                ruleData -> String.join(DefaultNodeConstants.JOIN_POINT, ruleData.getPluginName(), ruleData.getSelectorId()),
-                RuleData::getId);
-        LOG.debug("[DataChangedListener] RuleChanged {}", changeData.getRuleDataId());
+        groupByNamespace(changed, RuleData::getNamespaceId).forEach((namespaceId, namespaceChanged) -> {
+            final String configKeyPrefix = namespaceId + DefaultNodeConstants.JOIN_POINT + changeData.getRuleDataId() + DefaultNodeConstants.JOIN_POINT;
+            this.onCommonMultiChanged(namespaceChanged, eventType,
+                    configKeyPrefix,
+                    ruleData -> String.join(DefaultNodeConstants.JOIN_POINT, ruleData.getPluginName(), ruleData.getSelectorId()),
+                    RuleData::getId);
+            LOG.debug("[DataChangedListener] RuleChanged {}", configKeyPrefix);
+        });
     }
 
     /**
@@ -288,10 +293,11 @@ public abstract class AbstractNodeDataChangedListener implements DataChangedList
         if (CollectionUtils.isEmpty(changed)) {
             return;
         }
-        final String namespaceId = changed.stream().map(value -> StringUtils.defaultString(value.getNamespaceId(), SYS_DEFAULT_NAMESPACE_ID)).findFirst().get();
-        final String configKeyPrefix = namespaceId + DefaultNodeConstants.JOIN_POINT + changeData.getProxySelectorDataId() + DefaultNodeConstants.JOIN_POINT;
-        this.onCommonMultiChanged(changed, eventType, configKeyPrefix, ProxySelectorData::getPluginName, ProxySelectorData::getId);
-        LOG.debug("[DataChangedListener] ProxySelectorChanged {}", changeData.getProxySelectorDataId());
+        groupByNamespace(changed, ProxySelectorData::getNamespaceId).forEach((namespaceId, namespaceChanged) -> {
+            final String configKeyPrefix = namespaceId + DefaultNodeConstants.JOIN_POINT + changeData.getProxySelectorDataId() + DefaultNodeConstants.JOIN_POINT;
+            this.onCommonMultiChanged(namespaceChanged, eventType, configKeyPrefix, ProxySelectorData::getPluginName, ProxySelectorData::getId);
+            LOG.debug("[DataChangedListener] ProxySelectorChanged {}", configKeyPrefix);
+        });
     }
 
     @Override
@@ -299,10 +305,25 @@ public abstract class AbstractNodeDataChangedListener implements DataChangedList
         if (CollectionUtils.isEmpty(changed)) {
             return;
         }
-        final String namespaceId = changed.stream().map(value -> StringUtils.defaultString(value.getNamespaceId(), SYS_DEFAULT_NAMESPACE_ID)).findFirst().get();
-        final String configKeyPrefix = namespaceId + DefaultNodeConstants.JOIN_POINT + changeData.getDiscoveryDataId() + DefaultNodeConstants.JOIN_POINT;
-        this.onCommonMultiChanged(changed, eventType, configKeyPrefix, DiscoverySyncData::getPluginName, DiscoverySyncData::getSelectorId);
-        LOG.debug("[DataChangedListener] DiscoveryUpstreamChanged {}", changeData.getDiscoveryDataId());
+        groupByNamespace(changed, DiscoverySyncData::getNamespaceId).forEach((namespaceId, namespaceChanged) -> {
+            final String configKeyPrefix = namespaceId + DefaultNodeConstants.JOIN_POINT + changeData.getDiscoveryDataId() + DefaultNodeConstants.JOIN_POINT;
+            this.onCommonMultiChanged(namespaceChanged, eventType, configKeyPrefix, DiscoverySyncData::getPluginName, DiscoverySyncData::getSelectorId);
+            LOG.debug("[DataChangedListener] DiscoveryUpstreamChanged {}", configKeyPrefix);
+        });
+    }
+
+    private <T> Map<String, List<T>> groupByNamespace(final List<T> changed,
+                                                      final Function<? super T, String> namespaceGetter) {
+        final Map<String, List<T>> grouped = new LinkedHashMap<>();
+        for (T data : changed) {
+            if (Objects.isNull(data)) {
+                LOG.warn("[DataChangedListener] skip null change while grouping namespaces");
+                continue;
+            }
+            final String namespaceId = StringUtils.defaultIfBlank(namespaceGetter.apply(data), SYS_DEFAULT_NAMESPACE_ID);
+            grouped.computeIfAbsent(namespaceId, key -> new ArrayList<>()).add(data);
+        }
+        return grouped;
     }
 
     private void publishConfig(final String dataId, final Object data) {

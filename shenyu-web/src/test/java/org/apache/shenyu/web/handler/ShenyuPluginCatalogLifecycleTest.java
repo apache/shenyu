@@ -53,13 +53,16 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.AbstractList;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.jar.JarEntry;
 import java.util.jar.JarOutputStream;
@@ -69,6 +72,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -85,6 +89,10 @@ public final class ShenyuPluginCatalogLifecycleTest {
     private static final String REQUIRED_PLUGIN = "required-ext";
 
     private static final String LIVE_CACHE_PLUGIN = "live-cache-plugin";
+
+    private static final String FIRST_EXT_PLUGIN = "lease-first-ext";
+
+    private static final String SECOND_EXT_PLUGIN = "lease-second-ext";
 
     @TempDir
     private Path tempDir;
@@ -207,6 +215,186 @@ public final class ShenyuPluginCatalogLifecycleTest {
     @Test
     public void activeRequestLeaseDefersClassLoaderRetirementUntilCancellation() throws IOException {
         assertDeferredRetirement(true);
+    }
+
+    @Test
+    public void acquireExecutionLeaseReleasesEarlierLeasesWhenLaterLoaderIsRetired() throws IOException {
+        try (GenericApplicationContext context = new GenericApplicationContext()) {
+            context.refresh();
+            SpringBeanUtils.getInstance().setApplicationContext(context);
+            ShenyuConfig config = new ShenyuConfig();
+            ShenyuWebHandler webHandler = newExtWebHandler(config);
+            ShenyuLoaderService service = newLoaderService(webHandler, config);
+            ShenyuPluginCatalog catalog = webHandler.getPluginCatalog();
+            final Path firstJar = tempDir.resolve("lease-a.jar");
+            final Path secondJar = tempDir.resolve("lease-b.jar");
+            try {
+                writeExtensionJar(firstJar, "1.0", FIRST_EXT_PLUGIN, false, false);
+                writeExtensionJar(secondJar, "1.0", SECOND_EXT_PLUGIN, false, false);
+                service.loadExtOrUploadPlugins(null);
+                final List<ShenyuPlugin> initial = webHandler.getPlugins();
+                final ShenyuPlugin first = catalog.findInstalledPlugin(FIRST_EXT_PLUGIN).orElseThrow();
+                final ShenyuPlugin second = catalog.findInstalledPlugin(SECOND_EXT_PLUGIN).orElseThrow();
+                final boolean firstComesFirst = initial.indexOf(first) < initial.indexOf(second);
+                final ShenyuPlugin live = firstComesFirst ? first : second;
+                final ShenyuPlugin later = firstComesFirst ? second : first;
+                final ShenyuPluginClassLoader liveLoader = (ShenyuPluginClassLoader) live.getClass().getClassLoader();
+                final ShenyuPluginClassLoader retiredLoader = (ShenyuPluginClassLoader) later.getClass().getClassLoader();
+
+                writeExtensionJar(firstComesFirst ? secondJar : firstJar, "2.0", later.named(), false, false);
+                service.loadExtOrUploadPlugins(null);
+                assertTrue(retiredLoader.isRetired());
+                assertTrue(retiredLoader.isClosed());
+
+                assertThrows(IllegalStateException.class, () -> catalog.acquireExecutionLease(List.of(live, later)));
+                assertEquals(0, liveLoader.getActiveLeaseCount(), "earlier lease must be released when a later loader is retired");
+                assertFalse(liveLoader.isRetired());
+                assertThrows(IllegalStateException.class, () -> catalog.acquireExecutionLease(List.of(later, live)));
+                assertEquals(0, liveLoader.getActiveLeaseCount());
+
+                final PluginExecutionLease lease = catalog.acquireExecutionLease(List.of(live));
+                assertEquals(1, liveLoader.getActiveLeaseCount());
+                lease.close();
+                assertEquals(0, liveLoader.getActiveLeaseCount());
+            } finally {
+                ShenyuPluginClassLoaderHolder.getSingleton().removePluginClassLoader(firstJar.toString());
+                ShenyuPluginClassLoaderHolder.getSingleton().removePluginClassLoader(secondJar.toString());
+            }
+        }
+    }
+
+    @Test
+    public void handlerRetriesWithFreshSnapshotWhenLoaderRetiresDuringAcquisition() throws IOException {
+        try (GenericApplicationContext context = new GenericApplicationContext()) {
+            context.refresh();
+            SpringBeanUtils.getInstance().setApplicationContext(context);
+            ShenyuConfig config = new ShenyuConfig();
+            ShenyuWebHandler webHandler = newExtWebHandler(config);
+            ShenyuLoaderService service = newLoaderService(webHandler, config);
+            final Path jar = tempDir.resolve("retry-ext.jar");
+            try {
+                writeExtensionJar(jar, "1.0", REQUIRED_PLUGIN, false, false);
+                service.loadExtOrUploadPlugins(null);
+                final ShenyuPlugin pluginV1 = webHandler.getPluginCatalog().findInstalledPlugin(REQUIRED_PLUGIN).orElseThrow();
+                final ShenyuPluginClassLoader loaderV1 = (ShenyuPluginClassLoader) pluginV1.getClass().getClassLoader();
+                final List<ShenyuPlugin> stale = webHandler.getPlugins();
+
+                writeExtensionJar(jar, "2.0", REQUIRED_PLUGIN, false, false);
+                service.loadExtOrUploadPlugins(null);
+                final ShenyuPlugin pluginV2 = webHandler.getPluginCatalog().findInstalledPlugin(REQUIRED_PLUGIN).orElseThrow();
+                final ShenyuPluginClassLoader loaderV2 = (ShenyuPluginClassLoader) pluginV2.getClass().getClassLoader();
+                final List<ShenyuPlugin> fresh = webHandler.getPlugins();
+                assertNotSame(pluginV1, pluginV2);
+                assertTrue(loaderV1.isClosed());
+
+                final AtomicInteger reads = new AtomicInteger();
+                final List<ShenyuPlugin> staleOnFirstRead = new AbstractList<ShenyuPlugin>() {
+                    @Override
+                    public ShenyuPlugin get(final int index) {
+                        return stale.get(index);
+                    }
+
+                    @Override
+                    public int size() {
+                        return stale.size();
+                    }
+
+                    @Override
+                    public Iterator<ShenyuPlugin> iterator() {
+                        if (reads.getAndIncrement() == 0) {
+                            ReflectionTestUtils.setField(webHandler, "plugins", fresh);
+                        }
+                        return stale.iterator();
+                    }
+                };
+                ReflectionTestUtils.setField(webHandler, "plugins", staleOnFirstRead);
+
+                StepVerifier.create(webHandler.handle(MockServerWebExchange.from(MockServerHttpRequest.get("/retry"))))
+                        .expectComplete().verify(Duration.ofSeconds(2));
+
+                assertEquals(1, reads.get(), "the request must retry with the freshly published snapshot");
+                assertSame(fresh, webHandler.getPlugins());
+                assertEquals(0, loaderV1.getActiveLeaseCount());
+                assertEquals(0, loaderV2.getActiveLeaseCount());
+            } finally {
+                ShenyuPluginClassLoaderHolder.getSingleton().removePluginClassLoader(jar.toString());
+            }
+        }
+    }
+
+    @Test
+    public void handlerStopsAfterRetryAttemptsAndReleasesPartialLeases() throws IOException {
+        try (GenericApplicationContext context = new GenericApplicationContext()) {
+            context.refresh();
+            SpringBeanUtils.getInstance().setApplicationContext(context);
+            ShenyuConfig config = new ShenyuConfig();
+            ShenyuWebHandler webHandler = newExtWebHandler(config);
+            ShenyuLoaderService service = newLoaderService(webHandler, config);
+            ShenyuPluginCatalog catalog = webHandler.getPluginCatalog();
+            final Path firstJar = tempDir.resolve("retry-a.jar");
+            final Path secondJar = tempDir.resolve("retry-b.jar");
+            try {
+                writeExtensionJar(firstJar, "1.0", FIRST_EXT_PLUGIN, false, false);
+                writeExtensionJar(secondJar, "1.0", SECOND_EXT_PLUGIN, false, false);
+                service.loadExtOrUploadPlugins(null);
+                final List<ShenyuPlugin> stale = webHandler.getPlugins();
+                final ShenyuPlugin first = catalog.findInstalledPlugin(FIRST_EXT_PLUGIN).orElseThrow();
+                final ShenyuPlugin second = catalog.findInstalledPlugin(SECOND_EXT_PLUGIN).orElseThrow();
+                assertTrue(stale.contains(first));
+                assertTrue(stale.contains(second));
+                final boolean firstComesFirst = stale.indexOf(first) < stale.indexOf(second);
+                final ShenyuPlugin live = firstComesFirst ? first : second;
+                final ShenyuPlugin later = firstComesFirst ? second : first;
+                final ShenyuPluginClassLoader liveLoader = (ShenyuPluginClassLoader) live.getClass().getClassLoader();
+
+                writeExtensionJar(firstComesFirst ? secondJar : firstJar, "2.0", later.named(), false, false);
+                service.loadExtOrUploadPlugins(null);
+                assertTrue(((ShenyuPluginClassLoader) later.getClass().getClassLoader()).isRetired());
+
+                final AtomicInteger attempts = new AtomicInteger();
+                final List<ShenyuPlugin> staleOnEveryRead = new AbstractList<ShenyuPlugin>() {
+                    @Override
+                    public ShenyuPlugin get(final int index) {
+                        return stale.get(index);
+                    }
+
+                    @Override
+                    public int size() {
+                        return stale.size();
+                    }
+
+                    @Override
+                    public Iterator<ShenyuPlugin> iterator() {
+                        attempts.incrementAndGet();
+                        return stale.iterator();
+                    }
+                };
+                ReflectionTestUtils.setField(webHandler, "plugins", staleOnEveryRead);
+
+                StepVerifier.create(webHandler.handle(MockServerWebExchange.from(MockServerHttpRequest.get("/stale"))))
+                        .expectError(IllegalStateException.class).verify(Duration.ofSeconds(2));
+
+                assertEquals(8, attempts.get(), "the handler must stop after LEASE_RETRY_ATTEMPTS");
+                assertEquals(0, liveLoader.getActiveLeaseCount(), "each failed attempt must release the lease acquired for the live loader");
+                assertFalse(liveLoader.isRetired());
+                assertFalse(liveLoader.isClosed());
+            } finally {
+                ShenyuPluginClassLoaderHolder.getSingleton().removePluginClassLoader(firstJar.toString());
+                ShenyuPluginClassLoaderHolder.getSingleton().removePluginClassLoader(secondJar.toString());
+            }
+        }
+    }
+
+    private ShenyuWebHandler newExtWebHandler(final ShenyuConfig config) {
+        config.getExtPlugin().setEnabled(false);
+        config.getExtPlugin().setPath(tempDir.toString());
+        return new ShenyuWebHandler(List.of(simplePlugin(BUILT_IN_NAME, 1)), null, config);
+    }
+
+    private ShenyuLoaderService newLoaderService(final ShenyuWebHandler webHandler, final ShenyuConfig config) {
+        CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(List.of(),
+                mock(ApplicationEventPublisher.class), config.getSelectorMatchCache(), config.getRuleMatchCache());
+        return new ShenyuLoaderService(webHandler, subscriber, config);
     }
 
     @Test

@@ -18,7 +18,6 @@
 package org.apache.shenyu.plugin.agent.gateway.remote;
 
 import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.modelcontextprotocol.spec.McpSchema;
 import org.apache.shenyu.common.dto.AgentGatewayAggregationConfig;
@@ -345,8 +344,8 @@ public final class RemoteCatalogLifecycle {
             if (updatingGeneration == candidate) {
                 updatingGeneration = null;
             }
-            signalDrain();
         }
+        signalDrain();
     }
 
     /**
@@ -417,7 +416,7 @@ public final class RemoteCatalogLifecycle {
     private <T> Mono<T> withArguments(final Map<String, Object> arguments,
                                     final BiFunction<RemoteToolDirectory, Map<String, Object>, Mono<T>> operation) {
         // Own nested input at assembly; each subscription receives a fresh copy and a directory lease.
-        var json = new ObjectMapper();
+        var json = RemoteMcpHttpSupport.JSON;
         var input = json.valueToTree(arguments);
         return withSnapshot(directory -> operation.apply(directory, json.convertValue(input.deepCopy(), new TypeReference<Map<String, Object>>() { })));
     }
@@ -465,8 +464,8 @@ public final class RemoteCatalogLifecycle {
                                     // generation are released so one endpoint cannot consume the whole budget.
                                     generations.remove(generation);
                                     owners.keySet().removeAll(clients);
-                                    signalDrain();
                                 }
+                                signalDrain();
                             })
                             .cache();
                     }
@@ -561,15 +560,17 @@ public final class RemoteCatalogLifecycle {
                     current.retired = true;
                 }
                 current = null;
-                signalDrain();
             }
+            signalDrain();
             return closeIdle()
+                // The last lease release can still add failed clients to the quarantine.
+                .then(drained.asMono())
                 .then(Mono.defer(this::retryQuarantined))
                 .then(
                     Mono.defer(() -> {
                         synchronized (lock) {
                             return cleanupQuarantine.isEmpty()
-                                    ? drained.asMono()
+                                    ? Mono.<Void>empty()
                                     : Mono.error(new IllegalStateException("Client cleanup failed"));
                         }
                     })
@@ -592,9 +593,13 @@ public final class RemoteCatalogLifecycle {
     }
 
     private void signalDrain() {
-        if (closed && Objects.isNull(updatingGeneration) && generations.isEmpty()) {
-            drained.tryEmitEmpty();
+        synchronized (lock) {
+            if (!closed || Objects.nonNull(updatingGeneration) || !generations.isEmpty()) {
+                return;
+            }
         }
+        // Draining is final once closed. Emission can synchronously retry endpoint cleanup.
+        drained.tryEmitEmpty();
     }
 
     /** Immutable lifecycle diagnostics; map export is retained for existing management consumers. */

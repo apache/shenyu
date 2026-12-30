@@ -36,6 +36,7 @@ import reactor.core.publisher.Mono;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyPair;
@@ -260,7 +261,23 @@ class JwtHttpIdentityDelegatorTest {
     void rejectsFilesOutsideMountedDirectoryAndMissingDirectory() throws Exception {
         Path outside = Files.writeString(root.resolve("sensitive-outside-key"), document().toString());
         Files.delete(keyFile);
-        Files.createSymbolicLink(keyFile, outside);
+        try {
+            Files.createSymbolicLink(keyFile, outside);
+        } catch (FileSystemException error) {
+            if (!System.getProperty("os.name").startsWith("Windows")) {
+                throw error;
+            }
+            // Windows may require a privilege for symlinks. A directory junction
+            // exercises the same real-path check without changing machine policy.
+            Path target = Files.createDirectory(root.resolve("outside")).resolve("v1.json");
+            Files.move(outside, target);
+            Files.delete(keyFile.getParent());
+            Process junction = new ProcessBuilder("cmd.exe", "/d", "/c", "mklink", "/J", "keys\\orders", "outside")
+                    .directory(root.toFile()).start();
+            assertTrue(junction.waitFor(10, TimeUnit.SECONDS));
+            assertEquals(0, junction.exitValue());
+            assertTrue(Files.isSameFile(keyFile, target));
+        }
         assertFileFailure(Reason.KEY_UNAVAILABLE);
         AgentIdentityDelegationException error = assertThrows(AgentIdentityDelegationException.class,
                 () -> new FileDelegationSigningKeyResolver(directory.resolve("sensitive-missing-directory")));

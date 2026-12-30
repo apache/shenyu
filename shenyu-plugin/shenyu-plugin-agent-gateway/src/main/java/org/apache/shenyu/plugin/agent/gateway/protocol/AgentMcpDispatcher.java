@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.agent.gateway.protocol;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -57,9 +58,13 @@ public final class AgentMcpDispatcher {
 
     private static final int DELEGATION_FAILURE_CODE = -32026;
 
+    private static final String TOOLS_CALL_METHOD = "tools/call";
+
     private static final String ARGUMENTS_FIELD = "arguments";
 
     private static final int QUOTA_FAILURE_CODE = -32027;
+
+    private static final int PROGRESS_STREAM_FAILURE_CODE = -32028;
 
     private final AgentToolRegistry registry;
 
@@ -81,7 +86,7 @@ public final class AgentMcpDispatcher {
 
     private final String serverVersion;
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = new ObjectMapper().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
 
     public AgentMcpDispatcher(final AgentToolRegistry registry, final String serverName, final String serverVersion) {
         this(registry, serverName, serverVersion, null);
@@ -239,28 +244,26 @@ public final class AgentMcpDispatcher {
             }
             return route(request, context).contextWrite(reactorContext -> reactorContext.put(AgentMcpExecutionContext.class, context));
         }).onErrorMap(error -> {
+            if (error instanceof AgentMcpProgress.UnsupportedProfileException) {
+                return failure(request, HttpStatus.BAD_REQUEST.value(), AgentMcpProgress.INVALID_PARAMS, "Progress requires a native remote tool");
+            }
             if (error instanceof AgentIdentityDelegationException delegation) {
                 return delegationFailure(request, delegation);
             }
             if (error instanceof AgentHttpToolProvider.DeadlineExceededException) {
                 return AgentMcpProtocolException.httpToolDeadline(request.getId());
             }
-            if (error instanceof TimeoutException) {
+            if (error instanceof TimeoutException || error instanceof AgentMcpProtocolException) {
                 return error;
             }
             if (error instanceof HttpTimeoutException) {
                 return timeout("Upstream request timed out", error);
             }
-            if (error instanceof AgentMcpProtocolException) {
-                return error;
+            if (hasCause(error, AgentMcpProgress.UpstreamStreamException.class)) {
+                return progressStreamFailure(request, error);
             }
-            if (hasRemoteSessionExpired(error)) {
-                AgentMcpProtocolException expired = "tools/call".equals(request.getMethod())
-                        ? failure(request, RemoteSessionExpiredException.HTTP_STATUS, RemoteSessionExpiredException.RPC_CODE, RemoteSessionExpiredException.MESSAGE)
-                        : failure(request, AgentMcpRemoteCatalog.CatalogUnavailableException.HTTP_STATUS,
-                                AgentMcpRemoteCatalog.CatalogUnavailableException.RPC_CODE, AgentMcpRemoteCatalog.CatalogUnavailableException.MESSAGE);
-                expired.initCause(error);
-                return expired;
+            if (hasCause(error, RemoteSessionExpiredException.class)) {
+                return remoteSessionFailure(request, error);
             }
             if (error instanceof AgentMcpRemoteCatalog.CatalogUnavailableException) {
                 AgentMcpProtocolException failure = failure(request, AgentMcpRemoteCatalog.CatalogUnavailableException.HTTP_STATUS,
@@ -284,6 +287,22 @@ public final class AgentMcpDispatcher {
         });
     }
 
+    private AgentMcpProtocolException progressStreamFailure(final AgentMcpRequest request, final Throwable error) {
+        AgentMcpProtocolException failure = failure(request, HttpStatus.BAD_GATEWAY.value(), PROGRESS_STREAM_FAILURE_CODE,
+                AgentMcpProgress.UpstreamStreamException.MESSAGE);
+        failure.initCause(error);
+        return failure;
+    }
+
+    private AgentMcpProtocolException remoteSessionFailure(final AgentMcpRequest request, final Throwable error) {
+        AgentMcpProtocolException expired = TOOLS_CALL_METHOD.equals(request.getMethod())
+                ? failure(request, RemoteSessionExpiredException.HTTP_STATUS, RemoteSessionExpiredException.RPC_CODE, RemoteSessionExpiredException.MESSAGE)
+                : failure(request, AgentMcpRemoteCatalog.CatalogUnavailableException.HTTP_STATUS,
+                        AgentMcpRemoteCatalog.CatalogUnavailableException.RPC_CODE, AgentMcpRemoteCatalog.CatalogUnavailableException.MESSAGE);
+        expired.initCause(error);
+        return expired;
+    }
+
     private AgentMcpProtocolException quotaFailure(final AgentMcpRequest request, final AgentMcpQuotaException rejected) {
         boolean unavailable = rejected.getDecision().getReason() == AgentGovernanceDecision.Reason.POLICY_ERROR;
         boolean missingIdentity = rejected.getDecision().getReason() == AgentGovernanceDecision.Reason.AUTHENTICATION_REJECTED;
@@ -303,10 +322,10 @@ public final class AgentMcpDispatcher {
         return timeout;
     }
 
-    private static boolean hasRemoteSessionExpired(final Throwable error) {
+    private static boolean hasCause(final Throwable error, final Class<? extends Throwable> type) {
         Throwable current = error;
         while (Objects.nonNull(current)) {
-            if (current instanceof RemoteSessionExpiredException) {
+            if (type.isInstance(current)) {
                 return true;
             }
             current = current.getCause() == current ? null : current.getCause();
@@ -352,7 +371,7 @@ public final class AgentMcpDispatcher {
             });
             return Mono.just(response(request, result));
         }
-        if ("tools/call".equals(request.getMethod())) {
+        if (TOOLS_CALL_METHOD.equals(request.getMethod())) {
             String name = request.getParams().path("name").textValue();
             if (!context.getAllowedTools().contains(name)) {
                 return Mono.error(failure(request, 403, -32602, "Tool is not available"));
@@ -395,8 +414,9 @@ public final class AgentMcpDispatcher {
                 return Mono.fromSupplier(() -> response(request, discovery.deepCopy()));
             case "tools/list":
                 return Mono.fromSupplier(() -> list(request, context));
-            case "tools/call":
-                return call(request, context);
+            case TOOLS_CALL_METHOD:
+                return Mono.deferContextual(subscriber -> subscriber.hasKey(AgentMcpProgress.class)
+                        ? Mono.error(failure(request, HttpStatus.BAD_REQUEST.value(), AgentMcpProgress.INVALID_PARAMS, "Progress requires a native remote tool")) : call(request, context));
             default:
                 return Mono.error(failure(request, 404, -32601, "Method not found"));
         }

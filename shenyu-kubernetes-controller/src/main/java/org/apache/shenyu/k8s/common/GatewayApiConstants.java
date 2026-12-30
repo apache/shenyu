@@ -95,6 +95,9 @@ public final class GatewayApiConstants {
     /** Gateway status address type for a hostname. */
     public static final String ADDRESS_TYPE_HOSTNAME = "Hostname";
 
+    /** EndpointSlice label identifying the Service whose endpoints the slice holds. */
+    public static final String ENDPOINT_SLICE_SERVICE_LABEL = "kubernetes.io/service-name";
+
     public static final String SHENYU_CONTROLLER_NAME = "gateway.shenyu.apache.org/shenyu-controller";
 
     /** Plugins whose selectors and rules are generated from one HTTPRoute. */

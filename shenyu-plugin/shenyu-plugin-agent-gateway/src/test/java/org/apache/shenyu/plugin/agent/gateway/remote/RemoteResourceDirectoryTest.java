@@ -92,6 +92,66 @@ class RemoteResourceDirectoryTest {
     }
 
     @Test
+    void templateReadsPreserveSingleEncodedTitleAndEchoExposedUri() {
+        List<String> receivedUris = new java.util.ArrayList<>();
+        var target = new RemoteResourceDirectory.Target("library",
+                cursor -> Mono.just(page("resources")),
+                cursor -> {
+                    ObjectNode result = page("resourceTemplates");
+                    result.withArray("resourceTemplates").addObject()
+                            .put("name", "book")
+                            .put("uriTemplate", "library://books/{title}");
+                    return Mono.just(result);
+                },
+                uri -> {
+                    receivedUris.add(uri);
+                    return Mono.just(contents(uri, "ok:" + uri));
+                });
+        var directory = RemoteResourceDirectory.discover(List.of(target)).block(WAIT);
+        String exposedTemplate = directory.definitions().get("library.book").path("uriTemplate").asText();
+        for (String expanded : List.of("Dune", "Little%20Prince", "%E4%B8%89%E4%BD%93", "100%25", "a%2Fb")) {
+            String requestUri = exposedTemplate.replace("{title}", expanded);
+            String expectedUpstream = "library://books/" + expanded;
+            ObjectNode result = directory.read(requestUri, Set.of("library.book")).block(WAIT);
+            assertEquals(requestUri, result.path("contents").get(0).path("uri").asText());
+            assertEquals("ok:" + expectedUpstream, result.path("contents").get(0).path("text").asText());
+        }
+        assertEquals(List.of(
+                "library://books/Dune",
+                "library://books/Little%20Prince",
+                "library://books/%E4%B8%89%E4%BD%93",
+                "library://books/100%25",
+                "library://books/a%2Fb"), receivedUris);
+    }
+
+    @Test
+    void ambiguousEncodedSeparatorNeverStartsARead() {
+        List<String> receivedUris = new java.util.ArrayList<>();
+        AtomicInteger attempts = new AtomicInteger();
+        var target = new RemoteResourceDirectory.Target("library", cursor -> Mono.just(page("resources")), cursor -> {
+            ObjectNode result = page("resourceTemplates");
+            result.withArray("resourceTemplates").addObject().put("name", "book").put("uriTemplate", "library://books/{category}/{title}");
+            return Mono.just(result);
+        }, uri -> {
+            receivedUris.add(uri);
+            return Mono.just(contents(uri, uri));
+        });
+        var directory = RemoteResourceDirectory.discover(List.of(target)).block(WAIT);
+        String template = directory.definitions().get("library.book").path("uriTemplate").asText();
+        String ambiguous = template.replace("{category}", "a").replace("{title}", "b%2Fc");
+        assertEquals(ambiguous, template.replace("{category}", "a%2Fb").replace("{title}", "c"));
+        Set<String> grants = Set.of("library.book");
+        StepVerifier.create(directory.read(ambiguous, grants, attempts::incrementAndGet)).expectError(SecurityException.class).verify(WAIT);
+        assertEquals(0, attempts.get());
+        assertTrue(receivedUris.isEmpty());
+        String valid = template.replace("{category}", "a").replace("{title}", "Little%20Prince");
+        ObjectNode result = directory.read(valid, grants, attempts::incrementAndGet).block(WAIT);
+        assertEquals(List.of("library://books/a/Little%20Prince"), receivedUris);
+        assertEquals("library://books/a/Little%20Prince", result.path("contents").get(0).path("text").asText());
+        assertEquals(1, attempts.get());
+    }
+
+    @Test
     void repeatedAndUnboundedCursorsFailWithoutPublishingPartialMetadata() {
         for (boolean repeated : List.of(true, false)) {
             AtomicInteger pages = new AtomicInteger();

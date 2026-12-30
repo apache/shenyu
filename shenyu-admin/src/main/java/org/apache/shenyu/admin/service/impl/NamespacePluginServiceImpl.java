@@ -25,6 +25,7 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.exception.ShenyuAdminException;
 import org.apache.shenyu.admin.utils.Assert;
+import org.apache.shenyu.admin.utils.PluginAnchorOrderUtils;
 import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
 import org.apache.shenyu.admin.mapper.PluginHandleMapper;
 import org.apache.shenyu.admin.mapper.PluginMapper;
@@ -103,6 +104,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     }
     
     @Override
+    @Transactional(rollbackFor = Exception.class)
     public NamespacePluginVO create(final String namespaceId, final String pluginId) {
         NamespacePluginVO existNamespacePluginVO = namespacePluginRelMapper.selectByPluginIdAndNamespaceId(pluginId, namespaceId);
         if (Objects.nonNull(existNamespacePluginVO)) {
@@ -115,6 +117,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
         if (namespacePluginRelMapper.insertSelective(namespacePluginRelDO) <= 0) {
             return null;
         }
+        PluginAnchorOrderUtils.validateNoCycle(toOrderRows(namespacePluginRelMapper.selectAllByNamespaceId(namespaceId)));
         NamespacePluginVO namespacePluginVO = namespacePluginRelMapper.selectByPluginIdAndNamespaceId(pluginId, namespaceId);
         namespacePluginEventPublisher.onCreated(namespacePluginVO);
         return namespacePluginVO;
@@ -131,8 +134,11 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
         AgentGatewayPluginConfigValidator.validate(namespacePluginDTO.getName(), namespacePluginDTO.getConfig());
         divideProfiles.validateConfig(before.getName(), before.getPluginId(), before.getNamespaceId(), namespacePluginDTO.getConfig());
         NamespacePluginRelDO namespacePluginRelDO = NamespacePluginRelDO.buildNamespacePluginRelDO(namespacePluginDTO);
+        PluginAnchorOrderUtils.validate(namespacePluginDTO.getSort(),
+                namespacePluginDTO.getSortAfter(), namespacePluginDTO.getSortBefore());
         if (namespacePluginRelMapper.updateSelective(namespacePluginRelDO) > 0) {
             final NamespacePluginVO now = namespacePluginRelMapper.selectById(namespacePluginDTO.getId());
+            PluginAnchorOrderUtils.validateNoCycle(toOrderRows(namespacePluginRelMapper.selectAllByNamespaceId(namespacePluginDTO.getNamespaceId())));
             // publish update event.
             namespacePluginEventPublisher.onUpdated(now, before);
         }
@@ -172,12 +178,22 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     
     @Override
     public List<PluginData> listAll(final String namespaceId) {
-        return ListUtil.map(namespacePluginRelMapper.selectAllByNamespaceId(namespaceId), PluginTransfer.INSTANCE::mapToData);
+        List<NamespacePluginVO> rows = namespacePluginRelMapper.selectAllByNamespaceId(namespaceId);
+        Map<String, Integer> effectiveSorts = PluginAnchorOrderUtils.resolveEffectiveSorts(toOrderRows(rows));
+        return rows.stream().map(row -> PluginTransfer.INSTANCE.mapToData(row, effectiveSorts)).toList();
     }
-    
+
     @Override
     public List<PluginData> listAll() {
-        return ListUtil.map(namespacePluginRelMapper.selectAll(), PluginTransfer.INSTANCE::mapToData);
+        List<NamespacePluginVO> rows = namespacePluginRelMapper.selectAll();
+        Map<String, Integer> effectiveSorts = PluginAnchorOrderUtils.resolveEffectiveSorts(toOrderRows(rows));
+        return rows.stream().map(row -> PluginTransfer.INSTANCE.mapToData(row, effectiveSorts)).toList();
+    }
+
+    private List<PluginAnchorOrderUtils.Row> toOrderRows(final List<NamespacePluginVO> rows) {
+        return rows.stream()
+                .map(row -> PluginAnchorOrderUtils.row(row.getName(), row.getSort(), row.getSortAfter(), row.getSortBefore()))
+                .toList();
     }
     
     @Override
@@ -297,6 +313,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
             NamespacePluginImportResolver.Resolution resolution = resolver.resolve(namespacePluginDTO);
             String pluginId = resolution.mappedPluginId();
             AgentGatewayPluginConfigValidator.validate(namespacePluginDTO.getName(), namespacePluginDTO.getConfig());
+            PluginAnchorOrderUtils.validate(namespacePluginDTO.getSort(), namespacePluginDTO.getSortAfter(), namespacePluginDTO.getSortBefore());
             PluginDO template = pluginMapper.selectById(pluginId);
             if (Objects.nonNull(template)) {
                 AgentGatewayPluginConfigValidator.validate(template.getName(), namespacePluginDTO.getConfig());
@@ -318,6 +335,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
                 }
             }
         }
+        PluginAnchorOrderUtils.validateNoCycle(toOrderRows(namespacePluginRelMapper.selectAllByNamespaceId(namespace)));
         if (StringUtils.isNotEmpty(errorMsgBuilder)) {
             errorMsgBuilder.setLength(errorMsgBuilder.length() - 1);
             return ConfigImportResult
@@ -325,7 +343,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
         }
         return ConfigImportResult.success(successCount);
     }
-    
+
     @Override
     public List<PluginData> listByNamespace(final String namespace) {
         List<NamespacePluginVO> namespacePluginList = namespacePluginRelMapper.selectAllByNamespaceId(namespace);

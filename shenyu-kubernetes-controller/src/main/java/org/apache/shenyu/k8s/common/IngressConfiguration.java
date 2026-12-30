@@ -31,6 +31,10 @@ public class IngressConfiguration {
 
     private final List<MetaData> metaDataList;
 
+    private final BackendTarget primaryBackend;
+
+    private final BackendTarget fallbackBackend;
+
     /**
      * constructor.
      * @param selectorData selectorData
@@ -38,9 +42,28 @@ public class IngressConfiguration {
      * @param metaDataList metaData
      */
     public IngressConfiguration(final SelectorData selectorData, final List<RuleData> ruleDataList, final List<MetaData> metaDataList) {
+        this(selectorData, ruleDataList, metaDataList, null, null);
+    }
+
+    /**
+     * Constructor carrying the primary and optional fallback Kubernetes Service backend targets.
+     *
+     * @param selectorData selectorData
+     * @param ruleDataList ruleDataList
+     * @param metaDataList metaDataList
+     * @param primaryBackend primary backend target, may be null
+     * @param fallbackBackend optional fallback backend target, may be null
+     */
+    public IngressConfiguration(final SelectorData selectorData,
+                                final List<RuleData> ruleDataList,
+                                final List<MetaData> metaDataList,
+                                final BackendTarget primaryBackend,
+                                final BackendTarget fallbackBackend) {
         this.selectorData = selectorData;
         this.ruleDataList = ruleDataList;
         this.metaDataList = metaDataList;
+        this.primaryBackend = primaryBackend;
+        this.fallbackBackend = fallbackBackend;
     }
 
     /**
@@ -65,5 +88,23 @@ public class IngressConfiguration {
      */
     public List<MetaData> getMetaDataList() {
         return metaDataList;
+    }
+
+    /**
+     * Get the primary backend target declared for this selector.
+     *
+     * @return primary backend target, or null when unspecified
+     */
+    public BackendTarget getPrimaryBackend() {
+        return primaryBackend;
+    }
+
+    /**
+     * Get the optional fallback backend target (from {@code spec.defaultBackend}).
+     *
+     * @return fallback backend target, or null when absent
+     */
+    public BackendTarget getFallbackBackend() {
+        return fallbackBackend;
     }
 }

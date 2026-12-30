@@ -60,6 +60,8 @@ public class ShenyuCacheRepository {
 
     private static final Logger LOG = LoggerFactory.getLogger(ShenyuCacheRepository.class);
 
+    private static final String EMPTY_HANDLE = "[]";
+
     private final CommonPluginDataSubscriber subscriber;
 
     private final CommonDiscoveryUpstreamDataSubscriber discoveryUpstreamDataSubscriber;
@@ -154,11 +156,7 @@ public class ShenyuCacheRepository {
         if (!selectorChanged && !upstreamsChanged) {
             return;
         }
-        DiscoverySyncData discoverySyncData = new DiscoverySyncData();
-        discoverySyncData.setSelectorName(selectorData.getName());
-        discoverySyncData.setSelectorId(selectorData.getId());
-        discoverySyncData.setPluginName(selectorData.getPluginName());
-        discoverySyncData.setUpstreamDataList(upstreamDataList);
+        DiscoverySyncData discoverySyncData = buildDiscoverySyncData(selectorData, upstreamDataList);
         saveOrUpdateDiscoveryUpstreamData(discoverySyncData);
         if (upstreamsChanged) {
             LOG.info("Resolved {} upstream(s) for selector {}", newKeys.size(), selectorData.getId());
@@ -167,6 +165,65 @@ public class ShenyuCacheRepository {
             subscriber.onSelectorSubscribe(selectorData);
             LOG.info("Published divide selector {} for HTTPRoute coordinates {}", selectorData.getId(), selectorData.getName());
         }
+    }
+
+    /**
+     * Save a selector with an empty upstream handle and explicitly clear all discovery upstreams
+     * (healthy pool, unhealthy pool, and circuit-breaker state) for that selector.
+     *
+     * @param selectorData selector data to save with an empty handle
+     */
+    public void saveSelectorWithoutUpstreams(final SelectorData selectorData) {
+        SelectorData emptySelector = EMPTY_HANDLE.equals(selectorData.getHandle())
+                ? selectorData
+                : copySelectorWithHandle(selectorData, EMPTY_HANDLE);
+        List<Upstream> cachedUpstreams = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId(emptySelector.getId());
+        SelectorData cachedSelector = findSelectorData(emptySelector.getPluginName(), emptySelector.getId());
+        boolean selectorChanged = !emptySelector.equals(cachedSelector);
+        if (!selectorChanged && CollectionUtils.isEmpty(cachedUpstreams)) {
+            return;
+        }
+        saveOrUpdateDiscoveryUpstreamData(buildDiscoverySyncData(emptySelector, Collections.emptyList()));
+        if (selectorChanged) {
+            subscriber.onSelectorSubscribe(emptySelector);
+        }
+    }
+
+    /**
+     * Copy a {@link SelectorData} preserving all fields except replacing its handle.
+     *
+     * @param selectorData source selector
+     * @param handle replacement handle JSON
+     * @return copied selector with the new handle
+     */
+    public static SelectorData copySelectorWithHandle(final SelectorData selectorData, final String handle) {
+        return SelectorData.builder()
+                .id(selectorData.getId())
+                .pluginId(selectorData.getPluginId())
+                .pluginName(selectorData.getPluginName())
+                .name(selectorData.getName())
+                .matchMode(selectorData.getMatchMode())
+                .type(selectorData.getType())
+                .sort(selectorData.getSort())
+                .enabled(selectorData.getEnabled())
+                .logged(selectorData.getLogged())
+                .continued(selectorData.getContinued())
+                .handle(handle)
+                .conditionList(selectorData.getConditionList())
+                .beforeConditionList(selectorData.getBeforeConditionList())
+                .matchRestful(selectorData.getMatchRestful())
+                .namespaceId(selectorData.getNamespaceId())
+                .build();
+    }
+
+    private static DiscoverySyncData buildDiscoverySyncData(final SelectorData selectorData,
+                                                            final List<DiscoveryUpstreamData> upstreamDataList) {
+        DiscoverySyncData discoverySyncData = new DiscoverySyncData();
+        discoverySyncData.setSelectorName(selectorData.getName());
+        discoverySyncData.setSelectorId(selectorData.getId());
+        discoverySyncData.setPluginName(selectorData.getPluginName());
+        discoverySyncData.setUpstreamDataList(upstreamDataList);
+        return discoverySyncData;
     }
 
     /** Request and redirect selectors carry no upstream list; their rule handle is an object, not a DivideUpstream array. */

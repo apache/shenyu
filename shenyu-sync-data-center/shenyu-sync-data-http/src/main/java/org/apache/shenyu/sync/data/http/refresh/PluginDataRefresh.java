@@ -24,6 +24,7 @@ import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -81,22 +82,28 @@ public class PluginDataRefresh extends AbstractDataRefresh<PluginData> {
             return false;
         }
         ConfigData<PluginData> desired = fromJson(group);
+        DataRefreshFactory.decoded(group, desired.getLastModifyTime());
         PluginDataSubscriber.verifyPluginNamespaces(namespaceId, desired.getData());
         boolean changed = updateCacheIfNeed(desired);
         if (!changed && (rejected.isEmpty() || !Objects.equals(desired.getMd5(), cacheConfigData().getMd5()))) {
+            DataRefreshFactory.observe(Signal.UNCHANGED, 0);
             return false;
         }
         if (changed) {
+            DataRefreshFactory.observe(Signal.ADVANCED, 0);
             rejected.clear();
             pluginDataSubscriber.preparePluginRefresh(namespaceId, desired.getData());
+        } else {
+            DataRefreshFactory.observe(Signal.RETRY, 0);
         }
         if (Objects.nonNull(desired.getData())) {
             desired.getData().forEach(row -> {
                 if (changed || rejected.contains(row.getName())) {
-                    apply(row);
+                    apply(row, !changed);
                 }
             });
         }
+        DataRefreshFactory.observe(Signal.UPDATED, 0);
         return true;
     }
 
@@ -110,12 +117,18 @@ public class PluginDataRefresh extends AbstractDataRefresh<PluginData> {
         data.forEach(pluginDataSubscriber::onSubscribe);
     }
 
-    private void apply(final PluginData row) {
+    private void apply(final PluginData row, final boolean retry) {
+        if (retry) {
+            DataRefreshFactory.observe(Signal.RETRIED_ROW, 0);
+        }
         if (pluginDataSubscriber.trySubscribePlugin(row)) {
             rejected.remove(row.getName());
         } else {
             // Poll using the last received digest: only another PLUGIN delivery retries this row.
             rejected.add(row.getName());
+            if (retry) {
+                DataRefreshFactory.observe(Signal.RETRY_REJECTED, 0);
+            }
         }
     }
 

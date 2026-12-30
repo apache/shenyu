@@ -20,10 +20,14 @@ package org.apache.shenyu.springboot.starter.k8s;
 import io.kubernetes.client.extended.controller.Controller;
 import io.kubernetes.client.extended.controller.ControllerManager;
 import io.kubernetes.client.extended.controller.DefaultController;
+import io.kubernetes.client.extended.controller.reconciler.Request;
+import io.kubernetes.client.extended.workqueue.DefaultRateLimitingQueue;
+import io.kubernetes.client.extended.workqueue.RateLimitingQueue;
 import io.kubernetes.client.informer.SharedIndexInformer;
 import io.kubernetes.client.informer.SharedInformerFactory;
 import io.kubernetes.client.openapi.models.V1Endpoints;
 import io.kubernetes.client.openapi.models.V1Ingress;
+import io.kubernetes.client.openapi.models.V1Service;
 import org.apache.shenyu.k8s.reconciler.EndpointsReconciler;
 import org.apache.shenyu.k8s.reconciler.IngressReconciler;
 import org.junit.jupiter.api.Test;
@@ -82,13 +86,16 @@ public final class IngressControllerConfigurationTest {
         SharedInformerFactory sharedInformerFactory = mock(SharedInformerFactory.class);
         SharedIndexInformer<V1Ingress> ingressInformer = mock(SharedIndexInformer.class);
         SharedIndexInformer<V1Endpoints> endpointsInformer = mock(SharedIndexInformer.class);
+        SharedIndexInformer<V1Service> serviceInformer = mock(SharedIndexInformer.class);
         when(sharedInformerFactory.getExistingSharedIndexInformer(V1Ingress.class)).thenReturn(ingressInformer);
         when(sharedInformerFactory.getExistingSharedIndexInformer(V1Endpoints.class)).thenReturn(endpointsInformer);
+        when(sharedInformerFactory.getExistingSharedIndexInformer(V1Service.class)).thenReturn(serviceInformer);
         ShenyuKubernetesControllerProperties properties = new ShenyuKubernetesControllerProperties();
         properties.setWorkerCount(4);
         properties.setResyncPeriod(Duration.ofSeconds(30));
 
-        Controller ingressController = configuration.ingressController(sharedInformerFactory, mock(IngressReconciler.class), properties);
+        RateLimitingQueue<Request> ingressWorkQueue = new DefaultRateLimitingQueue<>();
+        Controller ingressController = configuration.ingressController(sharedInformerFactory, mock(IngressReconciler.class), properties, ingressWorkQueue);
         Controller endpointsController = configuration.endpointsController(sharedInformerFactory, mock(EndpointsReconciler.class), properties);
 
         assertThat(ingressController, instanceOf(DefaultController.class));
@@ -97,6 +104,7 @@ public final class IngressControllerConfigurationTest {
         assertThat(((DefaultController) endpointsController).getWorkerCount(), is(4));
         verify(ingressInformer).addEventHandlerWithResyncPeriod(any(), eq(30_000L));
         verify(endpointsInformer).addEventHandlerWithResyncPeriod(any(), eq(30_000L));
+        verify(serviceInformer).addEventHandlerWithResyncPeriod(any(), eq(30_000L));
     }
 
     @Test

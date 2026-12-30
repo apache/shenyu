@@ -21,21 +21,28 @@ import org.apache.shenyu.client.auto.config.ClientRegisterConfiguration;
 import org.apache.shenyu.client.core.disruptor.ShenyuClientRegisterEventPublisher;
 import org.apache.shenyu.client.core.register.ApiBean;
 import org.apache.shenyu.client.core.register.ClientRegisterConfig;
+import org.apache.shenyu.client.core.register.ShenyuClientRegisterRepositoryFactory;
 import org.apache.shenyu.client.core.register.matcher.ExtractorProcessor;
 import org.apache.shenyu.client.core.register.registrar.HttpApiDocRegistrar;
 import org.apache.shenyu.client.springmvc.annotation.ShenyuSpringMvcClient;
 import org.apache.shenyu.client.springmvc.proceeor.register.ShenyuSpringMvcClientProcessorImpl;
 import org.apache.shenyu.client.springmvc.register.SpringMvcApiBeansExtractor;
 import org.apache.shenyu.client.springmvc.register.SpringMvcApiMetaRegister;
+import org.apache.shenyu.register.client.api.ShenyuClientRegisterRepository;
+import org.apache.shenyu.springboot.starter.client.common.config.ShenyuClientCommonBeanConfiguration;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.RequestMapping;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.verify;
 
 class ShenyuSpringMvcClientInfoRegisterConfigurationTest {
@@ -47,6 +54,39 @@ class ShenyuSpringMvcClientInfoRegisterConfigurationTest {
     void testMissingRegistrationConfiguration() {
         runner.run(context -> assertThat(context).doesNotHaveBean(SpringMvcApiBeansExtractor.class)
                 .doesNotHaveBean(ShenyuSpringMvcClientProcessorImpl.class));
+    }
+
+    @Test
+    void testMissingSpringMvcClientConfiguration() {
+        runner.withInitializer(context -> {
+            context.getBeanFactory().registerSingleton("clientRegisterConfiguration", new ClientRegisterConfiguration());
+            context.getBeanFactory().registerSingleton("webSocketClientRegisterConfig", mock(ClientRegisterConfig.class));
+        }).run(context -> assertThat(context).hasNotFailed()
+                .doesNotHaveBean(SpringMvcApiBeansExtractor.class)
+                .doesNotHaveBean(ShenyuSpringMvcClientProcessorImpl.class));
+    }
+
+    @Test
+    void testActivatesWhenInfoRegisterLoadedBeforeMvcClientConfiguration() {
+        try (MockedStatic<ShenyuClientRegisterRepositoryFactory> factory = mockStatic(ShenyuClientRegisterRepositoryFactory.class);
+                MockedStatic<ShenyuClientRegisterEventPublisher> publisher = mockStatic(ShenyuClientRegisterEventPublisher.class)) {
+            factory.when(() -> ShenyuClientRegisterRepositoryFactory.newInstance(any())).thenReturn(mock(ShenyuClientRegisterRepository.class));
+            publisher.when(ShenyuClientRegisterEventPublisher::getInstance).thenReturn(mock(ShenyuClientRegisterEventPublisher.class));
+            new ApplicationContextRunner()
+                    .withUserConfiguration(ClientRegisterConfiguration.class)
+                    .withConfiguration(AutoConfigurations.of(ConfigurationPropertiesAutoConfiguration.class,
+                            ShenyuSpringMvcClientInfoRegisterConfiguration.class, ShenyuSpringMvcClientConfiguration.class,
+                            ShenyuClientCommonBeanConfiguration.class))
+                    .withPropertyValues(
+                            "spring.application.name=orders",
+                            "shenyu.register.registerType=http",
+                            "shenyu.register.serverLists=http://localhost:9095",
+                            "shenyu.client.http.props[contextPath]=/orders",
+                            "shenyu.client.http.props[port]=8080")
+                    .run(context -> assertThat(context).hasNotFailed()
+                            .hasSingleBean(SpringMvcApiBeansExtractor.class)
+                            .hasSingleBean(ShenyuSpringMvcClientProcessorImpl.class));
+        }
     }
 
     @Test
@@ -87,7 +127,10 @@ class ShenyuSpringMvcClientInfoRegisterConfigurationTest {
     }
 
     private ApplicationContextRunner withRegistration() {
-        return runner.withInitializer(context -> context.getBeanFactory().registerSingleton("clientRegisterConfiguration", new ClientRegisterConfiguration()));
+        return runner.withInitializer(context -> {
+            context.getBeanFactory().registerSingleton("clientRegisterConfiguration", new ClientRegisterConfiguration());
+            context.getBeanFactory().registerSingleton("springMvcClientRegisterConfig", mock(ClientRegisterConfig.class));
+        });
     }
 
     @Controller

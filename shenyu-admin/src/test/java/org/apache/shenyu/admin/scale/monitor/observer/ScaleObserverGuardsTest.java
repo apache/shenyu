@@ -38,7 +38,9 @@ import org.apache.shenyu.admin.scale.collector.provider.MetricData;
 import org.apache.shenyu.admin.scale.config.PrometheusProperties;
 import org.apache.shenyu.admin.scale.config.ScaleControllerMode;
 import org.apache.shenyu.admin.scale.config.ScaleProperties;
+import org.apache.shenyu.admin.scale.config.SourceFreshnessMode;
 import org.apache.shenyu.admin.scale.k8s.DeploymentPodDiscovery;
+import org.apache.shenyu.admin.scale.monitor.RuleSourceFreshnessGuard;
 import org.apache.shenyu.admin.scale.monitor.subject.MetricsMonitor;
 import org.apache.shenyu.admin.scale.monitor.subject.cache.ScaleRuleCache;
 import org.apache.shenyu.admin.scale.scaler.ActiveStreamsScaleDownGuard;
@@ -60,10 +62,16 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -115,7 +123,12 @@ public final class ScaleObserverGuardsTest {
         clock = mock(Clock.class);
         when(clock.instant()).thenAnswer(inv -> now);
 
-        observer = new ScaleObserver(kubernetesScaler, new ScaleRuleEvaluator(), scaleProperties, clock);
+        observer = new ScaleObserver(
+                kubernetesScaler,
+                new ScaleRuleEvaluator(),
+                scaleProperties,
+                new RuleSourceFreshnessGuard(metricsProvider, new PrometheusProperties(), scaleProperties, clock),
+                clock);
         monitor = new MetricsMonitor(
                 metricsProvider, scaleRuleCache, List.of(observer), scaleProperties, mock(DeploymentPodDiscovery.class));
     }
@@ -634,7 +647,11 @@ public final class ScaleObserverGuardsTest {
         final KubernetesScaler realScaler = new KubernetesScaler(
                 Optional.of(appsV1Api), deploy, scaleProperties, guard);
         final ScaleObserver realObserver = new ScaleObserver(
-                realScaler, new ScaleRuleEvaluator(), scaleProperties, clock);
+                realScaler,
+                new ScaleRuleEvaluator(),
+                scaleProperties,
+                new RuleSourceFreshnessGuard(realProvider, promProps, scaleProperties, clock),
+                clock);
         when(scaleRuleCache.getAllRules()).thenReturn(List.of(
                 rule("r1", "inflight_requests", 1, "5", "50"),
                 rule("r2", "request_count", 2, "5", "100")));
@@ -666,5 +683,154 @@ public final class ScaleObserverGuardsTest {
                 .minimum(minimum)
                 .maximum(maximum)
                 .build();
+    }
+
+    @Test
+    public void testRuleFreshnessProbeVetoesStaleScaleDownWithoutArmingCooldownOrBlockingScaleUp() throws Exception {
+        final AtomicInteger requestValue = new AtomicInteger(1);
+        final AtomicInteger probeAgeSeconds = new AtomicInteger(90);
+        final AtomicInteger probeCalls = new AtomicInteger(0);
+        final HttpServer promServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        promServer.createContext("/api/v1/query", exchange -> {
+            final String raw = exchange.getRequestURI().getRawQuery();
+            final String promql = URLDecoder.decode(raw.substring(raw.indexOf("query=") + 6), StandardCharsets.UTF_8);
+            final boolean isProbe = promql.contains("timestamp(");
+            if (isProbe) {
+                probeCalls.incrementAndGet();
+            }
+            final String value = isProbe ? String.valueOf(probeAgeSeconds.get()) : String.valueOf(requestValue.get());
+            final String payload = "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\","
+                    + "\"result\":[{\"metric\":{},\"value\":[" + now.getEpochSecond() + ",\"" + value + "\"]}]}}";
+            final byte[] bytes = payload.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(bytes);
+            }
+        });
+        promServer.start();
+        try {
+            final DeploymentProperties deploy = new DeploymentProperties();
+            deploy.setNamespace("shenyu");
+            deploy.setName("gateway");
+            final PrometheusProperties promProps = new PrometheusProperties();
+            promProps.setUrl("http://127.0.0.1:" + promServer.getAddress().getPort());
+            promProps.setQueries(Map.of(
+                    "request_count", "sum(rate(http_requests_total{namespace='%1$s', pod=~'%3$s'}[1m]))"));
+            promProps.setFreshnessQueries(Map.of(
+                    "request_count", "max(time() - timestamp(http_requests_total{namespace='%1$s', pod=~'%3$s'}))"));
+            final DeploymentPodDiscovery discovery = mock(DeploymentPodDiscovery.class);
+            when(discovery.openRoundScope()).thenReturn(() -> { });
+            scaleProperties.setSourceFreshnessMode(SourceFreshnessMode.BEST_EFFORT);
+            final PrometheusMetricsProvider realProvider = new PrometheusMetricsProvider(
+                    promProps, deploy, scaleProperties, discovery);
+            final RuleSourceFreshnessGuard freshnessGuard = new RuleSourceFreshnessGuard(
+                    realProvider, promProps, scaleProperties, clock);
+            final ScaleObserver realObserver = new ScaleObserver(
+                    kubernetesScaler, new ScaleRuleEvaluator(), scaleProperties, freshnessGuard, clock);
+            when(scaleRuleCache.getAllRules()).thenReturn(List.of(rule("r1", "request_count", 1, "10", "100")));
+            final MetricsMonitor realMonitor = new MetricsMonitor(
+                    realProvider, scaleRuleCache, List.of(realObserver), scaleProperties, discovery);
+
+            now = now.plusSeconds(130);
+            // Response value[0] == now but source age is 90s (> 60s): SCALE_DOWN must be vetoed.
+            realMonitor.monitorMetrics();
+            verifyNoInteractions(kubernetesScaler);
+            assertEquals(1, probeCalls.get());
+
+            // Next tick (+10s later): startup grace (120s) has already elapsed; if the veto had armed the 300s
+            // scale-down cooldown this tick would be skipped, so scaling down here proves veto did not arm cooldown.
+            now = now.plusSeconds(10);
+            probeAgeSeconds.set(15);
+            realMonitor.monitorMetrics();
+            verify(kubernetesScaler, times(1)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN));
+            assertEquals(2, probeCalls.get());
+
+            // +10s after the applied scale-down: 300s scale-down cooldown now blocks another SCALE_DOWN.
+            now = now.plusSeconds(10);
+            realMonitor.monitorMetrics();
+            verify(kubernetesScaler, times(1)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN));
+            assertEquals(2, probeCalls.get());
+
+            // Urgent SCALE_UP proceeds even with 90s stale probe and must not invoke the probe query.
+            now = now.plusSeconds(10);
+            probeAgeSeconds.set(90);
+            requestValue.set(150);
+            realMonitor.monitorMetrics();
+            verify(kubernetesScaler, times(1)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_UP));
+            assertEquals(2, probeCalls.get());
+        } finally {
+            promServer.stop(0);
+        }
+    }
+
+    @Test
+    public void testStrictModeVetoesMissingProbeAndOffModeSkipsProbeInObserver() throws Exception {
+        final ScaleRuleDO qps = rule("r1", "request_count", 1, "10", "100");
+        final PrometheusProperties promProps = new PrometheusProperties();
+        promProps.setFreshnessQueries(Map.of(
+                "cpu_usage", "max(time() - timestamp(container_cpu_usage_seconds_total{namespace='%1$s', pod=~'%3$s'}))"));
+        final RuleSourceFreshnessGuard freshnessGuard = new RuleSourceFreshnessGuard(
+                metricsProvider, promProps, scaleProperties, clock);
+        final ScaleObserver guardedObserver = new ScaleObserver(
+                kubernetesScaler, new ScaleRuleEvaluator(), scaleProperties, freshnessGuard, clock);
+        final MetricsMonitor guardedMonitor = new MetricsMonitor(
+                metricsProvider, scaleRuleCache, List.of(guardedObserver), scaleProperties, mock(DeploymentPodDiscovery.class));
+        now = now.plusSeconds(130);
+        when(scaleRuleCache.getAllRules()).thenReturn(List.of(qps));
+        when(metricsProvider.getMetricData("request_count")).thenReturn(new MetricData("request_count", 1.0, now, false));
+
+        scaleProperties.setSourceFreshnessMode(SourceFreshnessMode.STRICT);
+        guardedMonitor.monitorMetrics();
+        verifyNoInteractions(kubernetesScaler);
+
+        scaleProperties.setSourceFreshnessMode(SourceFreshnessMode.OFF);
+        guardedMonitor.monitorMetrics();
+        verify(kubernetesScaler, times(1)).scaleByAction(new ScaleAction(ScaleAction.ActionType.SCALE_DOWN));
+    }
+
+    @Test
+    public void testExternalScaleAppliedIsNotBlockedBySlowFreshnessProbeAndAbortsStaleScaleDown() throws Exception {
+        final ScaleRuleDO qps = rule("r1", "request_count", 1, "10", "100");
+        final PrometheusProperties promProps = new PrometheusProperties();
+        promProps.setFreshnessQueries(Map.of(
+                "request_count", "max(time() - timestamp(http_requests_total{namespace='%1$s', pod=~'%3$s'}))"));
+        scaleProperties.setSourceFreshnessMode(SourceFreshnessMode.BEST_EFFORT);
+        final CountDownLatch probeEntered = new CountDownLatch(1);
+        final CountDownLatch releaseProbe = new CountDownLatch(1);
+        final AtomicBoolean probeReturnedFresh = new AtomicBoolean(false);
+        final RuleSourceFreshnessGuard freshnessGuard = new RuleSourceFreshnessGuard(
+                metricsProvider, promProps, scaleProperties, clock);
+        final ScaleObserver guardedObserver = new ScaleObserver(
+                kubernetesScaler, new ScaleRuleEvaluator(), scaleProperties, freshnessGuard, clock);
+        final MetricsMonitor guardedMonitor = new MetricsMonitor(
+                metricsProvider, scaleRuleCache, List.of(guardedObserver), scaleProperties, mock(DeploymentPodDiscovery.class));
+        now = now.plusSeconds(130);
+        when(scaleRuleCache.getAllRules()).thenReturn(List.of(qps));
+        when(metricsProvider.getMetricData("request_count"))
+                .thenReturn(new MetricData("request_count", 1.0, now, false));
+        when(metricsProvider.getSourceFreshnessAgeSeconds("request_count")).thenAnswer(inv -> {
+            probeEntered.countDown();
+            if (!releaseProbe.await(5, TimeUnit.SECONDS)) {
+                throw new AssertionError("timed out waiting to release probe");
+            }
+            probeReturnedFresh.set(true);
+            return new MetricData("request_count", 10.0, now, false);
+        });
+        final ExecutorService executor = Executors.newFixedThreadPool(2);
+        try {
+            final Future<?> roundFuture = executor.submit(guardedMonitor::monitorMetrics);
+            assertTrue(probeEntered.await(5, TimeUnit.SECONDS), "expected slow freshness probe to start");
+            // Require callback to finish well before the probe's 5s wait expires, while probe I/O is still held open.
+            final Future<?> callbackFuture = executor.submit(guardedObserver::onExternalScaleApplied);
+            callbackFuture.get(2, TimeUnit.SECONDS);
+            releaseProbe.countDown();
+            roundFuture.get(5, TimeUnit.SECONDS);
+            assertTrue(probeReturnedFresh.get(), "expected freshness probe to return fresh sample");
+            // Post-probe cooldown re-check sees lastExternalScaleAt and aborts the stale scale-down.
+            verifyNoInteractions(kubernetesScaler);
+        } finally {
+            releaseProbe.countDown();
+            executor.shutdownNow();
+        }
     }
 }

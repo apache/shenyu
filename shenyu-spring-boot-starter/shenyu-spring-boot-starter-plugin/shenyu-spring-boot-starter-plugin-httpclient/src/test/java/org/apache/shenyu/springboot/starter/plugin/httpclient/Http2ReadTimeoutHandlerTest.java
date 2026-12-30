@@ -32,7 +32,6 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -44,8 +43,6 @@ import static org.mockito.Mockito.when;
 class Http2ReadTimeoutHandlerTest {
 
     private final EmbeddedChannel parent = new EmbeddedChannel();
-
-    private final Http2ReadTimeoutHandler handler = new Http2ReadTimeoutHandler(60000);
 
     @AfterEach
     void closeParent() {
@@ -62,13 +59,13 @@ class Http2ReadTimeoutHandlerTest {
     }
 
     @Test
-    void lastBodyRestoresParentTimeoutAndRemovesSharedProgressHandler() throws Exception {
-        installHandler();
+    void onlyLastBodyRestoresParentExpiry() throws Exception {
+        Http2ReadTimeoutHandler handler = installHandler();
         final List<String> original = parent.pipeline().names();
         Runnable first = Http2ReadTimeoutHandler.protectStream(parent);
         final Runnable second = Http2ReadTimeoutHandler.protectStream(parent);
         first.run();
-        assertNotNull(parent.pipeline().get("shenyuHttp2ReadProgress"));
+        assertEquals(original, parent.pipeline().names());
         handler.readTimedOut(parent.pipeline().context(handler));
         assertTrue(parent.isActive());
         Object frame = new Object();
@@ -91,7 +88,7 @@ class Http2ReadTimeoutHandlerTest {
         Http2StreamChannel first = register(Sinks.empty());
         Http2StreamChannel second = register(Sinks.empty());
         terminated.tryEmitEmpty();
-        installHandler();
+        Http2ReadTimeoutHandler handler = installHandler();
         Runnable restore = Http2ReadTimeoutHandler.protectStream(parent);
         try {
             handler.readTimedOut(parent.pipeline().context(handler));
@@ -109,9 +106,18 @@ class Http2ReadTimeoutHandlerTest {
         }
     }
 
-    private void installHandler() {
+    @Test
+    void reusingTheSameParentKeepsItsReadTimer() {
+        Http2ReadTimeoutHandler handler = installHandler();
+        ResponseBodyIdleTimeoutHandler.addReadTimeout(Connection.from(parent), 60000);
+        assertSame(handler, parent.pipeline().get(Http2ReadTimeoutHandler.class));
+    }
+
+    private Http2ReadTimeoutHandler installHandler() {
         parent.pipeline().addLast(NettyPipeline.HttpCodec, new ChannelInboundHandlerAdapter());
-        parent.pipeline().addLast(handler);
+        parent.pipeline().addLast(NettyPipeline.H2MultiplexHandler, new ChannelInboundHandlerAdapter());
+        ResponseBodyIdleTimeoutHandler.addReadTimeout(Connection.from(parent), 60000);
+        return parent.pipeline().get(Http2ReadTimeoutHandler.class);
     }
 
     private Http2StreamChannel register(final Sinks.Empty<Void> termination) {
