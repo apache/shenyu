@@ -547,8 +547,8 @@ Tool call arguments:
 
 #### requestTemplate Configuration Items:
 - `url`: URL template with path parameter support using `{{.paramName}}` placeholders
-- `method`: HTTP method (GET, POST, PUT, DELETE)
-- `headers`: Headers array, each element contains `key` and `value`
+- `method`: Only POST, PUT and PATCH send a request body. GET, HEAD, DELETE and OPTIONS send an empty body even with `argsToJsonBody: true` and a `body` mapping in `argsPosition`. For these methods, use `path` or `query` in `argsPosition`, or reference arguments in header values.
+- `headers`: An array of `key` and `value` pairs. For tools with no request body, ShenYu removes `Content-Type`, `Content-Length` and `Transfer-Encoding` after merging template headers. The HTTP client chooses how to frame the empty request.
 - `queryParams`: Query parameters array, each element contains `key` and `value`
 - `timeout`: Timeout in milliseconds
 - `argsToJsonBody`: Whether to convert parameters to JSON request body
