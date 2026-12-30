@@ -737,26 +737,6 @@ public final class ShenyuCacheRepositoryTest {
         Assertions.assertEquals(UPSTREAM_B, findCachedUpstream(SELECTOR_ID, UPSTREAM_B).getUrl());
     }
 
-    private DiscoveryUpstreamData findPublishedUpstream(final List<DiscoveryUpstreamData> upstreams, final String url) {
-        return findPublishedUpstream(upstreams, HTTP_PROTOCOL, url);
-    }
-
-    private DiscoveryUpstreamData findPublishedUpstream(final List<DiscoveryUpstreamData> upstreams,
-                                                        final String protocol, final String url) {
-        return upstreams.stream()
-                .filter(upstream -> protocol.equals(upstream.getProtocol()) && url.equals(upstream.getUrl()))
-                .findFirst()
-                .orElseThrow(() -> new AssertionError("Missing published upstream: " + protocol + url));
-    }
-
-    private Upstream findCachedUpstream(final String selectorId, final String protocol, final String url) {
-        List<Upstream> upstreams = upstreamCacheManager.findUpstreamListBySelectorId(selectorId);
-        return upstreams.stream()
-                .filter(upstream -> protocol.equals(upstream.getProtocol()) && url.equals(upstream.getUrl()))
-                .findFirst()
-                .orElseThrow(() -> new AssertionError("Missing cached upstream: " + protocol + url));
-    }
-
     @Test
     public void testDefaultBackendSelectorIdHandoffRepublishesIdenticalUpstreams() {
         TestHarness harness = newHarness();
@@ -843,6 +823,26 @@ public final class ShenyuCacheRepositoryTest {
             return null;
         }
         return upstreams.stream().filter(u -> url.equals(u.getUrl())).findFirst().orElse(null);
+    }
+
+    private Upstream findCachedUpstream(final String selectorId, final String protocol, final String url) {
+        List<Upstream> upstreams = upstreamCacheManager.findUpstreamListBySelectorId(selectorId);
+        return upstreams.stream()
+                .filter(upstream -> protocol.equals(upstream.getProtocol()) && url.equals(upstream.getUrl()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Missing cached upstream: " + protocol + url));
+    }
+
+    private DiscoveryUpstreamData findPublishedUpstream(final List<DiscoveryUpstreamData> upstreams, final String url) {
+        return findPublishedUpstream(upstreams, HTTP_PROTOCOL, url);
+    }
+
+    private DiscoveryUpstreamData findPublishedUpstream(final List<DiscoveryUpstreamData> upstreams,
+                                                        final String protocol, final String url) {
+        return upstreams.stream()
+                .filter(upstream -> protocol.equals(upstream.getProtocol()) && url.equals(upstream.getUrl()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Missing published upstream: " + protocol + url));
     }
 
     private String openBreaker(final String selectorId, final Upstream upstream) {
