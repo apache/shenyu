@@ -122,16 +122,22 @@ public final class RuleNarrowingEquivalenceTest {
     /**
      * A rule outside the narrowed set that matches the same request makes the match
      * ambiguous, so the match is not unique even though the narrowed set holds a
-     * single rule.
+     * single rule. That excluded rule cannot win even when it ranks first.
      */
     @Test
     public void aRuleOutsideTheNarrowedSetMakesTheMatchAmbiguous() {
-        final RuleData inside = tenantRule("t1", 0);
+        final RuleData inside = tenantRule("t1", 1);
         final RuleData outside = pathRule("outside", 0);
+        final List<RuleData> rules = allRules(inside, outside);
+        plugin.setMatchSortFirst(true);
 
         assertTrue(matchRule(List.of(inside), List.of(inside)).unique(),
                 "a single rule must be a unique match");
-        assertFalse(matchRule(List.of(inside), allRules(inside, outside)).unique(),
+        assertEquals("outside", matchRuleSingle(rules).idOfWinner(),
+                "the fixture must make the excluded rule rank first over all rules");
+        final MatchResult narrowed = matchRule(List.of(inside), rules);
+        assertEquals("t1", narrowed.idOfWinner(), "the winner must come from the candidates");
+        assertFalse(narrowed.unique(),
                 "the uniqueness must be decided over the complete list, so a rule outside the narrowed set counts");
     }
 
@@ -223,8 +229,8 @@ public final class RuleNarrowingEquivalenceTest {
     }
 
     /**
-     * The single-collection path and the two-collection path answer the same when
-     * both collections are the same list.
+     * A narrower candidate list preserves the result when it still contains the
+     * winner and the uniqueness check uses the complete list.
      */
     @Test
     public void theSingleCollectionPathAgreesWithTheTwoCollectionPath() {
