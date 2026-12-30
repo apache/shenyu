@@ -17,6 +17,10 @@
 
 package org.apache.shenyu.admin.mode.cluster.filter;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.sun.net.httpserver.HttpServer;
 import jakarta.servlet.DispatcherType;
 import org.apache.shenyu.admin.config.properties.ClusterProperties;
@@ -27,11 +31,14 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.web.embedded.tomcat.TomcatServletWebServerFactory;
 import org.springframework.boot.web.server.WebServer;
 import org.springframework.http.HttpEntity;
@@ -220,15 +227,65 @@ public final class ClusterForwardFilterTest {
 
     @Test
     public void testApplicationYmlForwardsInstanceBeat() throws Exception {
+        final List<String> forwardList = castList(applicationCluster().get("forward-list"));
+        assertTrue(forwardList.contains("/instance/beat"),
+                "instance heartbeats must be forwarded to the master admin");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"POST,/discovery/insertOrUpdate", "DELETE,/discovery/id", "POST,/proxy-selector/binding",
+            "POST,/proxy-selector/addProxySelector", "PUT,/proxy-selector/id", "DELETE,/proxy-selector/batch",
+            "PUT,/proxy-selector/fetch/handler", "POST,/selector", "PUT,/selector/id", "DELETE,/selector/batch",
+            "POST,/discovery-upstream", "POST,/shenyu-client/register-discoveryConfig", "POST,/configs/import",
+            "POST,/namespace-plugin/syncPluginAll"})
+    void forwardsDiscoveryWritesWithPackagedConfiguration(final String method, final String path) throws Exception {
+        Map<String, Object> cluster = applicationCluster();
+        clusterProperties.setForwardList(castList(cluster.get("forward-list")));
+        clusterProperties.setIgnoredList(castList(cluster.get("ignored-list")));
+        MockHttpServletRequest request = new MockHttpServletRequest(method, "/selector" + path);
+        request.setContextPath("/selector");
+        MockFilterChain chain = new MockFilterChain();
+        String target = "http://" + MASTER_HOST + ":" + MASTER_PORT + path;
+        when(restTemplate.exchange(eq(target), eq(HttpMethod.valueOf(method)), any(HttpEntity.class), eq(byte[].class)))
+                .thenReturn(ResponseEntity.ok(new byte[0]));
+        clusterForwardFilter.doFilter(request, new MockHttpServletResponse(), chain);
+        assertNull(chain.getRequest(), "a follower must not handle discovery writes locally");
+        verify(restTemplate).exchange(eq(target), eq(HttpMethod.valueOf(method)), any(HttpEntity.class), eq(byte[].class));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"false,/proxy-selector/binding", "true,/shenyu-client/register-discoveryConfig"})
+    void warnsWhenACustomListLeavesDiscoveryWritesOnTheFollower(final boolean ignored, final String path) throws Exception {
+        if (ignored) {
+            clusterProperties.setForwardList(List.of("/**"));
+            clusterProperties.setIgnoredList(List.of(path));
+        }
+        Logger logger = (Logger) LoggerFactory.getLogger(ClusterForwardFilter.class);
+        ListAppender<ILoggingEvent> events = new ListAppender<>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            MockFilterChain chain = new MockFilterChain();
+            clusterForwardFilter.doFilter(new MockHttpServletRequest("POST", path), new MockHttpServletResponse(), chain);
+            assertNotNull(chain.getRequest());
+            clusterForwardFilter.doFilter(new MockHttpServletRequest("GET", path), new MockHttpServletResponse(), new MockFilterChain());
+            List<String> warnings = events.list.stream().filter(event -> event.getLevel() == Level.WARN).map(ILoggingEvent::getFormattedMessage).toList();
+            assertEquals(1, warnings.size());
+            assertTrue(warnings.get(0).contains(path));
+            assertTrue(warnings.get(0).contains("shenyu.cluster.forward-list"));
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
+    }
+
+    private Map<String, Object> applicationCluster() throws Exception {
         final Yaml yaml = new Yaml();
         // the main application.yml (the test classpath one is a test fixture without the cluster section)
         try (InputStream in = java.nio.file.Files.newInputStream(java.nio.file.Paths.get("src", "main", "resources", "application.yml"))) {
             final Map<String, Object> root = yaml.load(in);
             final Map<String, Object> shenyu = castMap(root.get("shenyu"));
-            final Map<String, Object> cluster = castMap(shenyu.get("cluster"));
-            final List<String> forwardList = castList(cluster.get("forward-list"));
-            assertTrue(forwardList.contains("/instance/beat"),
-                    "instance heartbeats must be forwarded to the master admin");
+            return castMap(shenyu.get("cluster"));
         }
     }
 

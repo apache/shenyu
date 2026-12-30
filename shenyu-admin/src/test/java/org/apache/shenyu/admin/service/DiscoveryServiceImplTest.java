@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.shenyu.admin.discovery.APDiscoveryProcessor;
+import org.apache.shenyu.admin.discovery.DefaultDiscoveryProcessor;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessor;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessorHolder;
 import org.apache.shenyu.admin.exception.ValidFailException;
@@ -699,6 +700,22 @@ public final class DiscoveryServiceImplTest {
     }
 
     @Test
+    public void testRecoveryExcludesLocalAndInvalidRowsWithoutSkippingValidRegistries() {
+        DiscoveryDO external = DiscoveryDO.builder().id("remote").discoveryType("etcd").build();
+        when(discoveryProcessorHolder.start()).thenReturn(true);
+        when(discoveryMapper.selectAll()).thenReturn(List.of(
+                DiscoveryDO.builder().id("local").discoveryType("LoCaL").build(),
+                DiscoveryDO.builder().id("unknown").discoveryType("unsupported").build(),
+                DiscoveryDO.builder().id("missing").build(), external));
+        when(discoveryMapper.selectById("remote")).thenReturn(external);
+        discoveryService.startEurekaDiscovery(false);
+        verify(discoveryMapper, never()).selectById("local");
+        verify(discoveryMapper, never()).selectById("unknown");
+        verify(discoveryMapper, never()).selectById("missing");
+        verify(discoveryProcessor).createDiscovery(external);
+    }
+
+    @Test
     public void testSyncAndListData() {
         SelectorDO selector = new SelectorDO();
         selector.setId("s");
@@ -771,7 +788,7 @@ public final class DiscoveryServiceImplTest {
     @Test
     public void testImportDataReadsTheNameAndTypeThatTheExportWrites() {
         // discovery.json is written from the view, whose name and type fields are named differently from the DTO's
-        DiscoveryProcessorHolder realHolder = new DiscoveryProcessorHolder(mock(DiscoveryProcessor.class), mock(DiscoveryProcessor.class),
+        DiscoveryProcessorHolder realHolder = new DiscoveryProcessorHolder(mock(DefaultDiscoveryProcessor.class), mock(DiscoveryProcessor.class),
                 mock(APDiscoveryProcessor.class));
         DiscoveryServiceImpl importer = new DiscoveryServiceImpl(discoveryMapper, proxySelectorMapper, discoveryRelMapper,
                 discoveryHandlerMapper, selectorMapper, realHolder, registrationFencingGuard, transactionManager, pluginMapper, discoveryUpstreamMapper);

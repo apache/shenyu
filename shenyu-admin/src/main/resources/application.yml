@@ -159,6 +159,9 @@ shenyu:
       - /appAuth/list/**
       - /plugin/list/**
       - /rule/list/**
+    # Only the master watches external registries (including Eureka). When replacing this list,
+    # retain discovery, discovery-upstream, selector, proxy-selector, client discovery registration,
+    # config import and namespace sync routes. Matching ignored-list entries take precedence.
     forward-list:
       - /shenyu-client/**
       - /configs/**
@@ -181,6 +184,7 @@ shenyu:
       - /plugin/batch
       - /plugin/enabled
       - /plugin/syncPluginAll
+      - /namespace-plugin/syncPluginAll
       - /plugin/syncPluginData/**
       - /proxy-selector/binding
       - /proxy-selector/**

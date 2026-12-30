@@ -17,17 +17,20 @@
 
 package org.apache.shenyu.admin.discovery;
 
+import org.apache.commons.lang3.EnumUtils;
 import org.apache.commons.lang3.NotImplementedException;
+
+import java.util.Objects;
 
 public class DiscoveryProcessorHolder {
 
-    private final DiscoveryProcessor defaultDiscoveryProcessor;
+    private final DefaultDiscoveryProcessor defaultDiscoveryProcessor;
 
     private final DiscoveryProcessor localDiscoveryProcessor;
 
     private final APDiscoveryProcessor apDiscoveryProcessor;
 
-    public DiscoveryProcessorHolder(final DiscoveryProcessor defaultDiscoveryProcessor,
+    public DiscoveryProcessorHolder(final DefaultDiscoveryProcessor defaultDiscoveryProcessor,
                                     final DiscoveryProcessor localDiscoveryProcessor,
                                     final APDiscoveryProcessor apDiscoveryProcessor
     ) {
@@ -46,25 +49,48 @@ public class DiscoveryProcessorHolder {
     }
 
     /**
+     * Acquire the external discovery subscriptions for this Admin.
+     *
+     * @return whether any processor needs recovery
+     */
+    public synchronized boolean start() {
+        boolean eurekaStarted = apDiscoveryProcessor.start();
+        return defaultDiscoveryProcessor.start() || eurekaStarted;
+    }
+
+    /**
+     * Retire the external subscriptions on shutdown or loss of leadership.
+     */
+    public synchronized void stop() {
+        defaultDiscoveryProcessor.stop();
+        apDiscoveryProcessor.stop();
+    }
+
+    /**
+     * Count active external service watches.
+     *
+     * @return watch count
+     */
+    public int watchCount() {
+        return defaultDiscoveryProcessor.watchCount() + apDiscoveryProcessor.watchCount();
+    }
+
+    /**
      * chooseProcessor.
      *
      * @param mode mode
      * @return DiscoveryProcessor
      */
     public DiscoveryProcessor chooseProcessor(final String mode) {
-        if (DiscoveryMode.LOCAL.name().equalsIgnoreCase(mode)) {
-            return localDiscoveryProcessor;
-        } else if (DiscoveryMode.ZOOKEEPER.name().equalsIgnoreCase(mode)) {
-            return defaultDiscoveryProcessor;
-        } else if (DiscoveryMode.ETCD.name().equalsIgnoreCase(mode)) {
-            return defaultDiscoveryProcessor;
-        } else if (DiscoveryMode.NACOS.name().equalsIgnoreCase(mode)) {
-            return defaultDiscoveryProcessor;
-        } else if (DiscoveryMode.EUREKA.name().equalsIgnoreCase(mode)) {
-            return apDiscoveryProcessor;
-        } else {
+        DiscoveryMode discoveryMode = EnumUtils.getEnumIgnoreCase(DiscoveryMode.class, mode);
+        if (Objects.isNull(discoveryMode)) {
             throw new NotImplementedException("shenyu discovery mode current didn't support " + mode);
         }
+        return switch (discoveryMode) {
+            case LOCAL -> localDiscoveryProcessor;
+            case EUREKA -> apDiscoveryProcessor;
+            default -> defaultDiscoveryProcessor;
+        };
     }
 
 }

@@ -44,7 +44,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
-import org.mockito.InjectMocks;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockedConstruction;
@@ -91,7 +90,6 @@ public class DefaultDiscoveryProcessorTest {
     @RegisterExtension
     private final DiscoveryRepositoryLoaderExtension repositoryLoader = new DiscoveryRepositoryLoaderExtension();
 
-    @InjectMocks
     private DefaultDiscoveryProcessor defaultDiscoveryProcessor;
 
     @Mock
@@ -105,6 +103,7 @@ public class DefaultDiscoveryProcessorTest {
 
     @BeforeEach
     public void testCreateDiscovery() {
+        defaultDiscoveryProcessor = new DefaultDiscoveryProcessor(discoveryUpstreamMapper);
         defaultDiscoveryProcessor.setApplicationEventPublisher(eventPublisher);
         DiscoveryDO discoveryDO = new DiscoveryDO();
         final String id = "id";
