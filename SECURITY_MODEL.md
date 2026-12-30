@@ -60,16 +60,9 @@ RBAC in ShenYu is **not** a hard security boundary. It does **not** protect agai
 
 ## 4. WebSocket Sync Channel
 
-**The `/websocket` endpoint is intentionally unauthenticated and must be protected by network-level access controls.**
+Keep `/websocket` on a private network and use TLS (WSS) between hosts. It is exempt from Shiro's interactive login filter so gateways can connect without a user's JWT. Admin authenticates the handshake separately. The gateway sends its dedicated sync token in `X-Shenyu-Sync-Token`. Admin rejects a missing, blank or mismatched token before sending configuration.
 
-The Admin service exposes a WebSocket endpoint at `/websocket` for Gateway (bootstrap) instances to receive real-time configuration updates. This endpoint is explicitly excluded from Shiro authentication (see `shenyu.shiro.white-list` in `application.yml`).
-
-Because the Gateway must connect to this endpoint to synchronize plugin, selector, and rule data, the WebSocket channel operates without authentication at the application layer. The security of this channel depends entirely on:
-
-- **Network isolation**: the `/websocket` endpoint must only be reachable by Gateway instances within the trusted internal network.
-- **Firewall rules**: block external access to the Admin port, which also protects the WebSocket endpoint.
-
-Anyone who can reach the `/websocket` endpoint can receive the full configuration state of the Gateway, including plugin rules, upstream service addresses, and authentication keys. This is by design: within the trusted network, the Gateway is a legitimate consumer of this data.
+Keep the Shiro exemption and restrict access to trusted gateways. Origin checks complement token verification. Do not log handshake headers, signing keys or configuration payloads.
 
 ## 5. Control Plane vs. Data Plane
 

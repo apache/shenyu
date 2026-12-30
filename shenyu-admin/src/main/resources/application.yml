@@ -221,7 +221,7 @@ shenyu:
       - /index**
       - /platform/login
       - /platform/secretInfo
-      # /websocket is unauthenticated by design for Admin-Gateway data synchronization.
+      # Gateways skip user login. WebsocketConfigurator checks the sync token during the handshake.
       # Keep the Admin port on trusted networks and enforce network-level access controls.
       - /websocket
       - /error
