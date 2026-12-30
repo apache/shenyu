@@ -46,6 +46,8 @@ public class WebsocketConfig {
      */
     private boolean compactDiscoveryPayload;
 
+    private String revisionTarget;
+
     /**
      * Master check interval in seconds.
      */
@@ -63,6 +65,22 @@ public class WebsocketConfig {
      * connection. Off by default so a server advertisement cannot silently downgrade transport.
      */
     private boolean allowInsecureMasterRedirect;
+
+    /**
+     * Get the stable deployment identity that accepts assigned Rewrite revisions.
+     * @return target identity or null for normal live updates
+     */
+    public String getRevisionTarget() {
+        return revisionTarget;
+    }
+
+    /**
+     * Opt this gateway into namespace revision delivery.
+     * @param revisionTarget stable target identity within its configured namespace
+     */
+    public void setRevisionTarget(final String revisionTarget) {
+        this.revisionTarget = revisionTarget;
+    }
 
     /**
      * Whether this gateway accepts compact Discovery payloads.
@@ -215,6 +233,7 @@ public class WebsocketConfig {
                 && Objects.equals(allowOrigin, that.allowOrigin)
                 && Objects.equals(token, that.token)
                 && initialSyncReadiness == that.initialSyncReadiness
+                && Objects.equals(revisionTarget, that.revisionTarget)
                 && compactDiscoveryPayload == that.compactDiscoveryPayload
                 && masterCheckInterval == that.masterCheckInterval
                 && allowInsecureMasterRedirect == that.allowInsecureMasterRedirect
@@ -223,7 +242,7 @@ public class WebsocketConfig {
 
     @Override
     public int hashCode() {
-        return Objects.hash(urls, allowOrigin, token, initialSyncReadiness, compactDiscoveryPayload, masterCheckInterval,
+        return Objects.hash(urls, allowOrigin, token, revisionTarget, initialSyncReadiness, compactDiscoveryPayload, masterCheckInterval,
                 trustedMasterHosts, allowInsecureMasterRedirect);
     }
 

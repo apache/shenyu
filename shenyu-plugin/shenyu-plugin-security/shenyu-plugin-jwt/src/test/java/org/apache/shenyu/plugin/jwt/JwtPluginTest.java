@@ -230,6 +230,20 @@ public final class JwtPluginTest {
     }
 
     @Test
+    public void testShortSecretKeyReturnsUnauthorizedChallenge() {
+        jwtPluginDataHandlerUnderTest.handlerPlugin(new PluginData("pluginId", "pluginName", "{\"secretKey\":\"key\"}", "0", false, null));
+        MockServerWebExchange mockExchange = MockServerWebExchange.from(MockServerHttpRequest.get("/sse")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + createTestJwtToken()).build());
+        StepVerifier.create(jwtPluginUnderTest.doExecute(mockExchange, chain, selectorData, ruleData)).verifyComplete();
+        Assertions.assertEquals(HttpStatus.UNAUTHORIZED, mockExchange.getResponse().getStatusCode());
+        Assertions.assertEquals("Bearer", mockExchange.getResponse().getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE));
+        verify(chain, never()).execute(any());
+        StepVerifier.create(mockExchange.getResponse().getBodyAsString())
+                .expectNextMatches(body -> body.contains("\"code\":401"))
+                .verifyComplete();
+    }
+
+    @Test
     public void testProtectedResourceMetadataChallenge() {
         PluginData pluginData = new PluginData("pluginId", "pluginName",
                 "{\"secretKey\":\"shenyu-test-shenyu-test-shenyu-test\","

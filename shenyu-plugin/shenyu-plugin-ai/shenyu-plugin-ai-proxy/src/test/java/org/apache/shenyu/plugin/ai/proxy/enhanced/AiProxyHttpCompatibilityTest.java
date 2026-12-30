@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.netty.handler.codec.http.HttpHeaders;
 import org.apache.shenyu.common.config.ShenyuConfig.RuleMatchCache;
 import org.apache.shenyu.common.config.ShenyuConfig.SelectorMatchCache;
 import org.apache.shenyu.common.constant.Constants;
@@ -40,7 +41,8 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiCompatible;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties;
-import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.WebClientAiProxyTransport;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransportProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.NettyAiProxyTransport;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.credential.PreparedOutboundCredential;
 import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
@@ -53,11 +55,11 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
-import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.netty.DisposableServer;
+import reactor.netty.http.client.HttpClient;
 import reactor.netty.http.server.HttpServer;
 import reactor.test.StepVerifier;
 
@@ -293,6 +295,46 @@ class AiProxyHttpCompatibilityTest {
         }
     }
 
+    @Test
+    void bearerProxyKeyUsesMappedCredentialUntilRevoked() throws Exception {
+        List<HttpHeaders> received = new CopyOnWriteArrayList<>();
+        DisposableServer server = HttpServer.create().host("127.0.0.1").port(0).handle((request, response) -> {
+            received.add(request.requestHeaders().copy());
+            return response.header("Content-Type", "application/json").sendString(Mono.just(CHAT_REPLY));
+        }).bindNow(TIMEOUT);
+        SelectorData selector = selector();
+        ProxyApiKeyData mapping = ProxyApiKeyData.builder().selectorId(selector.getId())
+                .proxyApiKey("proxy-key").realApiKey("provider-key").enabled(true).build();
+        AiProxyApiKeyCache cache = AiProxyApiKeyCache.getInstance();
+        try {
+            AiProxyPluginHandler handler = new AiProxyPluginHandler();
+            selector.setHandle(MAPPER.writeValueAsString(Map.of("provider", "OpenAI", "baseUrl", "http://127.0.0.1:" + server.port(),
+                    "model", "model", "protocol", OpenAiChat.NAME, "proxyEnabled", "true", "proxyBearerEnabled", true)));
+            handler.handlerSelector(selector);
+            AiProxyPlugin plugin = plugin(handler);
+            cache.cache(mapping);
+            MockServerWebExchange accepted = bearerExchange();
+            StepVerifier.create(plugin.doExecute(accepted, mock(ShenyuPluginChain.class), selector, new RuleData())).expectComplete().verify(TIMEOUT);
+            assertEquals(200, accepted.getResponse().getStatusCode().value());
+            assertEquals(List.of("Bearer provider-key"), received.get(0).getAll("Authorization"));
+            assertNull(received.get(0).get(Constants.X_API_KEY));
+
+            cache.cache(ProxyApiKeyData.builder().selectorId(selector.getId()).proxyApiKey(mapping.getProxyApiKey()).enabled(false).build());
+            MockServerWebExchange revoked = bearerExchange();
+            StepVerifier.create(plugin.doExecute(revoked, mock(ShenyuPluginChain.class), selector, new RuleData())).expectComplete().verify(TIMEOUT);
+            assertEquals(401, revoked.getResponse().getStatusCode().value());
+            assertEquals(1, received.size());
+        } finally {
+            cache.remove(mapping);
+            server.disposeNow(TIMEOUT);
+        }
+    }
+
+    private MockServerWebExchange bearerExchange() {
+        return MockServerWebExchange.from(MockServerHttpRequest.post("/v1/chat/completions").header("Authorization", "Bearer proxy-key")
+                .body("{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":false}"));
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void unknownOrDisabledProxyKeysCannotUseTheSelectorCredential(final boolean disabled) {
@@ -492,7 +534,7 @@ class AiProxyHttpCompatibilityTest {
         AiProxyEngine engine = AiProxyEngine.builder(
                         new AiProxyProtocolFactory(List.of(new OpenAiChat(), new OpenAiResponses())),
                         new AiProxyProviderFactory(List.of(new OpenAi(), new OpenAiCompatible("ChatOnly"))),
-                        protocolRouteResolver(), new WebClientAiProxyTransport(WebClient.builder().build()))
+                        protocolRouteResolver(), new NettyAiProxyTransport(HttpClient.create(), new AiProxyTransportProperties()))
                 .retryProperties(new AiProxyRetryProperties(3, 1, Duration.ZERO))
                 .build();
         return new AiProxyPlugin(new AiProxyConfigService(handler), engine, handler);

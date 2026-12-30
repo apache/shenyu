@@ -17,9 +17,14 @@
 
 package org.apache.shenyu.springboot.starter.agent.audit;
 
+import org.apache.shenyu.common.audit.AgentInvocationAuditBridge;
 import org.apache.shenyu.common.audit.AgentInvocationAuditEvent;
+import org.apache.shenyu.common.dto.AgentRequestContext;
+import org.apache.shenyu.common.metrics.AiAttemptEvent;
+import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.common.metrics.LoggingQueueMetrics;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.SignalType;
 
 import java.time.Duration;
 import java.util.List;
@@ -58,6 +63,28 @@ class AgentInvocationAuditCollectorTest {
             assertTrue(messages.get(0).contains("request=audit-request"));
             assertTrue(messages.get(0).contains("apiKeyId=internal-id"));
             assertTrue(messages.get(0).contains("schema=2"));
+            assertFalse(messages.get(0).contains("logicalModel="));
+            AgentRequestContext routed = new AgentRequestContext("routed", "llm", "selector", "rule")
+                    .withIdentity("tenant", "subject").withTarget("vendor-model", "chat", null).withModelRoute("assistant", "target-b", 3);
+            new AiRequestObservation(AgentInvocationAuditBridge.ai(null, collector), routed).finish(SignalType.ON_COMPLETE, 200);
+            await().atMost(Duration.ofSeconds(5)).until(() -> messages.size() == 2);
+            assertTrue(messages.get(1).contains("target=vendor-model"));
+            assertTrue(messages.get(1).contains("usageTotals="));
+            assertTrue(messages.get(1).contains("logicalModel=assistant modelTarget=target-b modelRoutingRevision=3"));
+            assertFalse(messages.get(1).contains("retryCount="));
+            AiRequestObservation observation = new AiRequestObservation(AgentInvocationAuditBridge.ai(null, collector), routed);
+            AiRequestObservation.Attempt primary = observation.startAttempt(routed, AiAttemptEvent.Kind.PRIMARY, "openai", "chat", false);
+            primary.status(429);
+            primary.firstUpstreamByte();
+            primary.finish(SignalType.ON_COMPLETE, null);
+            observation.startAttempt(routed, AiAttemptEvent.Kind.RETRY, "openai", "chat", false).status(200);
+            observation.finish(SignalType.ON_COMPLETE, 200);
+            await().atMost(Duration.ofSeconds(5)).until(() -> messages.size() == 5);
+            assertTrue(messages.get(2).matches(".*logicalModel=assistant modelTarget=target-b modelRoutingRevision=3 headersMs=\\d+ firstByteMs=\\d+ timestamp=\\S+$"));
+            assertFalse(messages.get(2).contains("retryCount="));
+            assertFalse(messages.get(3).contains("retryCount="));
+            assertTrue(messages.get(4).contains("logicalModel=assistant modelTarget=target-b modelRoutingRevision=3 retryCount=1 timestamp="));
+            assertTrue(messages.get(4).matches(".*" + TIMESTAMP_LABEL + "\\S+$"));
             assertTrue(messages.stream().noneMatch(message -> message.contains("Authorization") || message.contains("requestBody")));
         } finally {
             logger.detachAppender(appender);

@@ -17,11 +17,13 @@
 
 package org.apache.shenyu.admin.utils;
 
+import org.apache.shenyu.admin.exception.DiscoveryCredentialPlaceholderException;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -146,5 +148,37 @@ public final class DiscoveryPropsMaskerTest {
         assertFalse(DiscoveryPropsMasker.hasUnrestorablePlaceholder("{\"password\":42}", "{}"));
         assertFalse(DiscoveryPropsMasker.hasUnrestorablePlaceholder(null, "{}"));
         assertFalse(DiscoveryPropsMasker.hasUnrestorablePlaceholder("{\"password\":\"******\"}", "not-json"));
+    }
+
+    @Test
+    public void testRestoreOrRejectRestoresEveryPlaceholderOrFails() {
+        assertTrue(DiscoveryPropsMasker.propsEqual("{\"password\":\"pw\",\"token\":\"new\"}",
+                DiscoveryPropsMasker.restoreOrReject("{\"password\":\"******\",\"token\":\"new\"}", "{\"password\":\"pw\"}")));
+        assertEquals("{\"password\":\"******\"}", DiscoveryPropsMasker.restoreOrReject("{\"password\":\"******\"}", "{\"password\":\"******\"}"));
+        assertNull(DiscoveryPropsMasker.restoreOrReject(null, "{\"password\":\"pw\"}"));
+        for (String stored : new String[]{null, "not-json", "{}", "{\"token\":\"stored\"}"}) {
+            assertThrows(DiscoveryCredentialPlaceholderException.class,
+                () -> DiscoveryPropsMasker.restoreOrReject("{\"password\":\"******\",\"token\":\"******\"}", stored));
+        }
+    }
+
+    @Test
+    public void testMaskLeavesAnObjectOrAnArrayUnderACredentialKeyUnchanged() {
+        for (String props : new String[]{"{\"password\":{\"value\":\"secret\"},\"username\":\"nacos\"}",
+                "{\"digest\":[\"zk-user:zk-pass\"],\"username\":\"nacos\"}"}) {
+            assertEquals(props, DiscoveryPropsMasker.mask(props));
+        }
+    }
+
+    @Test
+    public void testContainsPlaceholderReadsPastAnObjectUnderACredentialKey() {
+        assertFalse(DiscoveryPropsMasker.containsPlaceholder("{\"password\":{\"value\":\"secret\"}}"));
+        assertTrue(DiscoveryPropsMasker.containsPlaceholder("{\"password\":{\"value\":\"secret\"},\"token\":\"******\"}"));
+    }
+
+    @Test
+    public void testHasUnrestorablePlaceholderReadsPastAnObjectUnderACredentialKey() {
+        assertFalse(DiscoveryPropsMasker.hasUnrestorablePlaceholder("{\"password\":{\"value\":\"secret\"}}", "{}"));
+        assertTrue(DiscoveryPropsMasker.hasUnrestorablePlaceholder("{\"password\":{\"value\":\"secret\"},\"token\":\"******\"}", "{}"));
     }
 }

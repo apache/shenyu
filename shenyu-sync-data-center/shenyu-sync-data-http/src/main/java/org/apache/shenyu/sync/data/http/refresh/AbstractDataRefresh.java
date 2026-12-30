@@ -21,6 +21,7 @@ import com.google.gson.JsonObject;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -45,6 +46,8 @@ public abstract class AbstractDataRefresh<T> implements DataRefresh {
      * logger.
      */
     private static final Logger LOG = LoggerFactory.getLogger(AbstractDataRefresh.class);
+
+    private final Object snapshotLock = new Object();
 
     /**
      * Convert json object.
@@ -71,19 +74,24 @@ public abstract class AbstractDataRefresh<T> implements DataRefresh {
 
     @Override
     public Boolean refresh(final JsonObject data) {
-        JsonObject jsonObject = convert(data);
+        final JsonObject jsonObject = convert(data);
         if (Objects.isNull(jsonObject)) {
             return false;
         }
 
-        boolean updated = false;
-        ConfigData<T> result = fromJson(jsonObject);
-        if (this.updateCacheIfNeed(result)) {
-            updated = true;
+        final ConfigData<T> result = fromJson(jsonObject);
+        DataRefreshFactory.decoded(jsonObject, result.getLastModifyTime());
+        // Keep the digest check and synchronous callbacks together so the next snapshot cannot overtake this one.
+        synchronized (snapshotLock) {
+            if (!updateCacheIfNeed(result)) {
+                DataRefreshFactory.observe(Signal.UNCHANGED, 0);
+                return false;
+            }
+            DataRefreshFactory.observe(Signal.ADVANCED, 0);
             refresh(result.getData());
+            DataRefreshFactory.observe(Signal.UPDATED, 0);
+            return true;
         }
-
-        return updated;
     }
 
     /**
@@ -95,8 +103,15 @@ public abstract class AbstractDataRefresh<T> implements DataRefresh {
     protected abstract boolean updateCacheIfNeed(ConfigData<T> result);
 
     /**
-     * If the MD5 values are different and the last update time of the old data is less than
-     * the last update time of the new data, the configuration cache is considered to have been changed.
+     * If the MD5 values are different, the configuration cache is considered to have been changed
+     * and is replaced by the new snapshot.
+     *
+     * <p>The last-modify timestamps of both snapshots come from the admin side (the gateway posts
+     * back the timestamp it previously received), so they are not compared here: with several admin
+     * instances or an admin clock step, a genuine update can carry an older timestamp, and rejecting
+     * it would keep the stale snapshot applied forever. Content equality is judged by md5 alone;
+     * admins sharing one database report the same md5 for the same content, so a flip-flop between
+     * snapshots can only appear for genuinely divergent admin views.
      *
      * @param newVal    the lasted config
      * @param groupEnum the group enum
@@ -113,12 +128,10 @@ public abstract class AbstractDataRefresh<T> implements DataRefresh {
                 LOG.info("Get the same config, the [{}] config cache will not be updated, md5:{}", groupEnum, oldVal.getMd5());
                 return oldVal;
             }
-            // must compare the last update time
-            if (oldVal.getLastModifyTime() >= newVal.getLastModifyTime()) {
-                LOG.info("Last update time earlier than the current configuration, the [{}] config cache will not be updated", groupEnum);
-                return oldVal;
-            }
-            LOG.info("update {} config: {}", groupEnum, newVal);
+            // the md5 already differs, so the content changed; both timestamps come from the
+            // admin side, and an older one (several admin instances, admin clock step) must
+            // not block the fresher content from being applied
+            LOG.info("update {} config with digest {}", groupEnum, newVal.getMd5());
             holder.result = true;
             return newVal;
         });

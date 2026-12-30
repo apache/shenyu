@@ -253,3 +253,4 @@ detector produces an unsupported or unknown value, never a reassuring zero.
 - [AI Proxy credential fallback](ai-proxy-credential-fallback.md)
 - [AI Proxy fallback targets](ai-proxy-fallback-targets.md)
 - [AI stream completion evidence](ai-stream-completion-evidence.md)
+- [Comparing AI routing policies on a fixed workload](ai-routing-evaluation.md)

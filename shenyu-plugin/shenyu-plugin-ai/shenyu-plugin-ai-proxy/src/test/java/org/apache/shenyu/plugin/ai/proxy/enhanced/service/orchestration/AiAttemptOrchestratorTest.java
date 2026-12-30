@@ -65,7 +65,7 @@ class AiAttemptOrchestratorTest {
     private static final String REQUEST_BODY = "{\"model\":\"gpt-4o-mini\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}";
 
     @Test
-    void testExpiredDeadlineBeforeFirstAttemptEmitsDeadlineEvent() {
+    void testExpiredDeadlineBeforeFirstAttemptDoesNotAllocateAnAttempt() {
         List<AiProxyAttemptEvent> events = new ArrayList<>();
         AiExchangePlanner planner = planner();
         AiCommonConfig primaryConfig = openAiConfig("primary-key");
@@ -80,11 +80,12 @@ class AiAttemptOrchestratorTest {
                 .expectErrorSatisfies(error -> {
                     assertTrue(error instanceof AiProxyException);
                     assertEquals(AiProxyException.Kind.TRANSPORT, ((AiProxyException) error).getKind());
+                    assertEquals("AI proxy request deadline exceeded before attempt", error.getMessage());
                 })
                 .verify();
 
-        assertEquals(List.of(AiProxyAttemptEvent.Reason.REQUEST_DEADLINE_EXCEEDED),
-                events.stream().map(AiProxyAttemptEvent::reason).toList());
+        assertTrue(events.isEmpty(), "there is no upstream attempt to attribute the deadline to");
+        assertEquals(0, state.lifecycle().nextAttemptIndex(), "expiry must not consume an attempt index");
     }
 
     @Test

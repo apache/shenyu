@@ -24,22 +24,25 @@ import java.util.Objects;
 /**
  * Complete partition identity for a semantic response index.
  *
- * <p>The verified exact-cache scope, route and vector-space values together
- * decide which indexed vectors may be compared. A lookup never crosses
- * partitions, and the redacted exact-cache scope keeps identity values out of
- * the generated {@code toString}.</p>
+ * <p>The verified exact-cache scope, route, vector-space values and request
+ * digest together decide which indexed vectors may be compared. A lookup never
+ * crosses partitions, and the redacted exact-cache scope keeps identity values
+ * out of the generated {@code toString}.</p>
  *
  * @param isolation verified exact-cache scope
  * @param route matched selector, rule, provider and effective model
  * @param vectorSpace embedding model, version and knowledge revision
+ * @param requestDigest digest of every answer-changing request dimension except
+ *                      the embedded user message
  */
 public record AiSemanticScope(AiResponseCacheScope isolation, AiSemanticRoute route,
-                              AiSemanticVectorSpace vectorSpace) {
+                              AiSemanticVectorSpace vectorSpace, String requestDigest) {
 
     public AiSemanticScope {
         Objects.requireNonNull(isolation, "isolation must not be null");
         Objects.requireNonNull(route, "route must not be null");
         Objects.requireNonNull(vectorSpace, "vectorSpace must not be null");
+        Objects.requireNonNull(requestDigest, "requestDigest must not be null");
     }
 
     @Override

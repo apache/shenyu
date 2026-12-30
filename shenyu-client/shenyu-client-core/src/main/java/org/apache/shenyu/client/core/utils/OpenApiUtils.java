@@ -19,12 +19,12 @@ package org.apache.shenyu.client.core.utils;
 
 import com.google.common.collect.ImmutableMap;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.tuple.Pair;
 import org.apache.shenyu.client.core.constant.ShenyuClientConstants;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.bind.annotation.ValueConstants;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Field;
@@ -128,31 +128,32 @@ public class OpenApiUtils {
      */
     public static List<Parameter> generateRequestDocParameters(final String path, final Method method) {
         List<Parameter> list = new ArrayList<>();
-        Pair<Boolean, Annotation[][]> query = isQuery(method);
-        if (query.getLeft()) {
-            for (Annotation[] annotations : query.getRight()) {
-                if (annotations.length > 0 && isQueryName(annotations[0].annotationType().getName(), QUERY_CLASSES)) {
-                    for (Annotation annotation : annotations) {
-                        String name = "";
-                        boolean required = false;
-                        if (StringUtils.equals(QUERY_CLASSES[0], annotation.annotationType().getName())) {
-                            RequestParam requestParam = (RequestParam) annotation;
-                            name = requestParam.value();
-                            required = requestParam.required();
-                        }
-                        if (StringUtils.equals(QUERY_CLASSES[1], annotation.annotationType().getName())) {
-                            RequestPart requestPart = (RequestPart) annotation;
-                            name = requestPart.value();
-                            required = requestPart.required();
-                        }
-                        Parameter parameter = new Parameter();
-                        parameter.setIn("query");
-                        parameter.setRequired(required);
-                        parameter.setName(name);
-                        parameter.setType("string");
-                        list.add(parameter);
-                    }
+        if (isQuery(method)) {
+            for (java.lang.reflect.Parameter methodParameter : method.getParameters()) {
+                Annotation annotation = findQueryAnnotation(methodParameter.getAnnotations());
+                if (Objects.isNull(annotation)) {
+                    continue;
                 }
+                String name = "";
+                boolean required = false;
+                if (StringUtils.equals(QUERY_CLASSES[0], annotation.annotationType().getName())) {
+                    RequestParam requestParam = (RequestParam) annotation;
+                    name = StringUtils.defaultIfEmpty(requestParam.name(), requestParam.value());
+                    required = requestParam.required() && ValueConstants.DEFAULT_NONE.equals(requestParam.defaultValue());
+                } else if (StringUtils.equals(QUERY_CLASSES[1], annotation.annotationType().getName())) {
+                    RequestPart requestPart = (RequestPart) annotation;
+                    name = StringUtils.defaultIfEmpty(requestPart.name(), requestPart.value());
+                    required = requestPart.required();
+                }
+                if (StringUtils.isEmpty(name) && methodParameter.isNamePresent()) {
+                    name = methodParameter.getName();
+                }
+                Parameter parameter = new Parameter();
+                parameter.setIn("query");
+                parameter.setRequired(required);
+                parameter.setName(name);
+                parameter.setType("string");
+                list.add(parameter);
             }
         }
         List<String> segments = UrlPathUtils.getSegments(path);
@@ -327,14 +328,23 @@ public class OpenApiUtils {
         return null;
     }
 
-    private static Pair<Boolean, Annotation[][]> isQuery(final Method method) {
+    private static boolean isQuery(final Method method) {
         Annotation[][] parameterAnnotations = method.getParameterAnnotations();
         for (Annotation[] parameterAnnotation : parameterAnnotations) {
-            if (parameterAnnotation.length > 0 && isQueryName(parameterAnnotation[0].annotationType().getName(), QUERY_CLASSES)) {
-                return Pair.of(true, parameterAnnotations);
+            if (Objects.nonNull(findQueryAnnotation(parameterAnnotation))) {
+                return true;
             }
         }
-        return Pair.of(false, null);
+        return false;
+    }
+
+    private static Annotation findQueryAnnotation(final Annotation[] annotations) {
+        for (Annotation annotation : annotations) {
+            if (isQueryName(annotation.annotationType().getName(), QUERY_CLASSES)) {
+                return annotation;
+            }
+        }
+        return null;
     }
 
     private static boolean isQueryName(final String name, final String[] names) {
@@ -638,15 +648,14 @@ public class OpenApiUtils {
             return parseGenericArrayType(responseType, (GenericArrayType) type, depth, typeVariableMap);
         } else if (type instanceof TypeVariable) {
             Type actualType = typeVariableMap.get(type);
-            if (Objects.nonNull(actualType)) {
-                return parseType(name, actualType, depth, typeVariableMap);
-            } else if (((TypeVariable<?>) type).getBounds().length > 0) {
-                Type upperBound = ((TypeVariable<?>) type).getBounds()[0];
-                return parseType(name, upperBound, depth, typeVariableMap);
-            } else {
+            if (Objects.isNull(actualType) && ((TypeVariable<?>) type).getBounds().length > 0) {
+                actualType = ((TypeVariable<?>) type).getBounds()[0];
+            }
+            if (Objects.isNull(actualType)) {
                 responseType.setType("object");
                 return responseType;
             }
+            return parseType(name, actualType, depth, resolving((TypeVariable<?>) type, typeVariableMap));
         } else if (type instanceof WildcardType) {
             responseType.setType("object");
             return responseType;
@@ -654,6 +663,22 @@ public class OpenApiUtils {
             responseType.setType("object");
             return responseType;
         }
+    }
+
+    /**
+     * The type variables as the parser knows them, with the given one bound to {@code Object} while the type it
+     * resolves to is parsed. A variable can resolve to itself, directly or through other variables, when the
+     * generic class which declares it is used inside itself, as the nodes of a hash map are. Each resolution
+     * starts the next one at the same depth, so such a cycle would only end when the stack is exhausted.
+     *
+     * @param variable the type variable which is being resolved
+     * @param typeVariableMap the type variables as the parser knows them
+     * @return the map to parse the resolved type with
+     */
+    private static Map<TypeVariable<?>, Type> resolving(final TypeVariable<?> variable, final Map<TypeVariable<?>, Type> typeVariableMap) {
+        Map<TypeVariable<?>, Type> resolving = new HashMap<>(typeVariableMap);
+        resolving.put(variable, Object.class);
+        return resolving;
     }
 
     private static ResponseType parseClass(final ResponseType responseType, final Class<?> clazz, final int depth, final Map<TypeVariable<?>, Type> typeVariableMap) {
@@ -756,13 +781,13 @@ public class OpenApiUtils {
             return schema;
         } else if (type instanceof TypeVariable) {
             Type actualType = typeVariableMap.get(type);
-            if (Objects.nonNull(actualType)) {
-                return parseSchema(actualType, depth, typeVariableMap);
-            } else if (((TypeVariable<?>) type).getBounds().length > 0) {
-                return parseSchema(((TypeVariable<?>) type).getBounds()[0], depth, typeVariableMap);
-            } else {
+            if (Objects.isNull(actualType) && ((TypeVariable<?>) type).getBounds().length > 0) {
+                actualType = ((TypeVariable<?>) type).getBounds()[0];
+            }
+            if (Objects.isNull(actualType)) {
                 return new Schema("object", null);
             }
+            return parseSchema(actualType, depth, resolving((TypeVariable<?>) type, typeVariableMap));
         } else {
             return new Schema("object", null);
         }

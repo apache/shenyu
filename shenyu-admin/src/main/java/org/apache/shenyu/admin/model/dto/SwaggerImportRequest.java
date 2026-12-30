@@ -20,6 +20,7 @@ package org.apache.shenyu.admin.model.dto;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
+import org.apache.shenyu.admin.utils.SwaggerImportLogSanitizer;
 
 /**
  * Swagger Import Request.
@@ -72,10 +73,9 @@ public class SwaggerImportRequest {
     @Override
     public String toString() {
         return "SwaggerImportRequest{"
-                + "swaggerUrl='" + swaggerUrl + '\''
-                + ", projectName='" + projectName + '\''
-                + ", projectDescription='" + projectDescription + '\''
-                + ", namespaceId='" + namespaceId + '\''
+                + "swaggerUrl='" + SwaggerImportLogSanitizer.redactUrl(swaggerUrl) + '\''
+                + ", projectName='" + SwaggerImportLogSanitizer.sanitizeText(projectName) + '\''
+                + ", namespaceId='" + SwaggerImportLogSanitizer.sanitizeText(namespaceId) + '\''
                 + '}';
     }
 } 

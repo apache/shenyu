@@ -114,10 +114,10 @@
             <if test="description != null">
                 description,
             </if>
-            <if test="date_created != null">
+            <if test="dateCreated != null">
                 date_created,
             </if>
-            <if test="date_updated != null">
+            <if test="dateUpdated != null">
                 date_updated,
             </if>
         </trim>
@@ -146,7 +146,7 @@
         SET date_created = #{dateCreated, jdbcType=TIMESTAMP},
         date_updated = #{dateUpdated, jdbcType=TIMESTAMP},
         name = #{name, jdbcType=VARCHAR},
-        description = #{description, jdbcType=VARCHAR},
+        description = #{description, jdbcType=VARCHAR}
         WHERE namespace_id = #{namespaceId, jdbcType=VARCHAR}
     </update>
 

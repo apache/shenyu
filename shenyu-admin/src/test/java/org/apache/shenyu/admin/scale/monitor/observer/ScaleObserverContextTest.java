@@ -17,9 +17,14 @@
 
 package org.apache.shenyu.admin.scale.monitor.observer;
 
+import org.apache.shenyu.admin.config.properties.DeploymentProperties;
 import org.apache.shenyu.admin.model.entity.ScaleRuleDO;
 import org.apache.shenyu.admin.scale.collector.PrometheusMetricsProvider;
 import org.apache.shenyu.admin.scale.collector.provider.MetricData;
+import org.apache.shenyu.admin.scale.config.PrometheusProperties;
+import org.apache.shenyu.admin.scale.config.ScaleProperties;
+import org.apache.shenyu.admin.scale.k8s.DeploymentPodDiscovery;
+import org.apache.shenyu.admin.scale.monitor.RuleSourceFreshnessGuard;
 import org.apache.shenyu.admin.scale.monitor.subject.MetricsMonitor;
 import org.apache.shenyu.admin.scale.monitor.subject.cache.ScaleRuleCache;
 import org.apache.shenyu.admin.scale.scaler.KubernetesScaler;
@@ -50,10 +55,19 @@ public final class ScaleObserverContextTest {
         final KubernetesScaler kubernetesScaler = mock(KubernetesScaler.class);
         final PrometheusMetricsProvider metricsProvider = mock(PrometheusMetricsProvider.class);
         final ScaleRuleCache scaleRuleCache = mock(ScaleRuleCache.class);
+        final ScaleProperties scaleProperties = new ScaleProperties();
+        scaleProperties.setEnabled(true);
+        scaleProperties.setStartupGraceMs(0L);
+        scaleProperties.setMaxMetricStalenessMs(0L);
         try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
             context.registerBean(KubernetesScaler.class, () -> kubernetesScaler);
             context.registerBean(PrometheusMetricsProvider.class, () -> metricsProvider);
+            context.registerBean(PrometheusProperties.class, PrometheusProperties::new);
             context.registerBean(ScaleRuleCache.class, () -> scaleRuleCache);
+            context.registerBean(ScaleProperties.class, () -> scaleProperties);
+            context.registerBean(DeploymentProperties.class, DeploymentProperties::new);
+            context.registerBean(DeploymentPodDiscovery.class);
+            context.registerBean(RuleSourceFreshnessGuard.class);
             context.registerBean(ScaleRuleEvaluator.class, ScaleRuleEvaluator::new);
             context.registerBean(MetricsMonitor.class);
             context.scan("org.apache.shenyu.admin.scale.monitor.observer");
@@ -72,7 +86,7 @@ public final class ScaleObserverContextTest {
                     .maximum("80")
                     .build();
             when(scaleRuleCache.getAllRules()).thenReturn(List.of(rule));
-            when(metricsProvider.getMetricData(METRIC_NAME)).thenReturn(new MetricData(METRIC_NAME, 81.0));
+            when(metricsProvider.getMetricData(METRIC_NAME)).thenReturn(new MetricData(METRIC_NAME, 81.0, null, false));
 
             context.getBean(MetricsMonitor.class).monitorMetrics();
 

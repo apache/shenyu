@@ -41,6 +41,16 @@ import java.util.List;
 public class DiagnosticsConfiguration {
 
     /**
+     * Creates the optional recorder.
+     *
+     * @return diagnostics owned by this gateway context
+     */
+    @Bean
+    public ConfigLifecycleEvidence configLifecycleEvidence() {
+        return new ConfigLifecycleEvidence();
+    }
+
+    /**
      * The shared redaction policy.
      *
      * @return the redactor
@@ -84,6 +94,8 @@ public class DiagnosticsConfiguration {
      * @param pluginInventoryCollector the plugin inventory collector
      * @param evidence                 optional Divide diagnostic store
      * @param certificateCatalog       optional TLS certificate catalog
+     * @param lifecycleEvidence        the recorder for this application context
+     * @param writer                   the archive writer
      * @return the bundle service
      */
     @Bean
@@ -91,13 +103,16 @@ public class DiagnosticsConfiguration {
                                                            final DiagnosticRedactor redactor,
                                                            final PluginInventoryCollector pluginInventoryCollector,
                                                            final ObjectProvider<DivideEligibilityEvidence> evidence,
-                                                           final ObjectProvider<TlsCertificateCatalog> certificateCatalog) {
+                                                           final ObjectProvider<TlsCertificateCatalog> certificateCatalog,
+                                                           final ConfigLifecycleEvidence lifecycleEvidence,
+                                                           final DiagnosticBundleWriter writer) {
         List<SectionCollector> collectors = List.of(
                 new RuntimeInfoCollector(),
                 pluginInventoryCollector,
                 new EffectiveConfigDigestCollector(redactor),
                 new DivideEligibilityCollector(evidence.getIfAvailable()),
-                new TlsCertificateCollector(certificateCatalog.getIfAvailable()));
-        return new DiagnosticBundleService(collectors, properties, diagnosticBundleWriter(properties));
+                new TlsCertificateCollector(certificateCatalog.getIfAvailable()),
+                new ConfigLifecycleCollector(lifecycleEvidence, redactor));
+        return new DiagnosticBundleService(collectors, properties, writer);
     }
 }

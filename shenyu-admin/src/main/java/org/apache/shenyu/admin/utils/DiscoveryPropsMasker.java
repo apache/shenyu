@@ -21,12 +21,14 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.shenyu.admin.exception.DiscoveryCredentialPlaceholderException;
 import org.apache.shenyu.common.utils.GsonUtils;
 
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -60,7 +62,7 @@ public final class DiscoveryPropsMasker {
     /**
      * Replace credential values with the mask placeholder for read responses.
      * Props without credentials or that cannot be parsed are returned unchanged.
-     * Non-string credential values (numbers, booleans) are left unchanged because
+     * Non-string credential values (numbers, booleans, objects, arrays) are left unchanged because
      * they never carry a credential and are not part of the masked contract.
      *
      * @param props the stored props JSON
@@ -76,8 +78,8 @@ public final class DiscoveryPropsMasker {
             if (!isCredentialKey(key)) {
                 continue;
             }
-            JsonPrimitive value = object.get(key).getAsJsonPrimitive();
-            if (!value.isString() || MASK_PLACEHOLDER.equals(value.getAsString())
+            JsonPrimitive value = credentialValue(object, key);
+            if (Objects.isNull(value) || !value.isString() || MASK_PLACEHOLDER.equals(value.getAsString())
                     || StringUtils.isBlank(value.getAsString())) {
                 continue;
             }
@@ -103,8 +105,8 @@ public final class DiscoveryPropsMasker {
             if (!isCredentialKey(key)) {
                 continue;
             }
-            JsonPrimitive value = object.get(key).getAsJsonPrimitive();
-            if (value.isString() && MASK_PLACEHOLDER.equals(value.getAsString())) {
+            JsonPrimitive value = credentialValue(object, key);
+            if (Objects.nonNull(value) && value.isString() && MASK_PLACEHOLDER.equals(value.getAsString())) {
                 return true;
             }
         }
@@ -130,8 +132,8 @@ public final class DiscoveryPropsMasker {
             if (!isCredentialKey(key)) {
                 continue;
             }
-            JsonPrimitive submittedValue = submitted.get(key).getAsJsonPrimitive();
-            if (!submittedValue.isString() || !MASK_PLACEHOLDER.equals(submittedValue.getAsString())) {
+            JsonPrimitive submittedValue = credentialValue(submitted, key);
+            if (Objects.isNull(submittedValue) || !submittedValue.isString() || !MASK_PLACEHOLDER.equals(submittedValue.getAsString())) {
                 continue;
             }
             if (!stored.has(key)) {
@@ -139,6 +141,20 @@ public final class DiscoveryPropsMasker {
             }
         }
         return false;
+    }
+
+    /**
+     * The value of a credential key when it is a primitive, or null when the key carries an object or an array.
+     * Gson answers {@link IllegalStateException} for {@code getAsJsonPrimitive()} on those, and they are not a
+     * credential of the masked contract.
+     *
+     * @param object the props object
+     * @param key the credential key
+     * @return the primitive value, or null
+     */
+    private static JsonPrimitive credentialValue(final JsonObject object, final String key) {
+        JsonElement value = object.get(key);
+        return value instanceof JsonPrimitive ? (JsonPrimitive) value : null;
     }
 
     /**
@@ -182,6 +198,22 @@ public final class DiscoveryPropsMasker {
             restored = true;
         }
         return restored ? submitted.toString() : null;
+    }
+
+    /**
+     * The props to store for an update: every submitted placeholder is replaced with the stored credential.
+     * A placeholder without a stored credential is rejected, so it cannot become the credential.
+     *
+     * @param submittedProps the props JSON submitted by the client
+     * @param storedProps the currently stored props JSON
+     * @return the props JSON to store
+     */
+    public static String restoreOrReject(final String submittedProps, final String storedProps) {
+        boolean nothingStored = Objects.isNull(parseObject(storedProps));
+        if (nothingStored && containsPlaceholder(submittedProps) || hasUnrestorablePlaceholder(submittedProps, storedProps)) {
+            throw new DiscoveryCredentialPlaceholderException();
+        }
+        return Optional.ofNullable(restore(submittedProps, storedProps)).orElse(submittedProps);
     }
 
     /**

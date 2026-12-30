@@ -25,6 +25,7 @@ import io.kubernetes.client.openapi.models.V1HTTPIngressPath;
 import io.kubernetes.client.openapi.models.V1Ingress;
 import io.kubernetes.client.openapi.models.V1IngressRule;
 import io.kubernetes.client.openapi.models.V1Service;
+import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.collections4.MapUtils;
 import org.apache.shenyu.k8s.common.IngressConstants;
 import org.apache.shenyu.k8s.common.ShenyuMemoryConfig;
@@ -101,7 +102,7 @@ public class IngressParser implements K8sResourceListParser<V1Ingress> {
             DubboIngressParser dubboIngressParser = new DubboIngressParser(serviceLister, endpointsLister);
             shenyuMemoryConfigList.add(dubboIngressParser.parse(ingress, coreV1Api));
         } else if (webSocketEnabled) {
-            WebSocketParser webSocketParser = new WebSocketParser(serviceLister, endpointsLister);
+            WebSocketParser webSocketParser = new WebSocketParser();
             shenyuMemoryConfigList.add(webSocketParser.parse(ingress, coreV1Api));
         } else if (grpcEnabled) {
             GrpcParser grpcParser = new GrpcParser(serviceLister, endpointsLister);
@@ -110,7 +111,7 @@ public class IngressParser implements K8sResourceListParser<V1Ingress> {
             SofaParser sofaParser = new SofaParser(serviceLister, endpointsLister);
             shenyuMemoryConfigList.add(sofaParser.parse(ingress, coreV1Api));
         } else {
-            DivideIngressParser divideIngressParser = new DivideIngressParser(serviceLister, endpointsLister);
+            DivideIngressParser divideIngressParser = new DivideIngressParser();
             shenyuMemoryConfigList.add(divideIngressParser.parse(ingress, coreV1Api));
         }
         return shenyuMemoryConfigList;
@@ -144,8 +145,13 @@ public class IngressParser implements K8sResourceListParser<V1Ingress> {
     }
 
     private void contextPathParse(final V1Ingress ingress, final List<ShenyuMemoryConfig> shenyuMemoryConfigList, final CoreV1Api coreV1Api) {
+        // an ingress without rules routes every request to its defaultBackend, so it has no path to strip
         List<V1IngressRule> rules = ingress.getSpec().getRules();
-        for (V1IngressRule rule : rules) {
+        for (V1IngressRule rule : CollectionUtils.emptyIfNull(rules)) {
+            // a rule may name a host without an http block; that rule has no path to strip
+            if (Objects.isNull(rule.getHttp())) {
+                continue;
+            }
             List<V1HTTPIngressPath> paths = rule.getHttp().getPaths();
             for (V1HTTPIngressPath path : paths) {
                 if ("Prefix".equals(path.getPathType())) {
@@ -163,5 +169,13 @@ public class IngressParser implements K8sResourceListParser<V1Ingress> {
      */
     public Lister<V1Endpoints> getEndpointsLister() {
         return endpointsLister;
+    }
+
+    /**
+     * get serviceLister.
+     * @return serviceLister
+     */
+    public Lister<V1Service> getServiceLister() {
+        return serviceLister;
     }
 }

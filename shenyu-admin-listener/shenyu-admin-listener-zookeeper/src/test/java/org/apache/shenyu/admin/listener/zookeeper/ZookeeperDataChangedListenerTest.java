@@ -106,7 +106,7 @@ public final class ZookeeperDataChangedListenerTest {
 
         when(zkClient.isExist(appAuthPath)).thenReturn(true);
         zookeeperDataChangedListener.onAppAuthChanged(ImmutableList.of(appAuthData), DataEventTypeEnum.DELETE);
-        verify(zkClient, times(1)).delete(appAuthPath);
+        verify(zkClient, times(1)).deleteKeepingChildren(appAuthPath);
     }
 
     /**
@@ -143,7 +143,7 @@ public final class ZookeeperDataChangedListenerTest {
 
         when(zkClient.isExist(metaDataPath)).thenReturn(true);
         zookeeperDataChangedListener.onMetaDataChanged(ImmutableList.of(metaData), DataEventTypeEnum.DELETE);
-        verify(zkClient, times(1)).delete(metaDataPath);
+        verify(zkClient, times(1)).deleteKeepingChildren(metaDataPath);
     }
 
     /**
@@ -239,7 +239,7 @@ public final class ZookeeperDataChangedListenerTest {
 
         when(zkClient.isExist(selectorRealPath)).thenReturn(true);
         zookeeperDataChangedListener.onSelectorChanged(ImmutableList.of(selectorData), DataEventTypeEnum.DELETE);
-        verify(zkClient, times(1)).delete(selectorRealPath);
+        verify(zkClient, times(1)).deleteKeepingChildren(selectorRealPath);
     }
 
     /**
@@ -314,7 +314,7 @@ public final class ZookeeperDataChangedListenerTest {
 
         when(zkClient.isExist(ruleRealPath)).thenReturn(true);
         zookeeperDataChangedListener.onRuleChanged(ImmutableList.of(ruleData), DataEventTypeEnum.DELETE);
-        verify(zkClient, times(1)).delete(ruleRealPath);
+        verify(zkClient, times(1)).deleteKeepingChildren(ruleRealPath);
     }
 
 }

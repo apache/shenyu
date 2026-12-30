@@ -181,6 +181,7 @@ public final class AiSemanticIndex {
         append(canonical, scope.vectorSpace().embeddingModel());
         append(canonical, scope.vectorSpace().embeddingVersion());
         append(canonical, scope.vectorSpace().knowledgeRevision());
+        append(canonical, scope.requestDigest());
         try {
             byte[] digest = MessageDigest.getInstance(HASH_ALGORITHM)
                     .digest(canonical.toString().getBytes(StandardCharsets.UTF_8));

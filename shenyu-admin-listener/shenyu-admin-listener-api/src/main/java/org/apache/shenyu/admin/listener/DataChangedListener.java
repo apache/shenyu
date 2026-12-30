@@ -106,6 +106,17 @@ public interface DataChangedListener {
     }
 
     /**
+     * Invoke this method when meta data was received for a known namespace.
+     *
+     * @param changed changed data
+     * @param eventType event type
+     * @param namespaceId namespace id
+     */
+    default void onMetaDataChanged(List<MetaData> changed, DataEventTypeEnum eventType, String namespaceId) {
+        onMetaDataChanged(changed, eventType);
+    }
+
+    /**
      * invoke this method when Rule was received.
      *
      * @param changed   the changed

@@ -32,7 +32,6 @@ import org.apache.shenyu.plugin.logging.kafka.config.KafkaLogCollectConfig;
 
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 
@@ -71,6 +70,12 @@ public class LoggingKafkaPluginDataHandler extends AbstractLogPluginDataHandler<
     protected void doRefreshConfig(final KafkaLogCollectConfig.KafkaLogConfig globalLogConfig) {
         KafkaLogCollectConfig.INSTANCE.setKafkaLogConfig(globalLogConfig);
         KAFKA_LOG_COLLECT_CLIENT.initClient(globalLogConfig);
+        // the selectors without a topic use the one of the plugin. The map holds the selectors of all logging plugins
+        getSelectApiConfigMap().forEach((selectorId, config) -> {
+            if (config instanceof KafkaLogCollectConfig.LogApiConfig && StringUtils.isBlank(config.getTopic())) {
+                KafkaClientCache.getInstance().initKafkaClient(selectorId, (KafkaLogCollectConfig.LogApiConfig) config);
+            }
+        });
     }
 
     @Override
@@ -90,15 +95,12 @@ public class LoggingKafkaPluginDataHandler extends AbstractLogPluginDataHandler<
     @Override
     public void handlerSelector(final SelectorData selectorData) {
         Map<String, Object> kafkaJsonMap = GsonUtils.getInstance().convertToMap(selectorData.getHandle());
-        if (Objects.isNull(kafkaJsonMap)) {
-            return;
-        }
-        Object hostObj = kafkaJsonMap.get("bootstrapServer");
+        Object hostObj = Objects.isNull(kafkaJsonMap) ? null : kafkaJsonMap.get("bootstrapServer");
         if (Objects.isNull(hostObj) || !(hostObj instanceof String) || ((String) hostObj).trim().isEmpty()) {
+            // a cleared handle must drop the stale selector override, so sampling and the topic fall back to the global config.
+            // The collector mode is left as removeSelector leaves it: switching it back would strand logs already queued per selector
             KafkaClientCache.getInstance().invalidate(selectorData.getId());
-            Optional.ofNullable(KafkaClientCache.getInstance().getClientCache())
-                    .filter(Map::isEmpty)
-                    .ifPresent(map -> MULTI_CLIENT.set(false));
+            getSelectApiConfigMap().remove(selectorData.getId());
             return;
         }
         KafkaLogCollectConfig.LogApiConfig nConfig = GsonUtils.getInstance().fromJson(selectorData.getHandle(), KafkaLogCollectConfig.LogApiConfig.class);

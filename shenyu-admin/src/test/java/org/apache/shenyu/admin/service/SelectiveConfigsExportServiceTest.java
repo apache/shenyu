@@ -177,6 +177,21 @@ public class SelectiveConfigsExportServiceTest {
     }
 
     @Test
+    public void testUpstreamIsExportedWithTheProtocolThatTheRegistrationStores() {
+        quotaSelection(1, 0);
+        // A client registration stores the protocol with its separator, see ShenyuClientConstants.HTTP
+        registeredUpstream("ws://");
+        assertEquals("Only HTTP/HTTPS upstreams in the source namespace are supported",
+                assertThrows(ShenyuException.class, () -> service.export(request(List.of("orders")))).getMessage());
+        registeredUpstream("http://");
+
+        List<ZipUtil.ZipItem> sections = sections(service.export(request(List.of("orders"))));
+
+        assertTrue(sections.stream().filter(item -> ExportImportConstants.DISCOVERY_UPSTREAM_JSON.equals(item.getItemName()))
+                .anyMatch(item -> item.getItemData().contains("\"protocol\":\"http://\"")));
+    }
+
+    @Test
     public void testUncompressedUtf8BytesAtAndAboveTenMiBBudget() {
         NamespacePluginVO namespacePlugin = quotaSelection(1, 1);
         namespacePlugin.setConfig("{\"note\":\"中\"}");
@@ -252,11 +267,15 @@ public class SelectiveConfigsExportServiceTest {
         relation.setPluginName("divide");
         relation.setDiscoveryHandlerId("handler");
         when(relMapper.selectByDiscoveryHandlerIds(List.of("handler"))).thenReturn(List.of(relation));
+        registeredUpstream("http");
+    }
+
+    private void registeredUpstream(final String protocol) {
         DiscoveryUpstreamDO upstream = new DiscoveryUpstreamDO();
         upstream.setId("upstream");
         upstream.setDiscoveryHandlerId("handler");
         upstream.setNamespaceId("source");
-        upstream.setProtocol("http");
+        upstream.setProtocol(protocol);
         upstream.setUpstreamUrl("127.0.0.1:8080");
         upstream.setWeight(50);
         when(upstreamMapper.selectByDiscoveryHandlerId("handler")).thenReturn(List.of(upstream));

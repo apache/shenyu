@@ -26,6 +26,7 @@ import org.apache.shenyu.admin.config.properties.WebsocketSyncProperties;
 import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.NamespaceConfigRevision;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -133,6 +134,9 @@ public class WebsocketConfiguratorTest {
         HandshakeRequest request = mock(HandshakeRequest.class);
         when(request.getHeaders()).thenReturn(Collections.singletonMap(Constants.X_SHENYU_SYNC_TOKEN, List.of("websocket-sync-token")));
         HttpSession httpSession = mock(HttpSession.class);
+        when(httpSession.getAttribute(WebsocketListener.CLIENT_IP_NAME)).thenReturn("192.168.1.1");
+        when(httpSession.getAttribute(Constants.CLIENT_PORT_NAME)).thenReturn("8080");
+        when(httpSession.getAttribute(Constants.SHENYU_NAMESPACE_ID)).thenReturn("ns-123");
         when(request.getHttpSession()).thenReturn(httpSession);
 
         HandshakeResponse response = mock(HandshakeResponse.class);
@@ -141,9 +145,9 @@ public class WebsocketConfiguratorTest {
         verify(httpSession).getAttribute(WebsocketListener.CLIENT_IP_NAME);
         verify(httpSession).getAttribute(Constants.CLIENT_PORT_NAME);
         verify(httpSession).getAttribute(Constants.SHENYU_NAMESPACE_ID);
-        assertTrue(userProperties.containsKey(WebsocketListener.CLIENT_IP_NAME));
-        assertTrue(userProperties.containsKey(Constants.CLIENT_PORT_NAME));
-        assertTrue(userProperties.containsKey(Constants.SHENYU_NAMESPACE_ID));
+        assertEquals("192.168.1.1", userProperties.get(WebsocketListener.CLIENT_IP_NAME));
+        assertEquals("8080", userProperties.get(Constants.CLIENT_PORT_NAME));
+        assertEquals("ns-123", userProperties.get(Constants.SHENYU_NAMESPACE_ID));
     }
 
     @Test
@@ -156,14 +160,39 @@ public class WebsocketConfiguratorTest {
 
         HandshakeRequest request = mock(HandshakeRequest.class);
         when(request.getHeaders()).thenReturn(Collections.singletonMap(Constants.X_SHENYU_SYNC_TOKEN, List.of("websocket-sync-token")));
-        when(request.getHttpSession()).thenReturn(mock(HttpSession.class));
+        HttpSession httpSession = mock(HttpSession.class);
+        when(httpSession.getAttribute(WebsocketListener.CLIENT_IP_NAME)).thenReturn("192.168.1.1");
+        when(httpSession.getAttribute(Constants.CLIENT_PORT_NAME)).thenReturn("8080");
+        when(httpSession.getAttribute(Constants.SHENYU_NAMESPACE_ID)).thenReturn("ns-123");
+        when(request.getHttpSession()).thenReturn(httpSession);
 
         HandshakeResponse response = mock(HandshakeResponse.class);
         websocketConfigurator.modifyHandshake(sec, request, response);
 
-        assertTrue(userProperties.containsKey(WebsocketListener.CLIENT_IP_NAME));
-        assertTrue(userProperties.containsKey(Constants.CLIENT_PORT_NAME));
-        assertTrue(userProperties.containsKey(Constants.SHENYU_NAMESPACE_ID));
+        assertEquals("192.168.1.1", userProperties.get(WebsocketListener.CLIENT_IP_NAME));
+        assertEquals("8080", userProperties.get(Constants.CLIENT_PORT_NAME));
+        assertEquals("ns-123", userProperties.get(Constants.SHENYU_NAMESPACE_ID));
+    }
+
+    @Test
+    void testModifyHandshakeFallsBackToHeadersAndSkipsNullSessionAttributes() {
+        websocketSyncProperties.setToken("websocket-sync-token");
+        ServerEndpointConfig sec = mock(ServerEndpointConfig.class);
+        Map<String, Object> userProperties = new HashMap<>();
+        when(sec.getUserProperties()).thenReturn(userProperties);
+        Map<String, List<String>> headers = new HashMap<>();
+        headers.put(Constants.X_SHENYU_SYNC_TOKEN, List.of("websocket-sync-token"));
+        headers.put(Constants.SHENYU_NAMESPACE_ID, List.of("ns-from-header"));
+        headers.put(Constants.CLIENT_PORT_NAME, List.of("9195"));
+        HandshakeRequest request = mock(HandshakeRequest.class);
+        when(request.getHeaders()).thenReturn(headers);
+        when(request.getHttpSession()).thenReturn(mock(HttpSession.class));
+
+        websocketConfigurator.modifyHandshake(sec, request, mock(HandshakeResponse.class));
+
+        assertFalse(userProperties.containsKey(WebsocketListener.CLIENT_IP_NAME));
+        assertEquals("9195", userProperties.get(Constants.CLIENT_PORT_NAME));
+        assertEquals("ns-from-header", userProperties.get(Constants.SHENYU_NAMESPACE_ID));
     }
 
     @Test
@@ -208,14 +237,16 @@ public class WebsocketConfiguratorTest {
         when(sec.getUserProperties()).thenReturn(userProperties);
         HandshakeRequest request = mock(HandshakeRequest.class);
         // no shared sync token at all: the validated scoped handshake alone must be sufficient
-        when(request.getHeaders()).thenReturn(Collections.singletonMap(Constants.X_ACCESS_TOKEN, List.of("valid-token")));
+        when(request.getHeaders()).thenReturn(Map.of(Constants.X_ACCESS_TOKEN, List.of("valid-token"),
+                NamespaceConfigRevision.TARGET_HEADER, List.of("blue")));
         HttpSession httpSession = mock(HttpSession.class);
         when(request.getHttpSession()).thenReturn(httpSession);
         when(httpSession.getAttribute(Constants.SHENYU_NAMESPACE_ID)).thenReturn("ns-123");
 
         websocketConfigurator.modifyHandshake(sec, request, mock(HandshakeResponse.class));
 
-        assertTrue(userProperties.containsKey(Constants.SHENYU_NAMESPACE_ID));
+        assertEquals("ns-123", userProperties.get(Constants.SHENYU_NAMESPACE_ID));
+        assertEquals("blue", userProperties.get(NamespaceConfigRevision.TARGET_HEADER));
     }
 
     @Test

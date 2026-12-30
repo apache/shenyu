@@ -89,6 +89,14 @@ public final class AiProxyException extends RuntimeException {
          * part of the address the gateway has to send, so an unusable one is an unusable
          * destination.</p>
          */
-        LOCAL_DESTINATION_REJECTION
+        LOCAL_DESTINATION_REJECTION,
+        /**
+         * The caller lacks a verified tenant identity or a grant for this model.
+         */
+        ACCESS_DENIED,
+        /**
+         * No eligible model target is available for this request.
+         */
+        ROUTE_UNAVAILABLE
     }
 }

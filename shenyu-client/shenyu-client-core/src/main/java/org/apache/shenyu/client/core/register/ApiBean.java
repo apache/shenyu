@@ -35,7 +35,19 @@ import java.util.stream.Collectors;
  * An API bean maps a collection of API pairs whose information comes from a class.
  */
 public class ApiBean {
-    
+
+    /**
+     * Name of the property that carries the register switch.<br>
+     * Annotation processors write it and the metadata registrar reads it, so both sides have to share this name.
+     */
+    public static final String ENABLED_PROPERTY = "enabled";
+
+    /**
+     * The name processors wrote the register switch under before {@link #ENABLED_PROPERTY}.<br>
+     * The metadata registrar reads it only when the flag is absent under the current name.
+     */
+    public static final String LEGACY_ENABLED_PROPERTY = "enable";
+
     /**
      * client name.<br>
      * In general, it refers to the client type (RPC type), and users distinguish between multiple clients.

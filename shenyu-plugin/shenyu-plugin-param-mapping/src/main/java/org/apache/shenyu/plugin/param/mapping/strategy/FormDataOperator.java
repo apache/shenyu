@@ -95,7 +95,7 @@ public class FormDataOperator implements Operator {
     public void operation(final DocumentContext context, final ParamMappingRuleHandle paramMappingRuleHandle) {
         if (!CollectionUtils.isEmpty(paramMappingRuleHandle.getAddParameterKeys())) {
             paramMappingRuleHandle.getAddParameterKeys().forEach(
-                    info -> context.put(info.getPath(), info.getKey(), Collections.singletonList(info.getValue())));
+                    info -> Operator.applyIfPathExists(() -> context.put(info.getPath(), info.getKey(), Collections.singletonList(info.getValue()))));
         }
     }
 

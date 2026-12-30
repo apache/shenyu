@@ -17,7 +17,10 @@ param(
     [int[]]$Sizes = @(100, 1000, 10000),
     [ValidateRange(1, 100)][int]$Samples = 3,
     [ValidateRange(1, 100000)][int]$Requests = 400,
-    [ValidateRange(1, 100000)][int]$Rate = 100
+    [ValidateRange(1, 100000)][int]$Rate = 100,
+    [switch]$MixedConditions,
+    [ValidateSet('exact', 'prefix', 'regex', 'pathPattern', IgnoreCase = $false)]
+    [string]$UriMode = 'exact'
 )
 $ErrorActionPreference = 'Stop'
 if ($Sizes | Where-Object { $_ -lt 2 -or $_ -gt 10000 }) { throw 'Each rule count must be between 2 and 10000' }
@@ -38,7 +41,7 @@ $logback = Join-Path $run 'logback.xml'
 
 function Start-Fixture([string]$Name, [string[]]$ModeArgs) {
     $arguments = @('-Xms256m', '-Xmx256m', '-XX:ActiveProcessorCount=8', "-Dlogback.configurationFile=$logback",
-        '-cp', $fixtureClasspath, 'org.apache.shenyu.benchmark.DivideGatewayBenchmark') + $ModeArgs
+        "-Dbenchmark.uriMode=$UriMode", "-Dbenchmark.mixedConditions=$($MixedConditions.IsPresent)", '-cp', $fixtureClasspath, 'org.apache.shenyu.benchmark.DivideGatewayBenchmark') + $ModeArgs
     $argumentFile = Join-Path $run ($Name + '.args')
     [IO.File]::WriteAllLines($argumentFile, @($arguments | ForEach-Object { '"' + $_.Replace('\', '/').Replace('"', '\"') + '"' }))
     $options = @{
@@ -74,6 +77,8 @@ function Measure-Fixture([string]$Name, [int]$Port, [int]$Rules) {
     if ($data.successes -ne $Requests -or $data.errors -ne 0) { throw "$Name contains failed or wrongly routed requests" }
     [pscustomobject]@{
         scenario = $Name
+        mixed_conditions = $MixedConditions.IsPresent
+        uri_mode = $UriMode
         rules = $Rules
         requests = $data.requests
         errors = $data.errors
@@ -92,6 +97,8 @@ $environment = @(
     "OS: $([System.Environment]::OSVersion.VersionString)",
     "Host logical processors: $([System.Environment]::ProcessorCount)",
     'JVM: -Xms256m -Xmx256m -XX:ActiveProcessorCount=8',
+    "Rule URI mode: $UriMode",
+    "Mixed header and query conditions: $($MixedConditions.IsPresent)",
     "Configured rules: $($Sizes -join ', '); rate: $Rate; requests per sample: $Requests; samples: $Samples",
     'Generator, gateway and one upstream are separate processes on the same loopback host; upstream delay 2 ms.'
 )

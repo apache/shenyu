@@ -1,3 +1,20 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one or more
+contributor license agreements. See the NOTICE file distributed with
+this work for additional information regarding copyright ownership.
+The ASF licenses this file to You under the Apache License, Version 2.0
+(the "License"); you may not use this file except in compliance with
+the License. You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
 # Agent invocation audit
 
 Agent Gateway and AI Proxy can emit metadata-only invocation audit events when `shenyu.plugins.agent.audit.enabled=true`.
@@ -23,6 +40,22 @@ Trusted tenant and subject are included when a server-side identity adapter reso
 Target is optional metadata. The bridge omits caller-supplied targets that are blank, longer than 256 characters, padded with whitespace, or contain control characters. It preserves the logical rejection record and its trusted identity, outcome and status; it does not truncate an invalid target into another tool name. Valid targets remain unchanged, and direct audit-event builders retain strict metadata validation.
 
 Policy version identifies the admission contract (`tool-grant-intersection-v1`, `agent-ai-admission-v1`, `key-auth-admission-v1` or `agent-rule-admission-v1`), not a revision of an external identity provider's policy. Configuration version is the captured node-local Agent Gateway rule generation. Standalone AI Proxy and rejected invalid configuration have no such generation and explicitly report `unknown`; no fingerprint of credential-bearing configuration is emitted.
+
+## Request budget facts
+
+A logical record and an attempt record may carry the request budget the execution ran under: `timeoutBudgetMs` for the effective request budget and `remainingBudgetMs` for what was left of it.
+
+The effective budget belongs to the logical request. It is published once, where the layer that owns the deadline establishes it, and it is never reset when an attempt starts. A later publication cannot narrow a budget that an already running attempt was admitted against.
+
+The remaining budget is observed at the admission decision that admitted the attempt. An attempt record therefore reports the budget it was actually admitted against, and a logical record reports the remaining budget of the most recent decision. The value belongs to the attempt the decision admits: it is consumed by that attempt and is never carried over to a later one, so an attempt that starts without a new decision reports no remaining budget instead of inheriting a consumed one. An attempt that failed or was cancelled after its admission still reports the budget it was admitted against, because the admission already happened.
+
+A budget that was never observed stays absent rather than being reported as zero. A remaining budget of zero is a real fact that means the deadline had passed, and it is reported as such.
+
+## Fallback transition facts
+
+An attempt record that actually started a fallback carries the transition it began: the provider and the resolved model of the failed target, the provider and the resolved model of the fallback target, and a bounded reason (`UPSTREAM_STATUS`, `UPSTREAM_TRANSPORT` or `CREDENTIAL_FAILURE`). The failed attempt itself carries no transition facts, because its record is published before the fallback decision is made; the failed attempt and the fallback attempt are adjacent in the one-based attempt sequence and share the request id. A fallback that is suppressed, whose target cannot be prepared, or that never starts creates no attempt record and therefore no transition facts. Logical records and MCP records never carry transition facts.
+
+The provider and the model are reported only when the gateway actually resolved them. An unresolved model stays absent instead of being replaced by a placeholder. The reason is bounded to the three values above so that consumers do not depend on upstream error text.
 
 ## Outcomes
 

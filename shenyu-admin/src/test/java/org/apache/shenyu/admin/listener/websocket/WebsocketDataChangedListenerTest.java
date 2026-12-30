@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.shenyu.admin.service.NamespaceRevisionAssignmentService;
 import org.apache.shenyu.admin.config.WebSocketSyncConfiguration;
 import org.apache.shenyu.admin.config.properties.WebsocketSyncProperties;
 import org.apache.shenyu.common.constant.Constants;
@@ -55,6 +56,8 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.mock;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -93,6 +96,27 @@ public final class WebsocketDataChangedListenerTest {
     /**
      * test PluginData.
      */
+    @Test
+    void excludesOnlyEnrolledRewriteRowsFromIncrementalAndFullSnapshots() {
+        NamespaceRevisionAssignmentService assignments = mock(NamespaceRevisionAssignmentService.class);
+        when(assignments.isRevisionManaged("enrolled")).thenReturn(true);
+        websocketDataChangedListener.setRevisionAssignments(assignments);
+        SelectorData draft = SelectorData.builder().id("draft-selector").pluginName("rewrite").namespaceId("enrolled").build();
+        SelectorData live = SelectorData.builder().id("ordinary-selector").pluginName("divide").namespaceId("enrolled").build();
+        RuleData draftRule = new RuleData().setId("draft-rule").setNamespaceId("enrolled").setPluginName("rewrite").setHandle("draft-content");
+        RuleData other = new RuleData().setId("ordinary-rule").setNamespaceId("ordinary").setPluginName("rewrite");
+        try (MockedStatic<WebsocketCollector> collector = mockStatic(WebsocketCollector.class)) {
+            websocketDataChangedListener.onSelectorChanged(List.of(draft, live), DataEventTypeEnum.UPDATE);
+            collector.verify(() -> WebsocketCollector.sendConfiguration(eq("enrolled"), argThat(frame -> frame.getData().equals(List.of(live))), eq(DataEventTypeEnum.UPDATE)));
+            websocketDataChangedListener.onRuleChanged(List.of(draftRule, other), DataEventTypeEnum.UPDATE);
+            collector.verify(() -> WebsocketCollector.sendConfiguration(eq("ordinary"), argThat(frame -> frame.getData().equals(List.of(other))), eq(DataEventTypeEnum.UPDATE)));
+            collector.verify(() -> WebsocketCollector.sendConfiguration(eq("enrolled"), any(), eq(DataEventTypeEnum.UPDATE)), org.mockito.Mockito.times(1));
+            websocketDataChangedListener.onRuleChanged(List.of(draftRule), DataEventTypeEnum.REFRESH, "enrolled");
+            collector.verify(() -> WebsocketCollector.send(eq("enrolled"), argThat(frame -> frame.contains("\"fullSnapshot\":true")
+                    && frame.contains("\"data\":[]") && !frame.contains("draft-content")), eq(DataEventTypeEnum.REFRESH)));
+        }
+    }
+
     @Test
     public void testOnPluginChanged() {
         String message = "{\"groupType\":\"PLUGIN\",\"eventType\":\"UPDATE\",\"data\":[{\"config\":\"{\\\\\\\"model\\\\\\\":\\\\\\\"black\\\\\\\"}\","
@@ -207,6 +231,21 @@ public final class WebsocketDataChangedListenerTest {
     }
 
     /**
+     * test an empty metadata list of a namespace is sent as a plain empty frame, not as a namespace snapshot.
+     */
+    @Test
+    public void testOnMetaDataChangedSendsAnEmptyNamespaceFrame() {
+        String namespaceId = "namespace-id";
+        try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
+            websocketDataChangedListener.onMetaDataChanged(Collections.emptyList(), DataEventTypeEnum.REFRESH, namespaceId);
+            websocketDataChangedListener.onMetaDataChanged(Collections.emptyList(), DataEventTypeEnum.MYSELF, namespaceId);
+            verifyEmptySnapshot(mockedStatic, namespaceId, "META_DATA", DataEventTypeEnum.REFRESH);
+            verifyEmptySnapshot(mockedStatic, namespaceId, "META_DATA", DataEventTypeEnum.MYSELF);
+            mockedStatic.verify(() -> WebsocketCollector.send(anyString(), anyString(), any()), never());
+        }
+    }
+
+    /**
      * test empty namespace snapshots.
      */
     @Test
@@ -281,6 +320,25 @@ public final class WebsocketDataChangedListenerTest {
                 argThat(actualData -> dataEquals(message, actualData)),
                 eq(DataEventTypeEnum.CREATE)
             ));
+        }
+    }
+
+    /**
+     * test a non-empty metadata list of a namespace keeps the legacy frame, since gateways have no metadata snapshot handler.
+     */
+    @Test
+    public void testOnMetaDataChangedSendsANonEmptyNamespaceListAsALegacyFrame() {
+        String message = "{\"groupType\":\"META_DATA\",\"eventType\":\"REFRESH\",\"data\":[{\"appName\":\"axiba\","
+                + "\"path\":\"/test/execute\",\"rpcType\":\"http\",\"serviceName\":\"execute\",\"methodName\":"
+                + "\"execute\",\"parameterTypes\":\"int\",\"rpcExt\":\"{}\",\"enabled\":true,\"namespaceId\":\"649330b6-c2d7-4edc-be8e-8a54df9eb385\"}],\"fullSnapshot\":false}";
+        try (MockedStatic<WebsocketCollector> mockedStatic = mockStatic(WebsocketCollector.class)) {
+            websocketDataChangedListener.onMetaDataChanged(metaDataList, DataEventTypeEnum.REFRESH, Constants.SYS_DEFAULT_NAMESPACE_ID);
+            mockedStatic.verify(() -> WebsocketCollector.sendConfiguration(
+                eq(Constants.SYS_DEFAULT_NAMESPACE_ID),
+                argThat(actualData -> dataEquals(message, actualData)),
+                eq(DataEventTypeEnum.REFRESH)
+            ));
+            mockedStatic.verify(() -> WebsocketCollector.send(anyString(), anyString(), any()), never());
         }
     }
 

@@ -151,6 +151,61 @@ class AiProxyApiKeyCacheTest {
     }
 
     @Test
+    void rotatingTheSameMappingRevokesOnlyItsPreviousKey() {
+        AiProxyApiKeyCache cache = AiProxyApiKeyCache.getInstance();
+        ProxyApiKeyData previous = mapping("selector-a", "id", "first", true);
+        ProxyApiKeyData other = mapping("selector-b", "id", "first", true);
+        ProxyApiKeyData rotated = mapping("selector-a", "id", "second", true);
+        cache.cache(previous);
+        cache.cache(other);
+        cache.cache(rotated);
+        Assertions.assertNull(cache.getValidatedMapping("selector-a", "first"));
+        cache.remove(previous);
+        Assertions.assertSame(rotated, cache.getValidatedMapping("selector-a", "second"));
+        cache.cache(mapping("selector-a", "id", "second", false));
+        Assertions.assertNull(cache.getValidatedMapping("selector-a", "second"));
+        Assertions.assertSame(other, cache.getValidatedMapping("selector-b", "first"));
+    }
+
+    @Test
+    void legacyEvictionByKeyAlsoRemovesTheReverseIndex() {
+        AiProxyApiKeyCache cache = AiProxyApiKeyCache.getInstance();
+        cache.cache(mapping("selector", "initial-id", "key", true));
+        cache.remove(mapping("selector", null, "key", false));
+        Assertions.assertEquals(0, cache.size());
+        ProxyApiKeyData replacement = mapping("selector", "new-id", "key", true);
+        cache.cache(replacement);
+        cache.cache(mapping("selector", "initial-id", "rotated", true));
+        Assertions.assertSame(replacement, cache.getValidatedMapping("selector", "key"));
+    }
+
+    @Test
+    void aDisabledUpdateCanAlsoChangeTheProxyKey() {
+        AiProxyApiKeyCache cache = AiProxyApiKeyCache.getInstance();
+        cache.cache(mapping("selector", "id", "first", true));
+        cache.cache(mapping("selector", "id", "second", false));
+        Assertions.assertNull(cache.getValidatedMapping("selector", "first"));
+        Assertions.assertNull(cache.getValidatedMapping("selector", "second"));
+    }
+
+    @Test
+    void reusingAKeyForAnotherMappingSurvivesThePriorOwnersRemovalAndRotation() {
+        AiProxyApiKeyCache cache = AiProxyApiKeyCache.getInstance();
+        ProxyApiKeyData previous = mapping("selector", "old-id", "shared", true);
+        ProxyApiKeyData replacement = mapping("selector", "new-id", "shared", true);
+        cache.cache(previous);
+        cache.cache(replacement);
+        cache.remove(previous);
+        cache.cache(mapping("selector", "old-id", "rotated", true));
+        Assertions.assertSame(replacement, cache.getValidatedMapping("selector", "shared"));
+        Assertions.assertEquals(2, cache.size());
+    }
+
+    private static ProxyApiKeyData mapping(final String selector, final String id, final String key, final boolean enabled) {
+        return ProxyApiKeyData.builder().namespaceId("default").selectorId(selector).id(id).proxyApiKey(key).enabled(enabled).build();
+    }
+
+    @Test
     void testSameProxyKeyIsIsolatedPerSelector() {
         AiProxyApiKeyCache.getInstance().cache(ProxyApiKeyData.builder()
                 .selectorId("selector-a")

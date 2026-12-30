@@ -18,25 +18,33 @@
 package org.apache.shenyu.k8s;
 
 import org.apache.shenyu.common.config.ShenyuConfig;
+import org.apache.shenyu.common.dto.DiscoverySyncData;
+import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
+import org.apache.shenyu.loadbalancer.cache.UpstreamCheckTask;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.k8s.repository.ShenyuCacheRepository;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
 import org.apache.shenyu.plugin.base.cache.CommonDiscoveryUpstreamDataSubscriber;
 import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.divide.handler.DivideUpstreamDataHandler;
 import org.apache.shenyu.plugin.global.subsciber.MetaDataCacheSubscriber;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
+import java.lang.reflect.Field;
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Regression tests for upstream snapshot replacement in ShenyuCacheRepository.
@@ -48,6 +56,11 @@ import java.util.List;
 public final class ShenyuCacheRepositoryTest {
 
     private static final String SELECTOR_ID = "gwapi-upstream-snapshot-test";
+
+    private static final long UPSTREAM_TIMESTAMP = 1_700_000_000_000L;
+
+    private static final String HANDLE_WITH_TIMESTAMP = "[{\"weight\":50,\"warmup\":0,\"protocol\":\"http://\",\"upstreamHost\":\"\","
+            + "\"upstreamUrl\":\"10.0.0.1:8189\",\"status\":true,\"timestamp\":" + UPSTREAM_TIMESTAMP + "}]";
 
     private final UpstreamCacheManager upstreamCacheManager = UpstreamCacheManager.getInstance();
 
@@ -91,14 +104,21 @@ public final class ShenyuCacheRepositoryTest {
 
     @Test
     public void testScaledDownUpstreamIsRemovedFromCache() {
+        CommonDiscoveryUpstreamDataSubscriber discoverySubscriber = Mockito.spy(
+                new CommonDiscoveryUpstreamDataSubscriber(List.of(new DivideUpstreamDataHandler())));
         upstreamCacheManager.submit(SELECTOR_ID, List.of(upstream("10.0.0.1:8189"), upstream("10.0.0.2:8189")));
         Assertions.assertEquals(2, upstreamCacheManager.findUpstreamListBySelectorId(SELECTOR_ID).size());
 
-        repository().saveOrUpdateSelectorData(selector(handleOf("10.0.0.1:8189")));
+        repositoryOn(discoverySubscriber).saveOrUpdateSelectorData(selector(handleOf("10.0.0.1:8189")));
 
         List<Upstream> after = upstreamCacheManager.findUpstreamListBySelectorId(SELECTOR_ID);
         Assertions.assertEquals(1, after.size(), "scaled-down upstream must be evicted from the cache");
         Assertions.assertEquals("10.0.0.1:8189", after.get(0).getUrl());
+        ArgumentCaptor<DiscoverySyncData> syncCaptor = ArgumentCaptor.forClass(DiscoverySyncData.class);
+        Mockito.verify(discoverySubscriber).onSubscribe(syncCaptor.capture());
+        Assertions.assertTrue(syncCaptor.getValue().getUpstreamDataList().stream()
+                .anyMatch(data -> "10.0.0.2:8189".equals(data.getUrl()) && data.getStatus() == 1),
+                "non-empty scale-down update must still emit offline marker");
     }
 
     @Test
@@ -136,6 +156,33 @@ public final class ShenyuCacheRepositoryTest {
         Assertions.assertNull(BaseDataCache.getInstance().obtainRuleData(selectorId));
     }
 
+    /** Request and redirect selectors carry object handles, not DivideUpstream arrays, and must not enter upstream discovery. */
+    @Test
+    public void testSaveOrUpdateSelectorDataForRequestAndRedirectPlugins() {
+        CommonPluginDataSubscriber pluginSubscriber = Mockito.mock(CommonPluginDataSubscriber.class);
+        ShenyuCacheRepository repository = new ShenyuCacheRepository(pluginSubscriber,
+                Mockito.mock(CommonDiscoveryUpstreamDataSubscriber.class),
+                Mockito.mock(MetaDataSubscriber.class), Mockito.mock(MetaDataCacheSubscriber.class));
+        SelectorData requestSelector = SelectorData.builder()
+                .id("gwapi-request-selector-test")
+                .name("request-rule")
+                .pluginName(PluginEnum.REQUEST.getName())
+                .handle("{}")
+                .build();
+        SelectorData redirectSelector = SelectorData.builder()
+                .id("gwapi-redirect-selector-test")
+                .name("redirect-rule")
+                .pluginName(PluginEnum.REDIRECT.getName())
+                .handle("{\"httpStatusCode\":302}")
+                .build();
+
+        repository.saveOrUpdateSelectorData(requestSelector);
+        repository.saveOrUpdateSelectorData(redirectSelector);
+
+        Mockito.verify(pluginSubscriber).onSelectorSubscribe(requestSelector);
+        Mockito.verify(pluginSubscriber).onSelectorSubscribe(redirectSelector);
+    }
+
     /**
      * BaseDataCache.obtainRuleData returns null for a selector with no cached rules, and a first reconcile writes a
      * rule before any rule of that selector is cached, so saveOrUpdateRuleData must tolerate the empty case instead
@@ -165,5 +212,101 @@ public final class ShenyuCacheRepositoryTest {
 
         Assertions.assertNotNull(rules);
         Assertions.assertTrue(rules.isEmpty());
+    }
+
+    /**
+     * HttpRouteParser writes "timestamp":0 into every upstream it resolves, so the reported creation and update
+     * times of such an upstream are the current time, not the epoch.
+     */
+    @Test
+    public void testUpstreamWithoutTimestampIsReportedAtTheCurrentTime() {
+        CommonDiscoveryUpstreamDataSubscriber discoverySubscriber = Mockito.mock(CommonDiscoveryUpstreamDataSubscriber.class);
+        long before = System.currentTimeMillis();
+
+        repositoryOn(discoverySubscriber).saveOrUpdateSelectorData(selector(handleOf("10.0.0.1:8189")));
+
+        DiscoveryUpstreamData upstreamData = reportedUpstream(discoverySubscriber);
+        long after = System.currentTimeMillis();
+        Assertions.assertTrue(between(upstreamData.getDateCreated().getTime(), before, after),
+                "dateCreated must be the current time, was " + upstreamData.getDateCreated());
+        Assertions.assertTrue(between(upstreamData.getDateUpdated().getTime(), before, after),
+                "dateUpdated must be the current time, was " + upstreamData.getDateUpdated());
+    }
+
+    @Test
+    public void testUpstreamWithTimestampIsReportedWithIt() {
+        CommonDiscoveryUpstreamDataSubscriber discoverySubscriber = Mockito.mock(CommonDiscoveryUpstreamDataSubscriber.class);
+
+        repositoryOn(discoverySubscriber).saveOrUpdateSelectorData(selector(HANDLE_WITH_TIMESTAMP));
+
+        DiscoveryUpstreamData upstreamData = reportedUpstream(discoverySubscriber);
+        Assertions.assertEquals(new Timestamp(UPSTREAM_TIMESTAMP), upstreamData.getDateCreated());
+        Assertions.assertEquals(new Timestamp(UPSTREAM_TIMESTAMP), upstreamData.getDateUpdated());
+    }
+
+    @Test
+    public void testSaveSelectorWithoutUpstreamsClearsHealthyUnhealthyBreakerAndIsIdempotent() throws Exception {
+        CommonPluginDataSubscriber pluginSubscriber = new CommonPluginDataSubscriber(
+                new ArrayList<>(), Mockito.mock(org.springframework.context.ApplicationEventPublisher.class),
+                new ShenyuConfig.SelectorMatchCache(), new ShenyuConfig.RuleMatchCache());
+        CommonDiscoveryUpstreamDataSubscriber discoverySubscriber = Mockito.spy(
+                new CommonDiscoveryUpstreamDataSubscriber(List.of(new DivideUpstreamDataHandler())));
+        final ShenyuCacheRepository repository = new ShenyuCacheRepository(pluginSubscriber, discoverySubscriber,
+                Mockito.mock(MetaDataSubscriber.class), Mockito.mock(MetaDataCacheSubscriber.class));
+
+        Upstream healthy = upstream("10.0.0.1:8189");
+        final Upstream unhealthy = Upstream.builder().url("10.0.0.2:8189").weight(50).warmup(0).protocol("http://")
+                .healthCheckEnabled(true).status(true).build();
+        unhealthy.setHealthy(false);
+        upstreamCacheManager.submit(SELECTOR_ID, List.of(healthy));
+        Field taskField = UpstreamCacheManager.class.getDeclaredField("task");
+        taskField.setAccessible(true);
+        UpstreamCheckTask task = (UpstreamCheckTask) taskField.get(upstreamCacheManager);
+        task.putToMap(task.getUnhealthyUpstream(), SELECTOR_ID, unhealthy);
+        Assertions.assertEquals(1, upstreamCacheManager.findUpstreamListBySelectorId(SELECTOR_ID).size());
+        Assertions.assertEquals(1, task.getUnhealthyUpstream().get(SELECTOR_ID).size());
+
+        String breakerKey = UpstreamCircuitBreaker.buildKey(SELECTOR_ID, healthy);
+        UpstreamCircuitBreaker.getInstance().recordFailure(breakerKey);
+        UpstreamCircuitBreaker.getInstance().recordFailure(breakerKey);
+        UpstreamCircuitBreaker.getInstance().recordFailure(breakerKey);
+        Assertions.assertTrue(UpstreamCircuitBreaker.getInstance().isBlocking(breakerKey));
+
+        try {
+            SelectorData empty = selector("[]");
+            repository.saveSelectorWithoutUpstreams(empty);
+
+            Assertions.assertNull(upstreamCacheManager.findUpstreamListBySelectorId(SELECTOR_ID));
+            List<Upstream> unhealthyAfter = task.getUnhealthyUpstream().get(SELECTOR_ID);
+            Assertions.assertTrue(Objects.isNull(unhealthyAfter) || unhealthyAfter.isEmpty(),
+                    "unhealthy pool must be cleared");
+            Assertions.assertFalse(UpstreamCircuitBreaker.getInstance().isBlocking(breakerKey));
+            Assertions.assertEquals("[]", repository.findSelectorData(PluginEnum.DIVIDE.getName(), SELECTOR_ID).getHandle());
+            ArgumentCaptor<DiscoverySyncData> syncCaptor = ArgumentCaptor.forClass(DiscoverySyncData.class);
+            Mockito.verify(discoverySubscriber, Mockito.times(1)).onSubscribe(syncCaptor.capture());
+            Assertions.assertTrue(syncCaptor.getValue().getUpstreamDataList().isEmpty());
+
+            repository.saveSelectorWithoutUpstreams(empty);
+            Mockito.verify(discoverySubscriber, Mockito.times(1)).onSubscribe(Mockito.any());
+        } finally {
+            BaseDataCache.getInstance().removeSelectDataByPluginName(PluginEnum.DIVIDE.getName());
+            task.getUnhealthyUpstream().remove(SELECTOR_ID);
+            UpstreamCircuitBreaker.getInstance().resetSelector(SELECTOR_ID);
+        }
+    }
+
+    private ShenyuCacheRepository repositoryOn(final CommonDiscoveryUpstreamDataSubscriber discoverySubscriber) {
+        return new ShenyuCacheRepository(Mockito.mock(CommonPluginDataSubscriber.class), discoverySubscriber,
+                Mockito.mock(MetaDataSubscriber.class), Mockito.mock(MetaDataCacheSubscriber.class));
+    }
+
+    private DiscoveryUpstreamData reportedUpstream(final CommonDiscoveryUpstreamDataSubscriber discoverySubscriber) {
+        ArgumentCaptor<DiscoverySyncData> captor = ArgumentCaptor.forClass(DiscoverySyncData.class);
+        Mockito.verify(discoverySubscriber).onSubscribe(captor.capture());
+        return captor.getValue().getUpstreamDataList().get(0);
+    }
+
+    private static boolean between(final long value, final long before, final long after) {
+        return before <= value && value <= after;
     }
 }

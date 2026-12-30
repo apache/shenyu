@@ -462,7 +462,8 @@ class SharedHttpRequestDeadlineTest {
 
             @Override
             public int getOrder() {
-                return 0;
+                // Run after the HTTP client plugin and immediately before ResponsePlugin (420).
+                return 419;
             }
         };
     }

@@ -26,6 +26,8 @@
         <result column="config" jdbcType="VARCHAR" property="config"/>
         <result column="role" jdbcType="VARCHAR" property="role"/>
         <result column="sort" jdbcType="INTEGER" property="sort"/>
+        <result column="sort_after" jdbcType="VARCHAR" property="sortAfter" typeHandler="org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler"/>
+        <result column="sort_before" jdbcType="VARCHAR" property="sortBefore" typeHandler="org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler"/>
         <result column="plugin_jar" property="pluginJar"/>
         <result column="enabled" jdbcType="TINYINT" property="enabled"/>
     </resultMap>
@@ -33,6 +35,11 @@
     <sql id="Base_Column_List">
         <include refid="List_Column_List"/>,
         plugin_jar
+    </sql>
+
+    <sql id="Anchor_Column_List">
+        sort_after,
+        sort_before
     </sql>
 
     <sql id="List_Column_List">
@@ -48,14 +55,14 @@
 
     <select id="selectById" parameterType="java.lang.String" resultMap="BaseResultMap">
         SELECT
-               <include refid="Base_Column_List"/>
+               <include refid="Base_Column_List"/>, <include refid="Anchor_Column_List"/>
           FROM plugin
          WHERE id = #{id, jdbcType=VARCHAR}
     </select>
 
     <select id="selectByIdForUpdate" parameterType="java.lang.String" resultMap="BaseResultMap">
         SELECT
-               <include refid="Base_Column_List"/>
+               <include refid="Base_Column_List"/>, <include refid="Anchor_Column_List"/>
           FROM plugin
          WHERE id = #{id, jdbcType=VARCHAR}
          FOR UPDATE
@@ -63,7 +70,7 @@
 
     <select id="selectByIds" parameterType="java.util.List" resultMap="BaseResultMap">
         SELECT
-               <include refid="Base_Column_List"/>
+               <include refid="Base_Column_List"/>, <include refid="Anchor_Column_List"/>
           FROM plugin
          WHERE id IN
         <foreach item="id" collection="list" open="(" separator="," close=")">
@@ -73,21 +80,21 @@
 
     <select id="selectByName" parameterType="java.lang.String" resultMap="BaseResultMap">
         SELECT
-               <include refid="Base_Column_List"/>
+               <include refid="Base_Column_List"/>, <include refid="Anchor_Column_List"/>
           FROM plugin
          WHERE name = #{name, jdbcType=VARCHAR}
     </select>
 
-    <select id="selectByNameForUpdate" resultType="org.apache.shenyu.admin.model.entity.PluginDO">
+    <select id="selectByNameForUpdate" resultMap="BaseResultMap">
         SELECT
-            <include refid="Base_Column_List"/>
+            <include refid="Base_Column_List"/>, <include refid="Anchor_Column_List"/>
         FROM plugin
         WHERE name = #{name, jdbcType=VARCHAR} FOR UPDATE
     </select>
 
     <select id="selectByNames" parameterType="java.util.List" resultMap="BaseResultMap">
         SELECT
-               <include refid="Base_Column_List"/>
+               <include refid="Base_Column_List"/>, <include refid="Anchor_Column_List"/>
           FROM plugin
          WHERE name IN
         <foreach item="name" collection="list" open="(" separator="," close=")">
@@ -98,7 +105,7 @@
     <select id="selectByQuery" parameterType="org.apache.shenyu.admin.model.query.PluginQuery"
             resultMap="BaseResultMap">
         SELECT
-               <include refid="List_Column_List"/>
+               <include refid="List_Column_List"/>, <include refid="Anchor_Column_List"/>
           FROM plugin
         <where>
             <if test="name != null and name != ''">
@@ -132,13 +139,19 @@
 
     <select id="selectAll" resultType="org.apache.shenyu.admin.model.entity.PluginDO" resultMap="BaseResultMap">
         SELECT
-               <include refid="Base_Column_List"/>
+               <include refid="Base_Column_List"/>, <include refid="Anchor_Column_List"/>
+          FROM plugin
+    </select>
+
+    <select id="selectAllIdentity" resultType="org.apache.shenyu.admin.model.entity.PluginDO" resultMap="BaseResultMap">
+        SELECT
+               <include refid="List_Column_List"/>, <include refid="Anchor_Column_List"/>
           FROM plugin
     </select>
 
     <select id="listAllNotInResource" resultType="org.apache.shenyu.admin.model.entity.PluginDO" resultMap="BaseResultMap">
         SELECT
-               <include refid="Base_Column_List"/>
+               <include refid="Base_Column_List"/>, <include refid="Anchor_Column_List"/>
           FROM plugin
          WHERE name NOT IN
                (SELECT title
@@ -250,7 +263,7 @@
     <select id="searchByCondition" resultType="org.apache.shenyu.admin.model.vo.PluginListVO">
 
         SELECT
-        <include refid="List_Column_List"/>
+        <include refid="List_Column_List"/>, <include refid="Anchor_Column_List"/>
         FROM plugin
         <where>
             <if test="condition.keyword != null and condition.keyword != ''">
@@ -283,6 +296,8 @@
                     config,
                     role,
                     sort,
+                    sort_after,
+                    sort_before,
                     enabled,
                     plugin_jar)
              VALUES (#{id, jdbcType=VARCHAR},
@@ -292,6 +307,8 @@
                     #{config, jdbcType=VARCHAR},
                     #{role, jdbcType=VARCHAR},
                     #{sort, jdbcType=INTEGER},
+                    #{sortAfter, jdbcType=VARCHAR, typeHandler=org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler},
+                    #{sortBefore, jdbcType=VARCHAR, typeHandler=org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler},
                     #{enabled, jdbcType=TINYINT},
                     #{pluginJar, jdbcType=BLOB})
     </insert>
@@ -317,6 +334,12 @@
             </if>
             <if test="sort != null">
                 sort,
+            </if>
+            <if test="sortAfter != null">
+                sort_after,
+            </if>
+            <if test="sortBefore != null">
+                sort_before,
             </if>
             <if test="enabled != null">
                 enabled,
@@ -345,6 +368,12 @@
             <if test="sort != null">
                 #{sort, jdbcType=INTEGER},
             </if>
+            <if test="sortAfter != null">
+                #{sortAfter, jdbcType=VARCHAR, typeHandler=org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler},
+            </if>
+            <if test="sortBefore != null">
+                #{sortBefore, jdbcType=VARCHAR, typeHandler=org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler},
+            </if>
             <if test="enabled != null">
                 #{enabled, jdbcType=TINYINT},
             </if>
@@ -361,6 +390,8 @@
                config = #{config, jdbcType=VARCHAR},
                role = #{role, jdbcType=VARCHAR},
                sort = #{sort, jdbcType=INTEGER},
+               sort_after = #{sortAfter, jdbcType=VARCHAR, typeHandler=org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler},
+               sort_before = #{sortBefore, jdbcType=VARCHAR, typeHandler=org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler},
                enabled = #{enabled, jdbcType=TINYINT}
          WHERE id = #{id, jdbcType=VARCHAR}
     </update>
@@ -402,6 +433,12 @@
             </if>
             <if test="sort != null">
                 sort = #{sort, jdbcType=INTEGER},
+            </if>
+            <if test="sortAfter != null">
+                sort_after = #{sortAfter, jdbcType=VARCHAR, typeHandler=org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler},
+            </if>
+            <if test="sortBefore != null">
+                sort_before = #{sortBefore, jdbcType=VARCHAR, typeHandler=org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler},
             </if>
             <if test="enabled != null">
                 enabled = #{enabled, jdbcType=TINYINT},

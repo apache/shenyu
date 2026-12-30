@@ -146,7 +146,7 @@ public class AlertDispatchServiceImpl implements AlertDispatchService, Disposabl
                 try {
                     sendNoticeMsg(receiver, alert);
                 } catch (AlertNoticeException e) {
-                    log.warn("DispatchTask sendNoticeMsg error, message: {}", e.getMessage());
+                    log.warn("DispatchTask sendNoticeMsg error", e);
                 }
             }
         }
@@ -167,7 +167,7 @@ public class AlertDispatchServiceImpl implements AlertDispatchService, Disposabl
                         }
                     }
                     if (!CollectionUtils.isEmpty(item.getLevels())) {
-                        boolean levelMatch = item.getLevels().stream().anyMatch(level -> level == alert.getLevel());
+                        boolean levelMatch = item.getLevels().stream().anyMatch(level -> Objects.equals(level, alert.getLevel()));
                         if (!levelMatch) {
                             return false;
                         }

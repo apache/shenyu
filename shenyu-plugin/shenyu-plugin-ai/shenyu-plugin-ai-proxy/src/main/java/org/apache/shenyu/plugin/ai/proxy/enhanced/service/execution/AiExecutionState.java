@@ -18,16 +18,18 @@
 package org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution;
 
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiRoutedCall;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.structured.AiStructuredOutputSession;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiTransportException;
 import reactor.core.publisher.Mono;
 
 import java.time.Duration;
 import java.util.Objects;
-import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -62,11 +64,17 @@ public record AiExecutionState(
      * Original wire payload retained for fallback and repair preparation.
      *
      * @param body original client request body
+     * @param parsed original parsed object shared by primary and fallback planning
      */
-    public record RequestPayload(String body) {
+    public record RequestPayload(String body, ObjectNode parsed) {
+
+        public RequestPayload(final String body) {
+            this(body, AiProxyConfigService.parseRequestBody(Objects.requireNonNull(body, "body must not be null")));
+        }
 
         public RequestPayload {
             Objects.requireNonNull(body, "body must not be null");
+            Objects.requireNonNull(parsed, "parsed must not be null");
         }
     }
 
@@ -97,19 +105,33 @@ public record AiExecutionState(
 
         private final AtomicInteger attemptIndex = new AtomicInteger();
 
-        private final String invocationId = UUID.randomUUID().toString();
+        private final String invocationId;
 
         private final RequestDeadline requestDeadline;
+
+        private final AiRoutedCall routedCall;
 
         private final AiRequestObservation observation;
 
         public AttemptLifecycle(final RequestDeadline requestDeadline, final AiRequestObservation observation) {
+            this(requestDeadline, observation, null);
+        }
+
+        public AttemptLifecycle(final RequestDeadline requestDeadline, final AiRequestObservation observation, final AiRoutedCall routedCall) {
+            this.routedCall = routedCall;
             this.requestDeadline = Objects.requireNonNull(requestDeadline, "requestDeadline must not be null");
             this.observation = Objects.requireNonNull(observation, "observation must not be null");
+            // Attempt events share the installed logical request id, so retries and fallbacks
+            // stay correlated with the response header and audit events.
+            this.invocationId = observation.getContext().getRequestId();
         }
 
         public int nextAttemptIndex() {
             return attemptIndex.getAndIncrement();
+        }
+
+        public AiRoutedCall routedCall() {
+            return routedCall;
         }
 
         public String invocationId() {
@@ -160,6 +182,43 @@ public record AiExecutionState(
 
         public Duration remainingTimeout() {
             return Duration.ofNanos(Math.max(1L, remainingNanos()));
+        }
+
+        /**
+         * The remaining budget in whole milliseconds, as the audit contract reports it.
+         *
+         * <p>A remaining budget of zero carries a specific meaning in that contract: the
+         * deadline had passed. The conversion therefore never reports zero for a deadline
+         * that has not passed.</p>
+         *
+         * @return the remaining budget in milliseconds, never negative
+         */
+        public long remainingBudgetMillis() {
+            return budgetMillis(remainingNanos());
+        }
+
+        /**
+         * Convert a remaining duration into the remaining budget the contract reports.
+         *
+         * <p>The conversion truncates, the same way the effective request budget
+         * converts its own duration, so the reported budget never exceeds what the
+         * deadline actually has left. A deadline with less than a millisecond left
+         * reports one millisecond, because the deadline has not passed and the
+         * budget is still there. A deadline that has passed reports zero, which is
+         * the real fact the contract asks for, rather than a negative value that a
+         * reader could not interpret. A deadline that has not passed never reports
+         * zero, so the two cases stay distinguishable.</p>
+         *
+         * @param remainingNanos the remaining duration in nanoseconds, negative when the
+         *                       deadline has passed
+         * @return the remaining budget in milliseconds, never negative
+         */
+        public static long budgetMillis(final long remainingNanos) {
+            if (remainingNanos <= 0L) {
+                return 0L;
+            }
+            final long millis = Duration.ofNanos(remainingNanos).toMillis();
+            return millis == 0L ? 1L : millis;
         }
 
         public boolean expired() {

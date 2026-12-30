@@ -95,6 +95,18 @@ public interface DiscoveryService {
     String delete(String discoveryId, String namespaceId);
 
     /**
+     * Restore Eureka subscriptions for this Admin.
+     *
+     * @param async run off the cluster election thread
+     */
+    void startEurekaDiscovery(boolean async);
+
+    /**
+     * Relinquish Eureka subscriptions on shutdown or loss of leadership.
+     */
+    void stopEurekaDiscovery();
+
+    /**
      * syncData.
      */
     void syncData();
@@ -136,7 +148,7 @@ public interface DiscoveryService {
      * @param selectorId selectorId
      * @param pluginName pluginName
      * @param namespaceId namespaceId
-     * @return discoveryHandlerId
+     * @return the local discovery handler id, or null when a non-local discovery owns the selector
      */
     String registerDefaultDiscovery(String selectorId, String pluginName, String namespaceId);
 

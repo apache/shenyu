@@ -22,6 +22,7 @@ import com.alibaba.nacos.api.naming.NamingService;
 import com.alibaba.nacos.api.naming.listener.EventListener;
 import com.alibaba.nacos.api.naming.listener.NamingEvent;
 import com.alibaba.nacos.api.naming.pojo.Instance;
+import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.registry.api.entity.InstanceEntity;
 import org.apache.shenyu.registry.api.event.ChangedEventListener;
@@ -38,8 +39,11 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -118,6 +122,31 @@ public final class NacosInstanceRegisterRepositoryTest {
         String selectKey = "shenyu-instances";
         repository.selectInstances(selectKey);
         repository.close();
+    }
+
+    @Test
+    public void testSelectInstancesReportsFailedRead() throws NacosException {
+        when(namingService.selectInstances("app", "group", true)).thenThrow(new NacosException(NacosException.SERVER_ERROR, "server is down"));
+
+        assertThrows(ShenyuException.class, () -> repository.selectInstances("app"));
+    }
+
+    @Test
+    public void testRecoveryListenerIsNotifiedAfterFailedRead() throws InterruptedException, NacosException {
+        when(namingService.getServerStatus()).thenReturn("DOWN", "UP");
+        when(namingService.selectInstances("app", "group", true)).thenThrow(new NacosException(NacosException.SERVER_ERROR, "server is down"));
+        CountDownLatch recovered = new CountDownLatch(1);
+        repository.setRecoveryListener(recovered::countDown);
+
+        assertThrows(ShenyuException.class, () -> repository.selectInstances("app"));
+        assertTrue(recovered.await(1, TimeUnit.SECONDS));
+    }
+
+    @Test
+    public void testSelectInstancesReportsAnUnreadableInstance() throws NacosException {
+        when(namingService.selectInstances("app", "group", true)).thenReturn(Arrays.asList(newInstance("instance-1", "127.0.0.1"), newInstance("instance-2", "bad host")));
+
+        assertThrows(ShenyuException.class, () -> repository.selectInstances("app"));
     }
 
     @ParameterizedTest

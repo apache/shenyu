@@ -20,6 +20,7 @@ package org.apache.shenyu.plugin.ai.transformer.response.template;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.shenyu.plugin.ai.common.utils.AiTransformerHeaderUtils;
 import org.apache.shenyu.plugin.ai.transformer.response.support.CachedRequestBodyDecorator;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
@@ -35,7 +36,6 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -121,12 +121,7 @@ public class AiResponseTransformerTemplate {
      * @return headersJsonNode
      */
     private JsonNode headersToJson(final HttpHeaders headers) {
-        ObjectNode headersNode = objectMapper.createObjectNode();
-        for (Map.Entry<String, List<String>> entry : headers.entrySet()) {
-            String joinedValues = String.join(",", entry.getValue());
-            headersNode.put(entry.getKey(), joinedValues);
-        }
-        return headersNode;
+        return AiTransformerHeaderUtils.toSafeJson(headers, objectMapper);
     }
 
     /**
@@ -233,7 +228,6 @@ public class AiResponseTransformerTemplate {
 
                     try {
                         String jsonString = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(rootNode);
-                        LOG.debug("Assembled message: {}", jsonString);
                         return Mono.just(jsonString);
                     } catch (Exception e) {
                         LOG.error("Failed to assemble message", e);

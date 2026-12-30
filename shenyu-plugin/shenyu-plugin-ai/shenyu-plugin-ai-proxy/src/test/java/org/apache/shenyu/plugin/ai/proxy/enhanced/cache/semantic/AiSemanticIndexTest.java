@@ -73,6 +73,7 @@ class AiSemanticIndexTest {
         assertTrue(index.lookup(scope("tenant-b"), vector).isEmpty());
         assertTrue(index.lookup(scopeWithModel("tenant-a", "other-model"), vector).isEmpty());
         assertTrue(index.lookup(scopeWithKnowledgeRevision("tenant-a", "rev-2"), vector).isEmpty());
+        assertTrue(index.lookup(scopeWithDigest("tenant-a", "digest-2"), vector).isEmpty());
         assertEquals(Optional.of("key-a"), index.lookup(scope("tenant-a"), vector));
     }
 
@@ -253,20 +254,27 @@ class AiSemanticIndexTest {
         return new AiSemanticScope(
                 new AiResponseCacheScope(tenant, "subject", "access", "policy-1", "prompt-1", "selector", "rule"),
                 new AiSemanticRoute("selector", "rule", "OpenAI", "gpt-4o"),
-                new AiSemanticVectorSpace("text-embedding-3-small", "2024-01", "rev-1"));
+                new AiSemanticVectorSpace("text-embedding-3-small", "2024-01", "rev-1"), "digest-1");
     }
 
     private static AiSemanticScope scopeWithModel(final String tenant, final String model) {
         return new AiSemanticScope(
                 new AiResponseCacheScope(tenant, "subject", "access", "policy-1", "prompt-1", "selector", "rule"),
                 new AiSemanticRoute("selector", "rule", "OpenAI", model),
-                new AiSemanticVectorSpace("text-embedding-3-small", "2024-01", "rev-1"));
+                new AiSemanticVectorSpace("text-embedding-3-small", "2024-01", "rev-1"), "digest-1");
     }
 
     private static AiSemanticScope scopeWithKnowledgeRevision(final String tenant, final String revision) {
         return new AiSemanticScope(
                 new AiResponseCacheScope(tenant, "subject", "access", "policy-1", "prompt-1", "selector", "rule"),
                 new AiSemanticRoute("selector", "rule", "OpenAI", "gpt-4o"),
-                new AiSemanticVectorSpace("text-embedding-3-small", "2024-01", revision));
+                new AiSemanticVectorSpace("text-embedding-3-small", "2024-01", revision), "digest-1");
+    }
+
+    private static AiSemanticScope scopeWithDigest(final String tenant, final String digest) {
+        return new AiSemanticScope(
+                new AiResponseCacheScope(tenant, "subject", "access", "policy-1", "prompt-1", "selector", "rule"),
+                new AiSemanticRoute("selector", "rule", "OpenAI", "gpt-4o"),
+                new AiSemanticVectorSpace("text-embedding-3-small", "2024-01", "rev-1"), digest);
     }
 }

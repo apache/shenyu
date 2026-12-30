@@ -21,6 +21,7 @@ import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.enums.ParamTypeEnum;
 import org.apache.shenyu.plugin.base.utils.PathMatchUtils;
 import org.apache.shenyu.spi.Join;
+import org.springframework.web.server.ServerWebExchange;
 
 import java.util.Objects;
 
@@ -35,8 +36,12 @@ public class PathPatternPredicateJudge implements PredicateJudge {
 
     @Override
     public Boolean judge(final ConditionData conditionData, final String realData) {
+        return judge(conditionData, realData, null);
+    }
+
+    static Boolean judge(final ConditionData conditionData, final String realData, final ServerWebExchange exchange) {
         if (Objects.equals(ParamTypeEnum.URI.getName(), conditionData.getParamType())) {
-            return PathMatchUtils.pathPattern(conditionData.getParamValue().trim(), realData);
+            return PathMatchUtils.pathPattern(conditionData.getParamValue().trim(), realData, exchange);
         }
         return realData.contains(conditionData.getParamValue().trim());
     }
