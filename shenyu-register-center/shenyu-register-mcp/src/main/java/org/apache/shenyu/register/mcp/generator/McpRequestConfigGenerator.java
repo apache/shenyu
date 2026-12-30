@@ -68,11 +68,9 @@ public class McpRequestConfigGenerator {
 
         // argsPosition
         JsonObject argsPosition = new JsonObject();
-        // some generators emit an explicit "parameters": null; getAsJsonArray then returns
-        // a JsonNull (not null) and iterating it throws ClassCastException, so read tolerantly
-        JsonArray parameters = operation.has(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_KEY)
-                && !operation.get(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_KEY).isJsonNull()
-                ? operation.getAsJsonArray(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_KEY)
+        JsonElement parametersElement = operation.get(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_KEY);
+        JsonArray parameters = Objects.nonNull(parametersElement) && parametersElement.isJsonArray()
+                ? parametersElement.getAsJsonArray()
                 : null;
         if (Objects.nonNull(parameters)) {
             for (JsonElement parameter : parameters) {
