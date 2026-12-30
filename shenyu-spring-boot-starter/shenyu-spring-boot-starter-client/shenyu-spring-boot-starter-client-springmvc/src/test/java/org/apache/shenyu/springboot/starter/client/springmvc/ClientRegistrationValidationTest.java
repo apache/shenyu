@@ -98,6 +98,21 @@ class ClientRegistrationValidationTest {
     }
 
     @Test
+    void testAppNameProvidesDefaultContextPathWhenSpringApplicationNameIsBlank() {
+        try (MockedStatic<ShenyuClientRegisterRepositoryFactory> factory = mockStatic(ShenyuClientRegisterRepositoryFactory.class);
+                MockedStatic<ShenyuClientRegisterEventPublisher> publishers = mockStatic(ShenyuClientRegisterEventPublisher.class)) {
+            factory.when(() -> ShenyuClientRegisterRepositoryFactory.newInstance(any())).thenReturn(mock(ShenyuClientRegisterRepository.class));
+            publishers.when(ShenyuClientRegisterEventPublisher::getInstance).thenReturn(mock(ShenyuClientRegisterEventPublisher.class));
+            runner.withPropertyValues("spring.application.name=", "shenyu.client.http.props.appName=orders").run(context -> {
+                assertThat(context).hasNotFailed();
+                SpringMvcClientEventListener listener = context.getBean(SpringMvcClientEventListener.class);
+                assertThat(listener.getAppName()).isEqualTo("orders");
+                assertThat(listener.getContextPath()).isEqualTo("/orders");
+            });
+        }
+    }
+
+    @Test
     void testLegacyMvcRequiresAnApplicationNameEvenWithAContextPath() {
         assertInvalid(runner.withPropertyValues("spring.application.name=", "shenyu.client.http.props.contextPath=/orders"),
                 "shenyu.client.http.props.appName=", "shenyu.client.http.props.appName or spring.application.name");

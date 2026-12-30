@@ -79,11 +79,12 @@ public class ShenyuSpringMvcClientConfiguration {
                 throw new IllegalArgumentException("spring.application.name or shenyu.client.http.props.appName must not be empty");
             }
             if (StringUtils.isBlank(appName)) {
+                appName = applicationName;
                 props.setProperty(ShenyuClientConstants.APP_NAME, applicationName);
             }
             String contextPath = props.getProperty(ShenyuClientConstants.CONTEXT_PATH);
             if (StringUtils.isBlank(contextPath)) {
-                props.setProperty(ShenyuClientConstants.CONTEXT_PATH, String.format("/%s", applicationName));
+                props.setProperty(ShenyuClientConstants.CONTEXT_PATH, String.format("/%s", appName));
             }
             props.setProperty(ShenyuClientConstants.DISCOVERY_LOCAL_MODE_KEY, Boolean.valueOf(ShenyuClientConstants.DISCOVERY_LOCAL_MODE.equals(discoveryMode)).toString());
         }
