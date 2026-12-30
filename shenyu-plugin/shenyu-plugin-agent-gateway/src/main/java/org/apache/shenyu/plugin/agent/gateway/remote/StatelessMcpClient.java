@@ -80,7 +80,7 @@ final class StatelessMcpClient implements RemoteMcpEndpoint {
     StatelessMcpClient(final RemoteServerBinding binding, final Consumer<Map<String, Object>> observer, final HttpClient http) {
         this.binding = binding;
         this.observer = observer;
-        this.http = new RemoteMcpHttpSupport(http);
+        this.http = new RemoteMcpHttpSupport(http, binding.config());
         discovery = request(DISCOVER, JSON.createObjectNode())
                 .map(this::capabilities)
                 .doOnNext(ignored -> ready = true)
@@ -190,7 +190,7 @@ final class StatelessMcpClient implements RemoteMcpEndpoint {
             if (CALL.equals(method) && context.hasKey(AgentMcpProgress.class)) {
                 AgentMcpProgress progress = context.get(AgentMcpProgress.class);
                 meta.put("progressToken", id);
-                return http.post(builder, message, transport, StatelessMcpClient::singleUseBody, info -> new ProgressBody(info, id, progress))
+                return http.post(builder, message, transport, StatelessMcpClient::singleUseBody, info -> new ProgressBody(info, id, progress, binding.config().responseBytes()))
                         .map(response -> result(response, method, id));
             }
             return http.post(builder, message, transport, StatelessMcpClient::singleUseBody)

@@ -597,6 +597,10 @@ monotonic timestamps. Both SDK callbacks must precede the upstream return
 and the final client result. A separate call checks upstream termination on
 disconnect. The previously recorded #8196 baseline predates this extension.
 
+Each Server may also carry the optional trusted payload budgets described in
+[Remote payload budgets](#remote-payload-budgets). Omitting both keeps the legacy
+8 KiB transport limit, so existing configurations are unchanged.
+
 Admin validates unknown/duplicate/missing fields, bounds and endpoint syntax
 before saving or importing; the gateway uses the same parser. Existing data-sync
 channels feed an owned, bounded configuration worker. No custom production HTTP
@@ -677,7 +681,8 @@ By default both outbound profiles accept JSON or a single final SSE response. Th
 pagination and calls and reject delegation of nonempty request `_meta`. Only the
 legacy profile supports opt-in resource pagination and reads, and prompt pagination and retrieval.
 The limits are 8 servers, 4 pages per server, 16 remote tools, 8 KiB per request
-or response, 64 in-flight requests per client and a 5-second directory update.
+or response by default (per-server configurable within the documented bounds),
+64 in-flight requests per client and a 5-second directory update.
 Legacy sessions have a 5-minute idle threshold and a 2-second DELETE timeout.
 The trusted request deadline bounds the individual HTTP future; cancellation does not promise
 remote business rollback, termination of arbitrary backend code or stopped billing.
@@ -701,6 +706,53 @@ to keep the call running. After streaming starts, a failure closes the stream
 without a second response.
 
 Upgrade gateways before enabling the field in Admin. See the [MCP tool progress contract](../../issue-spec/specs/mcp-tool-progress/spec.md).
+
+### Remote payload budgets
+
+Every remote Server accepts two optional integer fields, `remoteRequestBytes` and
+`remoteResponseBytes`. They are trusted **plugin** configuration: they are parsed
+and validated by the same shared parser in Admin and gateway, captured in the
+immutable `RemoteServerBinding.Config` snapshot when a directory generation is
+created, and never read from a rule handle, Agent request, request `_meta` or
+result metadata.
+
+| Field | Default | Minimum | Hard maximum |
+|---|---|---|---|
+| `remoteRequestBytes` | `8192` | `1024` | `65536` |
+| `remoteResponseBytes` | `8192` | `1024` | `1048576` |
+
+```json
+{"aggregation":{"revision":"orders-v2","servers":[{"name":"orders","endpoint":"https://192.0.2.10:443/mcp","credentialRef":"service/orders","credentialVersion":"v1","remoteRequestBytes":16384,"remoteResponseBytes":32768}]}}
+```
+
+Both outbound profiles count serialized UTF-8 request bodies before sending.
+Response limits count raw body bytes, including the envelope and SSE framing,
+for discovery, handshake, pagination and calls. For a native progress call the
+configured `remoteResponseBytes` bounds the whole raw stream, that is every
+`notifications/progress` update plus the terminal result, SSE framing
+included. The effective cap is therefore the smaller of `remoteResponseBytes`
+and the independent 64 KiB stream limit. The 8 KiB per normalized frame,
+64 KiB total and 128-event limits still apply inside that budget, so a legacy
+configuration that omits `remoteResponseBytes` keeps 8192 bytes for a native
+progress stream until it raises the field. Entry `maxRequestBytes` and
+`maxResponseBytes` remain independent limits.
+
+Rejection happens at the earliest layer that can decide:
+
+- Admin/import rejects out-of-range, non-integer, duplicate or unknown fields
+  before persistence, through the shared configuration contract;
+- the gateway rejects the same configuration while validating a data-sync update
+  and keeps the previous generation;
+- the remote client refuses requests above `remoteRequestBytes` before dispatch;
+- both transports reject oversized `Content-Length` or any non-identity
+  `Content-Encoding` before reading the body. They never inflate compressed
+  data. Chunked and SSE responses are cancelled when observed bytes exceed
+  the limit, without retrying the call.
+
+These are per-exchange limits, not a heap reservation. At 8 servers and 64
+in-flight calls per client, the sum of response budgets is 4 MiB by default
+or 512 MiB at the maximum, before admission limits. Allow for request data,
+buffer copies, decoded objects and draining generations when sizing the heap.
 
 ### Managed refresh timing and recovery
 

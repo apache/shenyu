@@ -40,6 +40,8 @@ final class ProgressBody implements HttpResponse.BodySubscriber<byte[]> {
 
     private static final int MAX_EVENTS = 128;
 
+    private final int responseBytes;
+
     private final String id;
 
     private final AgentMcpProgress progress;
@@ -67,6 +69,11 @@ final class ProgressBody implements HttpResponse.BodySubscriber<byte[]> {
     private boolean firstFrame = true;
 
     ProgressBody(final HttpResponse.ResponseInfo info, final String id, final AgentMcpProgress progress) {
+        this(info, id, progress, MAX_STREAM_BYTES);
+    }
+
+    ProgressBody(final HttpResponse.ResponseInfo info, final String id, final AgentMcpProgress progress, final int responseBytes) {
+        this.responseBytes = responseBytes;
         this.id = id;
         this.progress = progress;
         boolean eventStream;
@@ -108,7 +115,10 @@ final class ProgressBody implements HttpResponse.BodySubscriber<byte[]> {
     }
 
     private void accept(final byte value) {
-        if (++bytes > MAX_STREAM_BYTES || frame.size() >= MAX_FRAME_BYTES) {
+        if (++bytes > responseBytes) {
+            throw new IllegalArgumentException("Response byte limit");
+        }
+        if (bytes > MAX_STREAM_BYTES || frame.size() >= MAX_FRAME_BYTES) {
             throw new IllegalArgumentException("Upstream progress byte limit");
         }
         if (carriageReturn && value == '\n') {
