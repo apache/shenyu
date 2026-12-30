@@ -102,6 +102,36 @@ public final class DefaultConnectionConfigProviderTest {
         assertTrue(exception.getMessage().contains("don't have any upstream"));
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"random", "roundRobin", "hash"})
+    public void getProxiedServiceShouldSkipClosedUpstream(final String algorithm) {
+        UpstreamProvider.getSingleton().createUpstreams(SELECTOR, List.of(upstream("127.0.0.1:20001", 1), upstream(UPSTREAM_URL, 0)));
+        DefaultConnectionConfigProvider provider = new DefaultConnectionConfigProvider(algorithm, SELECTOR);
+
+        for (int i = 0; i < 20; i++) {
+            assertEquals(EXPECTED_URI, provider.getProxiedService("127.0.0." + i));
+        }
+    }
+
+    @Test
+    public void getProxiedServiceShouldThrowWhenEveryUpstreamIsClosed() {
+        UpstreamProvider.getSingleton().createUpstreams(SELECTOR, List.of(upstream(UPSTREAM_URL, 1)));
+        DefaultConnectionConfigProvider provider = new DefaultConnectionConfigProvider("random", SELECTOR);
+
+        assertThrows(ShenyuException.class, () -> provider.getProxiedService(CLIENT_IP));
+    }
+
+    private static DiscoveryUpstreamData upstream(final String url, final int status) {
+        return DiscoveryUpstreamData.builder()
+                .protocol("tcp")
+                .url(url)
+                .status(status)
+                .weight(50)
+                .props("{}")
+                .dateCreated(new Timestamp(System.currentTimeMillis()))
+                .build();
+    }
+
     /**
      * Verify null, blank, malformed and non-object props, and a missing or invalid warmupTime, fall back to the default warmup without throwing.
      *

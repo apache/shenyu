@@ -62,7 +62,7 @@ public class DefaultConnectionConfigProvider implements ClientConnectionConfigPr
 
     @Override
     public URI getProxiedService(final String ip) {
-        List<Upstream> upstreamList = UpstreamProvider.getSingleton().provide(this.pluginSelectorName).stream().map(dp -> Upstream.builder()
+        List<Upstream> upstreamList = UpstreamProvider.getSingleton().provide(this.pluginSelectorName).stream().filter(dp -> open(dp.getStatus())).map(dp -> Upstream.builder()
                 .url(dp.getUrl())
                 .status(open(dp.getStatus()))
                 .weight(dp.getWeight())
