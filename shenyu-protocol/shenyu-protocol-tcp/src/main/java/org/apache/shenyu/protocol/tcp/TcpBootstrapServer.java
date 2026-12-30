@@ -109,7 +109,6 @@ public class TcpBootstrapServer implements BootstrapServer {
             clientConn -> bridge.bridge(serverConn, clientConn),
             error -> {
                 LOG.error("Failed to establish client connection for {}", serverConn, error);
-                eventBus.unregister(connectionObserver);
                 serverConn.dispose();
             }
         );

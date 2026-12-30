@@ -19,6 +19,7 @@ package org.apache.shenyu.protocol.tcp.connection;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.loadbalancer.entity.LoadBalanceData;
@@ -62,16 +63,17 @@ public class DefaultConnectionConfigProvider implements ClientConnectionConfigPr
 
     @Override
     public URI getProxiedService(final String ip) {
-        List<Upstream> upstreamList = UpstreamProvider.getSingleton().provide(this.pluginSelectorName).stream().map(dp -> Upstream.builder()
+        List<DiscoveryUpstreamData> configured = UpstreamProvider.getSingleton().provide(this.pluginSelectorName);
+        List<Upstream> upstreamList = configured.stream().filter(dp -> open(dp.getStatus())).map(dp -> Upstream.builder()
                 .url(dp.getUrl())
-                .status(open(dp.getStatus()))
                 .weight(dp.getWeight())
                 .protocol(dp.getProtocol())
                 .warmup(parseWarmup(dp.getProps()))
                 .timestamp(dp.getDateCreated().getTime())
                 .build()).collect(Collectors.toList());
         if (CollectionUtils.isEmpty(upstreamList)) {
-            throw new ShenyuException("shenyu TcpProxy don't have any upstream");
+            throw new ShenyuException(configured.isEmpty() ? "shenyu TcpProxy don't have any upstream"
+                    : "shenyu TcpProxy don't have any open upstream, closed: " + configured.size());
         }
         LoadBalanceData data = new LoadBalanceData();
         data.setIp(ip);

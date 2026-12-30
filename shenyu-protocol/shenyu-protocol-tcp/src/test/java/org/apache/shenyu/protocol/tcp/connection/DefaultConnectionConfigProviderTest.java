@@ -35,6 +35,9 @@ import java.net.URI;
 import java.sql.Timestamp;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -100,6 +103,48 @@ public final class DefaultConnectionConfigProviderTest {
                 assertThrows(ShenyuException.class, () -> provider.getProxiedService("127.0.0.1"));
 
         assertTrue(exception.getMessage().contains("don't have any upstream"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"random", "roundRobin", "hash"})
+    public void getProxiedServiceShouldSkipClosedUpstream(final String algorithm) {
+        UpstreamProvider.getSingleton().createUpstreams(SELECTOR, List.of(upstream("127.0.0.1:20001", 1), upstream(UPSTREAM_URL, 0)));
+        DefaultConnectionConfigProvider provider = new DefaultConnectionConfigProvider(algorithm, SELECTOR);
+
+        for (int i = 0; i < 20; i++) {
+            assertEquals(EXPECTED_URI, provider.getProxiedService("127.0.0." + i));
+        }
+    }
+
+    @Test
+    public void getProxiedServiceShouldThrowWhenEveryUpstreamIsClosed() {
+        UpstreamProvider.getSingleton().createUpstreams(SELECTOR, List.of(upstream(UPSTREAM_URL, 1)));
+        DefaultConnectionConfigProvider provider = new DefaultConnectionConfigProvider("random", SELECTOR);
+
+        ShenyuException exception = assertThrows(ShenyuException.class, () -> provider.getProxiedService(CLIENT_IP));
+        assertTrue(exception.getMessage().contains("don't have any open upstream, closed: 1"));
+    }
+
+    @Test
+    public void hashShouldShareTheClientsBetweenTheOpenUpstreams() {
+        UpstreamProvider.getSingleton().createUpstreams(SELECTOR,
+                List.of(upstream("127.0.0.1:20001", 1), upstream(UPSTREAM_URL, 0), upstream("127.0.0.1:20002", 0)));
+        DefaultConnectionConfigProvider provider = new DefaultConnectionConfigProvider("hash", SELECTOR);
+
+        Set<URI> chosen = IntStream.range(0, 200).mapToObj(i -> provider.getProxiedService("10.0.0." + i)).collect(Collectors.toSet());
+
+        assertEquals(Set.of(EXPECTED_URI, URI.create("tcp://127.0.0.1:20002")), chosen);
+    }
+
+    private static DiscoveryUpstreamData upstream(final String url, final int status) {
+        return DiscoveryUpstreamData.builder()
+                .protocol("tcp")
+                .url(url)
+                .status(status)
+                .weight(50)
+                .props("{}")
+                .dateCreated(new Timestamp(System.currentTimeMillis()))
+                .build();
     }
 
     /**
