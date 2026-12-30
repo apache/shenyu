@@ -15,8 +15,26 @@
 -- limitations under the License.
 
 -- this file works for OceanBase (MySQL mode).
-ALTER TABLE `selector` RENAME COLUMN `loged` TO `logged`;
-ALTER TABLE `rule` RENAME COLUMN `loged` TO `logged`;
+-- Fresh 2.7.2 installs already use logged. Only skip the rename when logged is the sole matching column.
+SET @shenyu_ddl = (
+    SELECT IF(COUNT(*) = 1 AND MAX(column_name) = 'logged', 'DO 0',
+              'ALTER TABLE `selector` RENAME COLUMN `loged` TO `logged`')
+    FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'selector' AND column_name IN ('loged', 'logged')
+);
+PREPARE shenyu_upgrade FROM @shenyu_ddl;
+EXECUTE shenyu_upgrade;
+DEALLOCATE PREPARE shenyu_upgrade;
+
+SET @shenyu_ddl = (
+    SELECT IF(COUNT(*) = 1 AND MAX(column_name) = 'logged', 'DO 0',
+              'ALTER TABLE `rule` RENAME COLUMN `loged` TO `logged`')
+    FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'rule' AND column_name IN ('loged', 'logged')
+);
+PREPARE shenyu_upgrade FROM @shenyu_ddl;
+EXECUTE shenyu_upgrade;
+DEALLOCATE PREPARE shenyu_upgrade;
 
 -- Allow bounded, versioned AI model routing policies in selector handles.
 ALTER TABLE `selector` MODIFY COLUMN `handle` VARCHAR(4000) NULL COMMENT 'selector handle JSON';
@@ -47,7 +65,16 @@ JOIN instance_info retained_instance ON
             AND retained_instance.date_updated = duplicate_instance.date_updated
             AND retained_instance.date_created = duplicate_instance.date_created
             AND retained_instance.id > duplicate_instance.id));
-CREATE UNIQUE INDEX uk_instance_info_identity ON instance_info (namespace_id, instance_ip, instance_port, instance_type);
+SET @shenyu_ddl = (
+    SELECT IF(GROUP_CONCAT(column_name ORDER BY seq_in_index) = 'namespace_id,instance_ip,instance_port,instance_type',
+              'DO 0', 'CREATE UNIQUE INDEX uk_instance_info_identity ON instance_info (namespace_id, instance_ip, instance_port, instance_type)')
+    FROM information_schema.statistics
+    WHERE table_schema = DATABASE() AND table_name = 'instance_info'
+      AND index_name = 'uk_instance_info_identity' AND non_unique = 0
+);
+PREPARE shenyu_upgrade FROM @shenyu_ddl;
+EXECUTE shenyu_upgrade;
+DEALLOCATE PREPARE shenyu_upgrade;
 
 -- Preserve complete API-debug request headers, including long Authorization values.
 -- Stop Admin writers and back up mock_request_record before the one-time migration.
@@ -103,7 +130,15 @@ CREATE TABLE IF NOT EXISTS `registration_fencing_target` (
 );
 
 -- Revoke JWTs issued before a password change or an explicit revocation.
-ALTER TABLE dashboard_user ADD COLUMN token_version INT NOT NULL DEFAULT 0 COMMENT 'token version used to revoke issued JWTs';
+SET @shenyu_ddl = (
+    SELECT IF(COUNT(*) = 1, 'DO 0',
+              'ALTER TABLE dashboard_user ADD COLUMN token_version INT NOT NULL DEFAULT 0 COMMENT ''token version used to revoke issued JWTs''')
+    FROM information_schema.columns
+    WHERE table_schema = DATABASE() AND table_name = 'dashboard_user' AND column_name = 'token_version'
+);
+PREPARE shenyu_upgrade FROM @shenyu_ddl;
+EXECUTE shenyu_upgrade;
+DEALLOCATE PREPARE shenyu_upgrade;
 
 -- Add AI Proxy selector fields for vendor-native requests.
 INSERT INTO `plugin_handle` (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`)
@@ -113,7 +148,10 @@ VALUES ('1898454000000000002', '50', 'stripPrefix', 'stripPrefix', 2, 1, 17, '{"
 
 -- Add the opt-in rate limiter backend-failure policy selector.
 INSERT INTO `plugin_handle` (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`, `date_created`, `date_updated`)
-VALUES ('1890000000000000001', '4', 'backendFailurePolicy', 'backendFailurePolicy', 3, 2, 5, '{"required":"0","defaultValue":"ALLOW","rule":""}', '2026-10-30 00:00:00', '2026-10-30 00:00:00');
+SELECT '1890000000000000001', '4', 'backendFailurePolicy', 'backendFailurePolicy', 3, 2, 5, '{"required":"0","defaultValue":"ALLOW","rule":""}', '2026-10-30 00:00:00', '2026-10-30 00:00:00'
+FROM DUAL WHERE NOT EXISTS (
+    SELECT 1 FROM plugin_handle WHERE id = '1890000000000000001' AND plugin_id = '4' AND field = 'backendFailurePolicy' AND type = 2
+);
 INSERT INTO `plugin_handle` (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`, `date_created`, `date_updated`)
 VALUES ('1890000000000000041', '10', 'paramFlowEnable', 'Parameter flow enable (0 or 1)', 1, 2, 20, '{"required":"0","defaultValue":"0","rule":"/^[01]$/"}', '2026-11-26 00:00:00', '2026-11-26 00:00:00');
 INSERT INTO `plugin_handle` (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`, `date_created`, `date_updated`)
@@ -123,9 +161,15 @@ VALUES ('1890000000000000043', '10', 'paramFlowKey', 'Header or exchange attribu
 INSERT INTO `plugin_handle` (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`, `date_created`, `date_updated`)
 VALUES ('1890000000000000044', '10', 'paramFlowMissingKeyPolicy', 'Missing parameter policy', 3, 2, 23, '{"required":"0","defaultValue":"SHARED_BUCKET","rule":""}', '2026-11-26 00:00:00', '2026-11-26 00:00:00');
 INSERT INTO `shenyu_dict` (`id`, `type`, `dict_code`, `dict_name`, `dict_value`, `desc`, `sort`, `enabled`, `date_created`, `date_updated`)
-VALUES ('1890000000000000002', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_ALLOW', 'ALLOW', 'ALLOW', 'Allow requests when the Redis backend fails', 0, 1, '2026-10-30 00:00:00', '2026-10-30 00:00:00');
+SELECT '1890000000000000002', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_ALLOW', 'ALLOW', 'ALLOW', 'Allow requests when the Redis backend fails', 0, 1, '2026-10-30 00:00:00', '2026-10-30 00:00:00'
+FROM DUAL WHERE NOT EXISTS (
+    SELECT 1 FROM shenyu_dict WHERE id = '1890000000000000002' AND type = 'backendFailurePolicy' AND dict_code = 'BACKEND_FAILURE_POLICY_ALLOW'
+);
 INSERT INTO `shenyu_dict` (`id`, `type`, `dict_code`, `dict_name`, `dict_value`, `desc`, `sort`, `enabled`, `date_created`, `date_updated`)
-VALUES ('1890000000000000003', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_REJECT', 'REJECT', 'REJECT', 'Reject requests when the Redis backend fails', 1, 1, '2026-10-30 00:00:00', '2026-10-30 00:00:00');
+SELECT '1890000000000000003', 'backendFailurePolicy', 'BACKEND_FAILURE_POLICY_REJECT', 'REJECT', 'REJECT', 'Reject requests when the Redis backend fails', 1, 1, '2026-10-30 00:00:00', '2026-10-30 00:00:00'
+FROM DUAL WHERE NOT EXISTS (
+    SELECT 1 FROM shenyu_dict WHERE id = '1890000000000000003' AND type = 'backendFailurePolicy' AND dict_code = 'BACKEND_FAILURE_POLICY_REJECT'
+);
 INSERT INTO `shenyu_dict` (`id`, `type`, `dict_code`, `dict_name`, `dict_value`, `desc`, `sort`, `enabled`, `date_created`, `date_updated`)
 VALUES ('1890000000000000045', 'paramFlowSource', 'PARAM_FLOW_SOURCE_HEADER', 'HEADER', 'HEADER', 'Read the parameter from a request header', 0, 1, '2026-11-26 00:00:00', '2026-11-26 00:00:00');
 INSERT INTO `shenyu_dict` (`id`, `type`, `dict_code`, `dict_name`, `dict_value`, `desc`, `sort`, `enabled`, `date_created`, `date_updated`)
@@ -176,3 +220,32 @@ CREATE INDEX idx_namespace_user_role_user_ns ON `namespace_user_role` (user_id, 
 -- Optional Divide response-body idle interval in milliseconds.
 INSERT INTO `plugin_handle` (`id`, `plugin_id`, `field`, `label`, `data_type`, `type`, `sort`, `ext_obj`, `date_created`, `date_updated`)
 VALUES ('1890000000000000004', '5', 'streamIdleTimeout', 'streamIdleTimeout (ms)', 1, 2, 5, '{"required":"0","rule":""}', '2026-11-24 00:00:00', '2026-11-24 00:00:00');
+
+-- Explicit publication of namespace-scoped Rewrite configuration.
+CREATE TABLE IF NOT EXISTS rewrite_revision_scope (
+    namespace_id VARCHAR(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    latest_revision BIGINT NOT NULL,
+    PRIMARY KEY (namespace_id)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS rewrite_revision (
+    namespace_id VARCHAR(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    revision BIGINT NOT NULL,
+    base_revision BIGINT NOT NULL,
+    digest VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    payload MEDIUMTEXT NOT NULL,
+    PRIMARY KEY (namespace_id, revision)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS rewrite_revision_target (
+    namespace_id VARCHAR(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    target_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+    revision BIGINT NOT NULL,
+    PRIMARY KEY (namespace_id, target_id)
+) ENGINE=InnoDB;
+
+-- Plugin anchor ordering
+ALTER TABLE plugin ADD COLUMN sort_after varchar(1024) NULL DEFAULT NULL COMMENT 'plugin names to sort after';
+ALTER TABLE plugin ADD COLUMN sort_before varchar(1024) NULL DEFAULT NULL COMMENT 'plugin names to sort before';
+ALTER TABLE namespace_plugin_rel ADD COLUMN sort_after varchar(1024) NULL DEFAULT NULL COMMENT 'plugin names to sort after';
+ALTER TABLE namespace_plugin_rel ADD COLUMN sort_before varchar(1024) NULL DEFAULT NULL COMMENT 'plugin names to sort before';

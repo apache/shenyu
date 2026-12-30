@@ -73,12 +73,18 @@ public abstract class AbstractLogConsumeClient<T extends GenericGlobalConfig, L 
             LOG.error("{} config is null, client not init.", this.getClass().getSimpleName());
             return;
         }
-        boolean initialized = this.initClient0(config);
-        isStarted.set(initialized);
-        if (initialized) {
-            closeThread.set(new Thread(this::close));
-            Runtime.getRuntime().addShutdownHook(closeThread.get());
+        if (this.initClient0(config)) {
+            this.markStarted();
         }
+    }
+
+    /**
+     * Let the client consume logs. Only needed by a client that finishes its initialization after {@link #initClient0} returned false.
+     */
+    protected void markStarted() {
+        isStarted.set(true);
+        closeThread.set(new Thread(this::close));
+        Runtime.getRuntime().addShutdownHook(closeThread.get());
     }
 
     @Override

@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.sdk.spring.proxy;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.MissingNode;
 import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.sdk.core.ShenyuRequest;
 import org.apache.shenyu.sdk.core.ShenyuResponse;
@@ -47,6 +49,8 @@ import java.util.Objects;
 public class ShenyuClientMethodHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ShenyuClientMethodHandler.class);
+
+    private static final char BYTE_ORDER_MARK = 0xFEFF;
 
     private final ShenyuClient shenyuClient;
 
@@ -98,12 +102,26 @@ public class ShenyuClientMethodHandler {
         if (void.class == returnType || !StringUtils.hasText(shenyuResponse.getBody())) {
             return null;
         }
+        if (String.class == returnType) {
+            return decodeString(shenyuResponse.getBody());
+        }
         final Method method = requestTemplate.getMethod();
         if (Objects.nonNull(method) && method.getReturnType() == returnType
                 && method.getGenericReturnType() instanceof ParameterizedType genericReturnType) {
             return JsonUtils.jsonToObject(shenyuResponse.getBody(), genericReturnType);
         }
         return JsonUtils.jsonToObject(shenyuResponse.getBody(), returnType);
+    }
+
+    private String decodeString(final String body) {
+        // OkHttp removes a byte order mark, the Apache client keeps it
+        final String json = StringUtils.trimLeadingCharacter(body, BYTE_ORDER_MARK);
+        final JsonNode node = JsonUtils.tryJsonToNode(json).orElseGet(MissingNode::getInstance);
+        if (node.isTextual() || node.isNull()) {
+            return node.textValue();
+        }
+        // the mapper keeps the digits of a number, such as 1.10, and drops the space around it
+        return node.isValueNode() ? JsonUtils.jsonToObject(json, String.class) : body;
     }
 
     private boolean hasPlainTextContentType(final ShenyuResponse response) {

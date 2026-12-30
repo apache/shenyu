@@ -65,6 +65,9 @@ public class MqttFactory {
             case PINGREQ:
                 messageType.pingReq(ctx);
                 break;
+            case PUBREC:
+                messageType.pubRec(ctx, msg);
+                break;
             case PUBREL:
                 messageType.pubRel(ctx, msg);
                 break;

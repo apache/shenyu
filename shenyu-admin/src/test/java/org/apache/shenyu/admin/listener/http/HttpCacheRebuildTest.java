@@ -85,6 +85,8 @@ import static org.mockito.Mockito.when;
  */
 class HttpCacheRebuildTest {
 
+    private static final long REBUILD_TIMEOUT_SECONDS = 5L;
+
     private TestListener listener;
 
     private JdbcTemplate jdbc;
@@ -122,9 +124,7 @@ class HttpCacheRebuildTest {
         RuleService rules = mock(RuleService.class);
         when(rules.listAllByNamespaceId(anyString())).thenAnswer(invocation -> {
             queries.incrementAndGet();
-            String namespaceId = invocation.getArgument(0);
-            return jdbc.query("SELECT id, namespace_id, name FROM test_rule WHERE namespace_id = ? ORDER BY id",
-                    (row, index) -> rule(row.getString("id"), row.getString("namespace_id"), row.getString("name")), namespaceId);
+            return readRules(invocation.getArgument(0));
         });
         ReflectionTestUtils.setField(listener, "ruleService", rules);
         SelectorService selectors = mock(SelectorService.class);
@@ -183,6 +183,56 @@ class HttpCacheRebuildTest {
         commit("2", "a", "committed");
         tasks.remove().run();
         assertEquals("committed", ((RuleData) listener.fetchConfig(ConfigGroupEnum.RULE, "a").getData().get(0)).getName());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void onlyCommittedDeleteDuringCoalescedReadTriggersAnotherRebuild(final boolean rollback) throws Exception {
+        final String namespace = "in-flight";
+        final String id = "pending-rule";
+        final String name = "before-delete";
+        final CountDownLatch snapshotRead = new CountDownLatch(1);
+        final CountDownLatch releaseRead = new CountDownLatch(1);
+        final RuleService rules = mock(RuleService.class);
+        when(rules.listAllByNamespaceId(namespace)).thenAnswer(invocation -> {
+            // Keep the first rebuild in flight with a snapshot taken before the delete.
+            final List<RuleData> snapshot = readRules(namespace);
+            snapshotRead.countDown();
+            awaitLatch(releaseRead);
+            return snapshot;
+        });
+        ReflectionTestUtils.setField(listener, "ruleService", rules);
+        commit(id, namespace, name);
+        final ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            final Future<?> first = worker.submit(tasks.remove());
+            awaitLatch(snapshotRead);
+            transactions.executeWithoutResult(status -> {
+                assertEquals(1, jdbc.update("DELETE FROM test_rule WHERE id = ?", id));
+                event(rule(id, namespace, name), DataEventTypeEnum.DELETE);
+                assertEquals(List.of(DataEventTypeEnum.UPDATE), listener.callbacks);
+                if (rollback) {
+                    status.setRollbackOnly();
+                }
+            });
+            assertTrue(tasks.isEmpty());
+            releaseRead.countDown();
+            first.get(REBUILD_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } finally {
+            releaseRead.countDown();
+            worker.shutdownNow();
+        }
+        if (rollback) {
+            assertTrue(tasks.isEmpty());
+            assertEquals(List.of(DataEventTypeEnum.UPDATE), listener.callbacks);
+            assertEquals(name, ((RuleData) listener.fetchConfig(ConfigGroupEnum.RULE, namespace).getData().get(0)).getName());
+            return;
+        }
+        assertEquals(List.of(DataEventTypeEnum.UPDATE, DataEventTypeEnum.DELETE), listener.callbacks);
+        assertEquals(1, tasks.size());
+        tasks.remove().run();
+        assertTrue(tasks.isEmpty());
+        assertTrue(listener.fetchConfig(ConfigGroupEnum.RULE, namespace).getData().isEmpty());
     }
 
     @Test
@@ -477,8 +527,7 @@ class HttpCacheRebuildTest {
         final CountDownLatch releaseOlder = new CountDownLatch(1);
         final RuleService rules = mock(RuleService.class);
         when(rules.listAllByNamespaceId(namespace)).thenAnswer(invocation -> {
-            List<RuleData> read = jdbc.query("SELECT id, namespace_id, name FROM test_rule WHERE namespace_id = ? ORDER BY id",
-                    (row, index) -> rule(row.getString("id"), row.getString("namespace_id"), row.getString("name")), namespace);
+            List<RuleData> read = readRules(namespace);
             if (read.size() == 1) {
                 olderRead.countDown();
                 awaitLatch(releaseOlder);
@@ -594,6 +643,11 @@ class HttpCacheRebuildTest {
 
     private ScheduledExecutorService scheduler() {
         return (ScheduledExecutorService) ReflectionTestUtils.getField(listener, "scheduler");
+    }
+
+    private List<RuleData> readRules(final String namespaceId) {
+        return jdbc.query("SELECT id, namespace_id, name FROM test_rule WHERE namespace_id = ? ORDER BY id",
+                (row, index) -> rule(row.getString("id"), row.getString("namespace_id"), row.getString("name")), namespaceId);
     }
 
     private void commit(final String id, final String namespace, final String name) {

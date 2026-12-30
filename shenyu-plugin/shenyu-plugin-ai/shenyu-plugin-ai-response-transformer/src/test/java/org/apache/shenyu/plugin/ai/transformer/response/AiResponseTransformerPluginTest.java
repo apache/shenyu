@@ -17,7 +17,12 @@
 
 package org.apache.shenyu.plugin.ai.transformer.response;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import org.apache.shenyu.common.dto.RuleData;
+import org.slf4j.LoggerFactory;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.AiModelProviderEnum;
@@ -442,6 +447,42 @@ class AiResponseTransformerPluginTest {
         assertEquals("gzip", response.getHeaders().getFirst(HttpHeaders.CONTENT_ENCODING));
         assertArrayEquals(gzipBytes, bodyBytes(response));
         assertEquals("{\"customer\":\"alice\"}", gunzip(bodyBytes(response)));
+    }
+
+    @Test
+    void testResponseBodyIsNotLoggedOnFallbackOrTransformedPath() throws IOException {
+        Logger logger = (Logger) LoggerFactory.getLogger(AiResponseTransformerPlugin.class);
+        Level previousLevel = logger.getLevel();
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.setContext(logger.getLoggerContext());
+        appender.start();
+        logger.setLevel(Level.DEBUG);
+        logger.addAppender(appender);
+        try {
+            MockServerHttpResponse response = (MockServerHttpResponse) exchange.getResponse();
+            response.getHeaders().set(HttpHeaders.CONTENT_ENCODING, "gzip");
+            AiResponseTransformerTemplate template = mock(AiResponseTransformerTemplate.class);
+            // malformed JSON forces the plain-text fallback that embeds the upstream body in the prompt
+            when(template.assembleMessage(exchange)).thenReturn(Mono.just("{\"response\":{\"body\":\"\"}, broken"));
+            ChatClient chatClient = mock(ChatClient.class, RETURNS_DEEP_STUBS);
+            when(chatClient.prompt().user(anyString()).stream().content())
+                    .thenReturn(Flux.just("HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\"transformed\":\"SECRET-TRANSFORMED-BODY\"}"));
+            registerResultBean();
+            AiResponseTransformerPlugin.AiResponseTransformerDecorator decorator =
+                    new AiResponseTransformerPlugin.AiResponseTransformerDecorator(exchange, template, chatClient);
+            byte[] gzipBytes = gzip("{\"customer\":\"SECRET-UPSTREAM-BODY\"}");
+
+            StepVerifier.create(decorator.writeWith(Mono.just(response.bufferFactory().wrap(gzipBytes))))
+                    .verifyComplete();
+        } finally {
+            logger.detachAppender(appender);
+            logger.setLevel(previousLevel);
+            appender.stop();
+        }
+        assertTrue(appender.list.stream().noneMatch(event -> event.getFormattedMessage().contains("SECRET-UPSTREAM-BODY")),
+                "the upstream response body must not be logged");
+        assertTrue(appender.list.stream().noneMatch(event -> event.getFormattedMessage().contains("SECRET-TRANSFORMED-BODY")),
+                "the transformed response body must not be logged");
     }
 
     @Test

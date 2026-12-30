@@ -631,7 +631,7 @@ public class McpServerPlugin extends AbstractShenyuPlugin {
 
                     // Configure response
                     exchange.getResponse().setStatusCode(HttpStatus.valueOf(result.getStatusCode()));
-                    exchange.getResponse().getHeaders().add("Content-Type", "application/json");
+                    exchange.getResponse().getHeaders().set("Content-Type", "application/json");
                     setCorsHeaders(exchange);
 
                     try {

@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.handler;
 
 import org.apache.shenyu.common.dto.convert.rule.AiModelRoutingPolicy;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiModelRequirements;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiVirtualModelPool;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyConfigValidator;
 import org.apache.shenyu.plugin.api.credential.OutboundCredentialProvider;
@@ -26,6 +27,7 @@ import org.apache.shenyu.plugin.api.credential.OutboundCredentialTarget;
 import org.apache.shenyu.plugin.api.credential.PreparedOutboundCredential;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -139,6 +141,21 @@ public final class AiModelTargetCredentials implements AutoCloseable {
      */
     public boolean permits(final String tenant, final String alias, final String id) {
         return grants.permits(tenant, alias, id);
+    }
+
+    /**
+     * Read the caller's eligible aliases without advancing either routing cursor.
+     *
+     * @param tenant authenticated tenant
+     * @param requirements protocol, capabilities and prompt constraints
+     * @return sorted logical aliases available to the tenant
+     */
+    public List<String> modelAliases(final String tenant, final AiModelRequirements requirements) {
+        return policy.tenants().getOrDefault(tenant, Map.of()).entrySet().stream().filter(entry -> {
+            String alias = entry.getKey();
+            AiVirtualModelPool.Route route = pool.route(tenant, alias, requirements);
+            return entry.getValue().keySet().stream().anyMatch(id -> permits(tenant, alias, id) && available(id) && route.eligible(id));
+        }).map(Map.Entry::getKey).sorted().toList();
     }
 
     /** Release the final attempt's ownership of this policy. */

@@ -134,9 +134,9 @@ class VirtualModelTenantIdentityTest {
                 WebHttpHandlerBuilder.webHandler(handler).filter(SignedJwtTestFixture.filter()).build())).bindNow();
         WebTestClient client = WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + gateway.port()).responseTimeout(Duration.ofSeconds(10)).build();
 
-        request(client, "alpha").expectStatus().isOk();
-        request(client, "beta").expectStatus().isOk();
-        request(client, "unbound").expectStatus().isForbidden();
+        request(client, "alpha").expectStatus().isOk().expectBody().returnResult();
+        request(client, "beta").expectStatus().isOk().expectBody().returnResult();
+        request(client, "unbound").expectStatus().isForbidden().expectBody().returnResult();
         assertEquals(List.of("model-a/Bearer secret-a", "model-b/Bearer secret-b"), observed);
     }
 

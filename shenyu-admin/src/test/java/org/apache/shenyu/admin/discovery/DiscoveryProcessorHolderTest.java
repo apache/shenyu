@@ -20,15 +20,16 @@ package org.apache.shenyu.admin.discovery;
 import org.apache.commons.lang3.NotImplementedException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.InjectMocks;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+@ExtendWith(MockitoExtension.class)
 public class DiscoveryProcessorHolderTest {
 
-    @InjectMocks
     private DiscoveryProcessorHolder processorHolder;
 
     @Mock
@@ -38,7 +39,7 @@ public class DiscoveryProcessorHolderTest {
     private DiscoveryProcessor localProcessor;
 
     @Mock
-    private DiscoveryProcessor eurekaProcessor;
+    private APDiscoveryProcessor eurekaProcessor;
 
     @BeforeEach
     void setUp() {
@@ -54,7 +55,8 @@ public class DiscoveryProcessorHolderTest {
         assertEquals(defaultProcessor, processorHolder.chooseProcessor(DiscoveryMode.ZOOKEEPER.name()));
         assertEquals(defaultProcessor, processorHolder.chooseProcessor(DiscoveryMode.ETCD.name()));
         assertEquals(defaultProcessor, processorHolder.chooseProcessor(DiscoveryMode.NACOS.name()));
-        assertEquals(defaultProcessor, processorHolder.chooseProcessor(DiscoveryMode.EUREKA.name()));
+        assertEquals(eurekaProcessor, processorHolder.chooseProcessor(DiscoveryMode.EUREKA.name()));
+        assertEquals(eurekaProcessor, processorHolder.getEurekaProcessor());
 
         // Testing unsupported modes
         assertThrows(NotImplementedException.class, () -> processorHolder.chooseProcessor("UNKNOWN_MODE"));
