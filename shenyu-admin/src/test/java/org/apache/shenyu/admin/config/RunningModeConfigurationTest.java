@@ -25,6 +25,7 @@ import org.apache.shenyu.admin.mode.cluster.service.ClusterSelectMasterService;
 import org.apache.shenyu.admin.mode.cluster.service.ShenyuClusterService;
 import org.apache.shenyu.admin.mode.standalone.ShenyuStandaloneService;
 import org.apache.shenyu.admin.scale.scaler.ScaleLifecycleService;
+import org.apache.shenyu.admin.service.DiscoveryService;
 import org.apache.shenyu.admin.service.impl.InstanceCheckService;
 import org.apache.shenyu.admin.service.impl.UpstreamCheckService;
 import org.apache.shenyu.admin.service.manager.LoadServiceDocEntry;
@@ -48,6 +49,8 @@ class RunningModeConfigurationTest {
 
     private final InstanceCheckService instances = mock(InstanceCheckService.class);
 
+    private final DiscoveryService discovery = mock(DiscoveryService.class);
+
     private final ScaleLifecycleService scaling = mock(ScaleLifecycleService.class);
 
     private final LoadServiceDocEntry documents = mock(LoadServiceDocEntry.class);
@@ -58,6 +61,7 @@ class RunningModeConfigurationTest {
                 // Keep the mocks outside Spring's own @PreDestroy processing to observe mode shutdown alone.
                 context.getBeanFactory().registerSingleton("upstreamCheckService", upstream);
                 context.getBeanFactory().registerSingleton("instanceCheckService", instances);
+                context.getBeanFactory().registerSingleton("discoveryService", discovery);
                 context.getBeanFactory().registerSingleton("scaleLifecycleService", scaling);
                 context.getBeanFactory().registerSingleton("loadServiceDocEntry", documents);
             });
@@ -72,11 +76,13 @@ class RunningModeConfigurationTest {
             service.start("localhost", 9095, "");
             verify(upstream).setup();
             verify(instances).setup();
+            verify(discovery).startEurekaDiscovery(false);
             verify(scaling).start();
             verify(documents).loadApiDocument();
         });
         verify(upstream).close();
         verify(instances).close();
+        verify(discovery).stopEurekaDiscovery();
         verify(scaling).stop();
     }
 

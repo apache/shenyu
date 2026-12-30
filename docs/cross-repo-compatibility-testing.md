@@ -96,6 +96,35 @@ This lane covers simultaneous registration and live forwarding with the
 in-tree artifacts, local discovery and a single namespace. It does not certify
 published client coordinates, external registries or protocol shutdown isolation.
 
+## In-tree mixed Spring MVC and WebSocket smoke test
+
+For the HTTP and WebSocket case of [#8428](https://github.com/apache/shenyu/issues/8428),
+start a fresh H2 Admin and bootstrap as above with Divide, contextPath and
+WebSocket enabled in the default namespace. Let the native WebSocket example
+register both routes over HTTP using local discovery. The example has its own
+Maven reactor, so install both starters from this checkout first.
+
+```bash
+./mvnw -pl :shenyu-spring-boot-starter-client-spring-websocket -am install \
+  -Dtest=MixedStarterUriRegistrationTest -Dsurefire.failIfNoSpecifiedTests=false -Dmaven.javadoc.skip=true
+./mvnw -f shenyu-examples/pom.xml -pl :shenyu-example-spring-native-websocket -am test \
+  -Dtest=MixedWebSocketGatewayTest -Dsurefire.failIfNoSpecifiedTests=false -Dshenyu.test.mixed-gateway=true
+```
+
+One Spring application listens on two loopback ports. A test filter rejects
+requests on the wrong connector so a registration that reuses the other
+starter's port fails the test.
+
+| Gateway request | Upstream port | Expected result |
+| --- | --- | --- |
+| WebSocket `/mixed-ws/myWebSocket?token=<id>` | 18182 | Sending `ping` returns the example's echo with the session ID and payload. |
+| `GET /mixed-mvc/ws/sendMsg?token=<id>&msg=from-mvc` | 18180 | HTTP 200 with `Message sent successfully` and `from-mvc` on the same open socket. |
+
+Use `shenyu.test.admin-url` and `shenyu.test.gateway-url` for alternative
+loopback URLs (defaults `http://127.0.0.1:19095` and `http://127.0.0.1:19195`).
+Set `shenyu.test.mixed-http-port` and `shenyu.test.mixed-websocket-port` to
+distinct free ports if needed. Stop both disposable processes after the run.
+
 ## Matrix and scheduling
 
 Resolve immutable client coordinates plus source ref and Admin/bootstrap image digest

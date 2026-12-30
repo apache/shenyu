@@ -18,7 +18,6 @@
 package org.apache.shenyu.plugin.agent.gateway.remote;
 
 import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.modelcontextprotocol.spec.McpSchema;
 import org.apache.shenyu.common.dto.AgentGatewayAggregationConfig;
@@ -417,7 +416,7 @@ public final class RemoteCatalogLifecycle {
     private <T> Mono<T> withArguments(final Map<String, Object> arguments,
                                     final BiFunction<RemoteToolDirectory, Map<String, Object>, Mono<T>> operation) {
         // Own nested input at assembly; each subscription receives a fresh copy and a directory lease.
-        var json = new ObjectMapper();
+        var json = RemoteMcpHttpSupport.JSON;
         var input = json.valueToTree(arguments);
         return withSnapshot(directory -> operation.apply(directory, json.convertValue(input.deepCopy(), new TypeReference<Map<String, Object>>() { })));
     }

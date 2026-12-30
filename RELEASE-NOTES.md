@@ -28,6 +28,24 @@
   `web-client` matched neither condition, so the gateway started successfully without any http
   client plugin and every proxied request failed without a startup hint. Deployments that
   currently run with an unsupported value have to correct it before upgrading. (#8321)
+- Admin now turns the path variables that Spring MVC and Spring WebSocket clients register into
+  wildcards again. These clients percent-encode the path, so `/order/{id}` got a rule for the
+  literal path `/order/%7Bid%7D`, which no request matches. Rules that were created that way are
+  not changed by the upgrade, because a registration keeps an existing rule with the same name.
+  Correct their condition, here to the path `/order/**` with the operator `pathPattern`, or delete
+  them before the client registers again. (#9345)
+
+- Modify Response rules that rewrite response bodies now default to a 1 MiB
+  (1,048,576 bytes) buffering limit when `maxBodySize` is omitted. A body at
+  the limit can still be rewritten; a larger body is rejected with an empty
+  HTTP 413 response if the response has not been committed. Before upgrading,
+  inventory existing body-rewrite rules and configure a suitable positive byte
+  limit for routes that legitimately return larger bodies. Set `maxBodySize`
+  to `0` only when explicitly accepting the previous unbounded buffering
+  behavior and its memory risk. SSE responses bypass body rewriting, while
+  header and status rules remain effective. Rules without body modifications
+  are unaffected. Validate representative large responses and streaming routes
+  before rolling out across gateway replicas. (#9323)
 
 ## 2.7.2
 

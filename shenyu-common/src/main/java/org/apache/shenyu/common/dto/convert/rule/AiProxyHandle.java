@@ -141,9 +141,11 @@ public class AiProxyHandle {
     private Integer fallbackMaxTokens;
 
     /**
-     * enable proxy apikey authentication. When true, header X-API-KEY is required.
+     * Enable proxy key authentication using X-API-KEY by default.
      */
     private String proxyEnabled;
+
+    private boolean proxyBearerEnabled;
 
     /**
      * Read and validate an AI Proxy selector handle without including secrets in parse failures.
@@ -183,7 +185,13 @@ public class AiProxyHandle {
      * Check the opt-in and fields used to route caller credentials.
      */
     public void validateMode() {
+        if (proxyBearerEnabled && (isPassthrough() || !Boolean.parseBoolean(proxyEnabled))) {
+            throw new IllegalArgumentException("proxyBearerEnabled.requiresConvertedProxy");
+        }
         if (Objects.isNull(mode) || "converted".equals(mode)) {
+            if (hasProxyKeyIdentities() && !Boolean.parseBoolean(proxyEnabled)) {
+                throw new IllegalArgumentException("proxyKeyIdentities.requiresConvertedProxy");
+            }
             return;
         }
         if (!isPassthrough()) {
@@ -287,6 +295,14 @@ public class AiProxyHandle {
      */
     public AiModelRoutingPolicy getModelRouting() {
         return modelRouting;
+    }
+
+    /**
+     * Check whether this routed selector binds authenticated proxy keys to identities.
+     * @return true when at least one binding is configured
+     */
+    public boolean hasProxyKeyIdentities() {
+        return Objects.nonNull(modelRouting) && !modelRouting.proxyKeyIdentities().isEmpty();
     }
 
     /**
@@ -651,6 +667,24 @@ public class AiProxyHandle {
         this.proxyEnabled = proxyEnabled;
     }
 
+    /**
+     * Whether this selector also accepts proxy keys as Bearer tokens.
+     *
+     * @return true when Bearer admission is enabled
+     */
+    public boolean isProxyBearerEnabled() {
+        return proxyBearerEnabled;
+    }
+
+    /**
+     * Allow a converted selector to accept proxy keys as Bearer tokens.
+     *
+     * @param proxyBearerEnabled whether to accept Bearer tokens
+     */
+    public void setProxyBearerEnabled(final boolean proxyBearerEnabled) {
+        this.proxyBearerEnabled = proxyBearerEnabled;
+    }
+
     @Override
     public boolean equals(final Object o) {
         if (this == o) {
@@ -678,13 +712,15 @@ public class AiProxyHandle {
                 && Objects.equals(fallbackTargets, that.fallbackTargets)
                 && Objects.equals(requestBodyOverrides, that.requestBodyOverrides)
                 && Objects.equals(requestBodyForceOverride, that.requestBodyForceOverride)
-                && Objects.equals(proxyEnabled, that.proxyEnabled);
+                && Objects.equals(proxyEnabled, that.proxyEnabled)
+                && proxyBearerEnabled == that.proxyBearerEnabled;
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(provider, modelDiscoveryEnabled, modelRouting, mode, stripPrefix, baseUrl, apiKey, credentialRef, credentialVersion,
-                model, temperature, maxTokens, stream, fallbackConfig, dynamicFallbackEnabled, fallbackTargets, requestBodyOverrides, requestBodyForceOverride, proxyEnabled);
+                model, temperature, maxTokens, stream, fallbackConfig, dynamicFallbackEnabled, fallbackTargets, requestBodyOverrides, requestBodyForceOverride,
+                proxyEnabled, proxyBearerEnabled);
     }
 
     @Override
@@ -704,6 +740,7 @@ public class AiProxyHandle {
                 + (Objects.isNull(requestBodyOverrides) ? null : requestBodyOverrides.keySet())
                 + ", requestBodyForceOverride=" + requestBodyForceOverride
                 + ", proxyEnabled=" + proxyEnabled
+                + ", proxyBearerEnabled=" + proxyBearerEnabled
                 + '}';
     }
 

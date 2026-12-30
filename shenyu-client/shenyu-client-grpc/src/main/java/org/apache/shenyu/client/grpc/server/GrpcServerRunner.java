@@ -24,22 +24,27 @@ import org.apache.shenyu.client.grpc.GrpcClientEventListener;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationContext;
+import org.springframework.context.ApplicationContextAware;
 import org.springframework.context.ApplicationListener;
 import org.springframework.context.event.ContextRefreshedEvent;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Add grpc service and start grpc server.
  */
-public class GrpcServerRunner implements ApplicationListener<ContextRefreshedEvent> {
+public class GrpcServerRunner implements ApplicationContextAware, ApplicationListener<ContextRefreshedEvent> {
 
     private static final Logger LOG = LoggerFactory.getLogger(GrpcServerRunner.class);
 
     private final GrpcServerBuilder grpcServerBuilder;
 
     private final GrpcClientEventListener grpcClientEventListener;
+
+    private ApplicationContext applicationContext;
 
     public GrpcServerRunner(final GrpcServerBuilder grpcServerBuilder,
                             final GrpcClientEventListener grpcClientEventListener) {
@@ -48,7 +53,16 @@ public class GrpcServerRunner implements ApplicationListener<ContextRefreshedEve
     }
     
     @Override
+    public void setApplicationContext(@NotNull final ApplicationContext applicationContext) {
+        this.applicationContext = applicationContext;
+    }
+
+    @Override
     public void onApplicationEvent(@NotNull final ContextRefreshedEvent event) {
+        // A child context, such as the one of a separate management port, publishes its event here too. It has no gRPC services.
+        if (Objects.nonNull(applicationContext) && applicationContext != event.getApplicationContext()) {
+            return;
+        }
         startGrpcServer();
     }
 

@@ -63,7 +63,9 @@ public final class ServiceIngressRelation {
     }
 
     /**
-     * Get the service port selected by the ingress backend.
+     * Get the service port recorded for this relation. When an ingress references the same service
+     * on multiple ports, this holds only the first referenced port; endpoint resolution uses the
+     * per-selector bindings stored in {@code IngressSelectorCache}.
      *
      * @return selected service port, null if the backend does not select one
      */

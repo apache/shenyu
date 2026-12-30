@@ -29,6 +29,7 @@ import org.apache.shenyu.admin.model.entity.DiscoveryDO;
 import org.apache.shenyu.admin.model.entity.DiscoveryUpstreamDO;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.transfer.DiscoveryTransfer;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
@@ -48,9 +49,7 @@ import org.springframework.context.ApplicationEventPublisherAware;
 
 import java.net.URI;
 import java.sql.Timestamp;
-import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -71,7 +70,7 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
 
     private final Map<String, Set<String>> dataChangedEventListenerCache;
 
-    private final Map<String, DataChangedEventListener> dataChangedEventListenerMap = new HashMap<>();
+    private final Map<String, DataChangedEventListener> dataChangedEventListenerMap = new ConcurrentHashMap<>();
 
     private ApplicationEventPublisher eventPublisher;
 
@@ -118,7 +117,18 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
         discoveryConfig.setProps(properties);
         discoveryConfig.setServerLists(discoveryDO.getServerList());
         ShenyuInstanceRegisterRepository discoveryService = ShenyuInstanceRegisterRepositoryFactory.loadRepository(type);
-        discoveryService.init(discoveryConfig);
+        try {
+            discoveryService.init(discoveryConfig);
+        } catch (RuntimeException ex) {
+            if (!discoveryServiceCache.containsValue(discoveryService)) {
+                try {
+                    discoveryService.close();
+                } catch (RuntimeException closeFailure) {
+                    ex.addSuppressed(closeFailure);
+                }
+            }
+            throw ex;
+        }
         discoveryServiceCache.put(discoveryDO.getId(), discoveryService);
         dataChangedEventListenerCache.put(discoveryDO.getId(), new HashSet<>());
     }
@@ -131,6 +141,41 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
         }
     }
 
+    /**
+     * Retire all local registrations without deleting persisted selectors.
+     */
+    protected void closeRepositories() {
+        final Set<ShenyuInstanceRegisterRepository> repositories = new HashSet<>(discoveryServiceCache.values());
+        discoveryServiceCache.clear();
+        dataChangedEventListenerCache.clear();
+        dataChangedEventListenerMap.clear();
+        for (ShenyuInstanceRegisterRepository repository : repositories) {
+            try {
+                repository.close();
+            } catch (RuntimeException ex) {
+                LOG.warn("Failed to close discovery repository", ex);
+            }
+        }
+    }
+
+    /**
+     * Count locally registered service watches.
+     *
+     * @return watch count
+     */
+    public int watchCount() {
+        return dataChangedEventListenerMap.size();
+    }
+
+    /**
+     * Retire the callback for an unregistered service.
+     *
+     * @param discoveryId discovery id
+     * @param key service key
+     */
+    protected void removeChangedEventListener(final String discoveryId, final String key) {
+        dataChangedEventListenerMap.remove(discoveryId + Constants.COLONS + key);
+    }
 
     /**
      * removeDiscovery by ShenyuDiscoveryService#shutdown .
@@ -202,6 +247,16 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
         if (Objects.nonNull(registrationFencingGuard)) {
             registrationFencingGuard.assertSelectorWriteAllowed(proxySelectorDTO.getId());
         }
+        refreshUpstreams(discoveryHandlerDTO, proxySelectorDTO);
+    }
+
+    /**
+     * Read and reconcile a selector after checking its write guard.
+     *
+     * @param discoveryHandlerDTO discovery binding
+     * @param proxySelectorDTO selector
+     */
+    protected void refreshUpstreams(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {
         String discoveryId = discoveryHandlerDTO.getDiscoveryId();
         if (discoveryServiceCache.containsKey(discoveryId)) {
             ShenyuInstanceRegisterRepository shenyuDiscoveryService = discoveryServiceCache.get(discoveryId);
@@ -231,12 +286,9 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
             Set<String> urlList = discoveryUpstreamDataList.stream().map(DiscoveryUpstreamData::getUrl).collect(Collectors.toSet());
             List<DiscoveryUpstreamDO> discoveryUpstreamDOS = discoveryUpstreamMapper.selectByDiscoveryHandlerId(discoveryHandlerDTO.getId());
             Set<String> dbUrlList = discoveryUpstreamDOS.stream().map(DiscoveryUpstreamDO::getUpstreamUrl).collect(Collectors.toSet());
-            List<String> deleteIds = new ArrayList<>();
-            for (DiscoveryUpstreamDO discoveryUpstreamDO : discoveryUpstreamDOS) {
-                if (!urlList.contains(discoveryUpstreamDO.getUpstreamUrl())) {
-                    deleteIds.add(discoveryUpstreamDO.getId());
-                }
-            }
+            List<String> deleteIds = discoveryUpstreamDOS.stream()
+                    .filter(upstream -> !urlList.contains(upstream.getUpstreamUrl()))
+                    .map(DiscoveryUpstreamDO::getId).toList();
             if (!deleteIds.isEmpty()) {
                 discoveryUpstreamMapper.deleteByIds(deleteIds);
             }
@@ -360,7 +412,7 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
      * @param dataChangedEventListener dataChangedEventListener
      */
     public void addChangedEventListener(final String discoveryId, final String key, final DataChangedEventListener dataChangedEventListener) {
-        this.dataChangedEventListenerMap.put(discoveryId + ":" + key, dataChangedEventListener);
+        this.dataChangedEventListenerMap.put(discoveryId + Constants.COLONS + key, dataChangedEventListener);
     }
 
     /**
@@ -371,7 +423,7 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
      * @return {@link DataChangedEventListener}
      */
     public DataChangedEventListener getChangedEventListener(final String discoveryId, final String key) {
-        return this.dataChangedEventListenerMap.get(discoveryId + ":" + key);
+        return this.dataChangedEventListenerMap.get(discoveryId + Constants.COLONS + key);
     }
 
     /**

@@ -55,6 +55,19 @@ final class AiProxyHandleTest {
     }
 
     @Test
+    void bearerKeysRequireConvertedProxyAuthentication() {
+        AiProxyHandle legacy = AiProxyHandle.fromSelectorHandle("{\"proxyEnabled\":\"true\"}");
+        AiProxyHandle enabled = AiProxyHandle.fromSelectorHandle("{\"proxyEnabled\":\"true\",\"proxyBearerEnabled\":true}");
+        assertFalse(legacy.isProxyBearerEnabled());
+        assertTrue(enabled.isProxyBearerEnabled());
+        assertNotEquals(legacy, enabled);
+        assertNotEquals(legacy.hashCode(), enabled.hashCode());
+        assertThrows(IllegalArgumentException.class, () -> AiProxyHandle.fromSelectorHandle("{\"proxyBearerEnabled\":true}"));
+        assertThrows(IllegalArgumentException.class, () -> AiProxyHandle.fromSelectorHandle(
+                "{\"mode\":\"passthrough\",\"baseUrl\":\"https://vendor.example\",\"proxyEnabled\":\"true\",\"proxyBearerEnabled\":true}"));
+    }
+
+    @Test
     void testMaskApiKeyBoundaries() {
         assertNull(AiProxyHandle.maskApiKey(null));
         assertEquals("", AiProxyHandle.maskApiKey(""));

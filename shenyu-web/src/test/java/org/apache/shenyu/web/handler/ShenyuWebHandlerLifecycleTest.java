@@ -64,6 +64,10 @@ class ShenyuWebHandlerLifecycleTest {
 
     private final ShenyuPlugin plugin = mock(ShenyuPlugin.class);
 
+    {
+        when(plugin.named()).thenReturn("lifecycleTestPlugin");
+    }
+
     private final MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/lifecycle"));
 
     private final VirtualTimeScheduler scheduler = VirtualTimeScheduler.create();

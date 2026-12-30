@@ -179,6 +179,20 @@ public final class JsonUtils {
     }
 
     /**
+     * Try to read a string that is one complete JSON value.
+     *
+     * @param json the JSON string
+     * @return the value, or empty when the source is not JSON or has more text after the value
+     */
+    public static Optional<JsonNode> tryJsonToNode(final String json) {
+        try {
+            return Optional.of(MAPPER.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(json));
+        } catch (IOException e) {
+            return Optional.empty();
+        }
+    }
+
+    /**
      * String to Object.
      *
      * @param json         the object

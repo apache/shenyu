@@ -64,6 +64,26 @@ class DiscoverySyncRetryerTest {
     }
 
     @Test
+    void testStartupScanRetriesWhenDatabaseIsUnavailable() {
+        retryer.recover(() -> {
+            throw new DataAccessResourceFailureException("database is down");
+        }, false);
+        assertEquals(10, takeScheduledDelay());
+    }
+
+    @Test
+    void testClusterRecoveryRunsOffTheElectionThread() throws InterruptedException {
+        Thread election = Thread.currentThread();
+        CountDownLatch recovered = new CountDownLatch(1);
+        retryer.recover(() -> {
+            if (Thread.currentThread() != election) {
+                recovered.countDown();
+            }
+        }, true);
+        assertTrue(recovered.await(5, TimeUnit.SECONDS));
+    }
+
+    @Test
     void testRetryKeepsOnlyTheDiscoveriesThatAreStillUnavailable() {
         failures.put("registry-down", new ShenyuException("registry is down"));
         failures.put("database-down", new DataAccessResourceFailureException("database is down"));

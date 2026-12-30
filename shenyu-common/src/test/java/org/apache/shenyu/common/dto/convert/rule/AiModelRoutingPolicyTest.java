@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AiModelRoutingPolicyTest {
 
@@ -41,12 +42,46 @@ class AiModelRoutingPolicyTest {
         String handle = "{\"modelRouting\":" + POLICY + "}";
         AiModelRoutingPolicy snapshot = AiModelRoutingPolicy.fromHandle(handle);
         assertEquals(snapshot, GsonUtils.getInstance().fromJson(handle, AiProxyHandle.class).getModelRouting());
+        assertTrue(snapshot.proxyKeyIdentities().isEmpty());
         assertEquals(2, snapshot.tenants().get("blue").get("assistant").get("west"));
         assertThrows(UnsupportedOperationException.class, () -> snapshot.tenants().get("blue").get("assistant").clear());
         assertThrows(UnsupportedOperationException.class, () -> snapshot.targets().get("west").capabilities().clear());
         assertFalse(snapshot.toString().contains("service/key"));
         assertFalse(snapshot.targets().get("west").toString().contains("service/key"));
         assertNull(AiModelRoutingPolicy.fromHandle("{\"model\":\"gpt-a\"}"));
+    }
+
+    @Test
+    void shouldPublishSelectorLocalProxyKeyIdentityBindings() {
+        String handle = withBindings("{\"key-1\":{\"tenant\":\"blue\",\"subject\":\"caller@example.org\"}}");
+        AiModelRoutingPolicy snapshot = AiModelRoutingPolicy.fromHandle(handle);
+        assertEquals(snapshot, AiProxyHandle.fromSelectorHandle(handle).getModelRouting());
+        assertEquals(new AiModelRoutingPolicy.ProxyKeyIdentity("blue", "caller@example.org"), snapshot.proxyKeyIdentities().get("key-1"));
+        assertThrows(UnsupportedOperationException.class, () -> snapshot.proxyKeyIdentities().clear());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"null", "[]", "{\"bad id\":{\"tenant\":\"blue\",\"subject\":\"caller\"}}",
+        "{\"id\":{\"tenant\":\"other\",\"subject\":\"caller\"}}", "{\"id\":{\"tenant\":\"blue\"}}",
+        "{\"id\":{\"tenant\":\"blue\",\"subject\":\"\"}}", "{\"id\":{\"tenant\":\"blue\",\"subject\":123}}",
+        "{\"id\":{\"tenant\":\"blue\",\"subject\":\"one\",\"subject\":\"two\"}}",
+        "{\"id\":{\"tenant\":\"blue\",\"subject\":\"caller\",\"extra\":true}}"})
+    void shouldRejectMalformedOrUnscopedBindings(final String bindings) {
+        IllegalArgumentException failure = assertThrows(IllegalArgumentException.class, () -> AiModelRoutingPolicy.fromHandle(withBindings(bindings)));
+        assertEquals("Invalid AI virtual-model policy", failure.getMessage());
+    }
+
+    @Test
+    void shouldRequireConvertedModeWithProxyKeyAdmission() {
+        String handle = withBindings("{\"key-1\":{\"tenant\":\"blue\",\"subject\":\"caller\"}}");
+        String disabled = handle.replace("true", "false");
+        assertThrows(IllegalArgumentException.class, () -> AiModelRoutingPolicy.fromHandle(disabled));
+        assertThrows(IllegalArgumentException.class, () -> AiProxyHandle.fromSelectorHandle(disabled));
+        assertThrows(IllegalArgumentException.class, () -> AiProxyHandle.fromSelectorHandle("{\"mode\":\"passthrough\"," + handle.substring(1)));
+    }
+
+    private String withBindings(final String bindings) {
+        return "{\"proxyEnabled\":\"true\",\"modelRouting\":{\"revision\":1,\"targets\":{},\"tenants\":{\"blue\":{}},\"proxyKeyIdentities\":" + bindings + "}}";
     }
 
     @ParameterizedTest

@@ -33,6 +33,7 @@ import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.PluginHandlerEventEnum;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
+import org.apache.shenyu.common.utils.PluginOrderResolver;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.base.lifecycle.SharedResourcePool.LifecycleException;
 import org.apache.shenyu.plugin.base.lifecycle.SharedResourcePool.Reason;
@@ -50,6 +51,7 @@ import org.springframework.lang.NonNull;
 
 import java.util.AbstractMap;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -708,10 +710,28 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
         if (Objects.isNull(eventPublisher) || Objects.isNull(pluginData.getSort())) {
             return;
         }
+        boolean anchorsChanged = !Objects.equals(sortAfter(oldPluginData), sortAfter(pluginData))
+                || !Objects.equals(sortBefore(oldPluginData), sortBefore(pluginData));
+        if (pluginData.getSort() == PluginOrderResolver.DEFERRED_ORDER) {
+            if (anchorsChanged) {
+                eventPublisher.publishEvent(new PluginHandlerEvent(PluginHandlerEventEnum.SORTED, pluginData));
+            }
+            return;
+        }
         if (Objects.isNull(oldPluginData) || Objects.isNull(oldPluginData.getSort())
-                || !Objects.equals(oldPluginData.getSort(), pluginData.getSort())) {
+                || !Objects.equals(oldPluginData.getSort(), pluginData.getSort()) || anchorsChanged) {
             eventPublisher.publishEvent(new PluginHandlerEvent(PluginHandlerEventEnum.SORTED, pluginData));
         }
+    }
+
+    private Set<String> sortAfter(final PluginData pluginData) {
+        return Objects.isNull(pluginData) || Objects.isNull(pluginData.getSortAfter())
+                ? Collections.emptySet() : pluginData.getSortAfter();
+    }
+
+    private Set<String> sortBefore(final PluginData pluginData) {
+        return Objects.isNull(pluginData) || Objects.isNull(pluginData.getSortBefore())
+                ? Collections.emptySet() : pluginData.getSortBefore();
     }
 
     /**

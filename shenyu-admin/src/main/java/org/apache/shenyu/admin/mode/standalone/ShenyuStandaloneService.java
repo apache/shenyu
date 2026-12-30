@@ -17,8 +17,10 @@
 
 package org.apache.shenyu.admin.mode.standalone;
 
+import jakarta.annotation.Resource;
 import org.apache.shenyu.admin.mode.ShenyuRunningModeService;
 import org.apache.shenyu.admin.scale.scaler.ScaleLifecycleService;
+import org.apache.shenyu.admin.service.DiscoveryService;
 import org.apache.shenyu.admin.service.impl.InstanceCheckService;
 import org.apache.shenyu.admin.service.impl.UpstreamCheckService;
 import org.apache.shenyu.admin.service.manager.LoadServiceDocEntry;
@@ -30,6 +32,9 @@ public class ShenyuStandaloneService implements ShenyuRunningModeService {
     private final LoadServiceDocEntry loadServiceDocEntry;
 
     private final InstanceCheckService instanceCheckService;
+
+    @Resource
+    private DiscoveryService discoveryService;
 
     private final ScaleLifecycleService scaleLifecycleService;
     
@@ -52,12 +57,15 @@ public class ShenyuStandaloneService implements ShenyuRunningModeService {
 
         scaleLifecycleService.start();
 
+        discoveryService.startEurekaDiscovery(false);
+
         // load api
         loadServiceDocEntry.loadApiDocument();
     }
     
     @Override
     public void shutdown() {
+        discoveryService.stopEurekaDiscovery();
         upstreamCheckService.close();
         instanceCheckService.close();
         scaleLifecycleService.stop();

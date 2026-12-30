@@ -34,8 +34,10 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -192,6 +194,65 @@ public final class AgentMcpResourceDispatcherTest {
         assertEquals(0, remoteReads.get());
     }
 
+    @Test
+    public void testDispatchReadPropagatesTenantAndPreservesUnscopedContext() {
+        AtomicReference<AgentResourceInvocation> captured = new AtomicReference<>();
+        AgentResourceRegistry registry = new AgentResourceRegistry(List.of(
+                capturingLocalProvider("local-doc", "docs://readme", false, "readme-body", captured),
+                capturingLocalProvider("local-tmpl", "docs://items/{id}", true, "item-body", captured)));
+        final AgentMcpResourceDispatcher dispatcher = new AgentMcpResourceDispatcher(registry);
+        Set<String> resources = Set.of("local-doc", "local-tmpl");
+
+        AgentMcpExecutionContext tenantAlpha = context(resources, resources, "tenant-alpha");
+        StepVerifier.create(dispatcher.dispatch(
+                        request("resources/read", MAPPER.createObjectNode().put("uri", "docs://readme")), tenantAlpha, null))
+                .assertNext(result -> assertEquals("readme-body", result.path("contents").get(0).path("text").asText()))
+                .verifyComplete();
+        assertEquals(Optional.of("tenant-alpha"), captured.get().getContext().getTenant());
+        assertEquals("alice", captured.get().getContext().getSubject());
+        assertEquals("req-1", captured.get().getContext().getRequestId());
+        assertEquals("rule-1", captured.get().getContext().getRuleId());
+        assertEquals(1L, captured.get().getContext().getConfigurationVersion());
+
+        StepVerifier.create(dispatcher.dispatch(
+                        request("resources/read", MAPPER.createObjectNode().put("uri", "docs://items/42")), tenantAlpha, null))
+                .assertNext(result -> assertEquals("item-body", result.path("contents").get(0).path("text").asText()))
+                .verifyComplete();
+        assertEquals(Optional.of("tenant-alpha"), captured.get().getContext().getTenant());
+        assertEquals(Map.of("id", "42"), captured.get().getVariables());
+
+        AgentMcpExecutionContext tenantBeta = context(resources, resources, "tenant-beta");
+        StepVerifier.create(dispatcher.dispatch(
+                        request("resources/read", MAPPER.createObjectNode().put("uri", "docs://readme")), tenantBeta, null))
+                .assertNext(result -> assertEquals("readme-body", result.path("contents").get(0).path("text").asText()))
+                .verifyComplete();
+        assertEquals(Optional.of("tenant-beta"), captured.get().getContext().getTenant());
+
+        AgentMcpExecutionContext unscoped = context(resources, resources, null);
+        StepVerifier.create(dispatcher.dispatch(
+                        request("resources/read", MAPPER.createObjectNode().put("uri", "docs://readme")), unscoped, null))
+                .assertNext(result -> assertEquals("readme-body", result.path("contents").get(0).path("text").asText()))
+                .verifyComplete();
+        assertEquals(Optional.empty(), captured.get().getContext().getTenant());
+    }
+
+    private static AgentResourceProvider capturingLocalProvider(final String name, final String uri, final boolean template,
+                                                                final String text, final AtomicReference<AgentResourceInvocation> captured) {
+        AgentResourceDefinition def = new AgentResourceDefinition(name, uri, "desc", "text/plain", template);
+        return new AgentResourceProvider() {
+            @Override
+            public AgentResourceDefinition getDefinition() {
+                return def;
+            }
+
+            @Override
+            public Mono<List<AgentResourceContent>> read(final AgentResourceInvocation invocation) {
+                captured.set(invocation);
+                return Mono.just(List.of(AgentResourceContent.text(invocation.getUri(), "text/plain", text)));
+            }
+        };
+    }
+
     private static AgentResourceProvider localProvider(final String name, final String uri,
                                                        final boolean template, final String text) {
         return localProvider(name, uri, template, text, new AtomicInteger());
@@ -256,8 +317,12 @@ public final class AgentMcpResourceDispatcherTest {
     }
 
     private static AgentMcpExecutionContext context(final Set<String> ruleResources, final Set<String> grants) {
+        return context(ruleResources, grants, null);
+    }
+
+    private static AgentMcpExecutionContext context(final Set<String> ruleResources, final Set<String> grants, final String tenant) {
         return new AgentMcpExecutionContext("req-1", "alice", "rule-1", 1L,
-                Set.of(), Set.of(), Instant.MAX, AgentGatewayResultFilterConfig.empty(), ruleResources, grants);
+                Set.of(), Set.of(), Instant.MAX, AgentGatewayResultFilterConfig.empty(), ruleResources, grants, tenant);
     }
 
     private static AgentMcpRequest request(final String method, final ObjectNode params) {

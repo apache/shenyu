@@ -654,10 +654,10 @@ is unavailable. Changes reach each gateway through its normal data-sync channel.
 ## Tenant virtual models
 
 Two tenants can call the same `model` alias and use separate upstream models and
-credentials. Enable the Agent Gateway LLM security integration with an authoritative
-tenant resolver and place it before AI Proxy. Only an authenticated tenant and subject
-can use an enrolled selector. A caller-supplied tenant header or a plain proxy API key
-does not establish that identity. Existing proxy-key admission still applies if enabled.
+credentials. Each caller needs an authenticated tenant and subject. Configure the
+Agent Gateway LLM security integration with an authoritative tenant resolver before
+AI Proxy, or bind a proxy key to an identity in the selector as shown below.
+AI Proxy ignores caller-supplied tenant headers.
 
 Tenant model routing uses converted mode. Admin rejects a selector that combines
 `modelRouting` with `mode: passthrough`, which forwards directly to a vendor.
@@ -694,6 +694,15 @@ decoded value. The nested policy can be edited through the Admin API.
   }
 }
 ```
+
+To bind a proxy key, set `"proxyEnabled": "true"` on the handle and add
+`"proxyKeyIdentities": {"key-id": {"tenant": "team-a", "subject": "client-a"}}`
+inside `modelRouting`. Replace `key-id` with the Admin mapping's internal ID.
+Keep the raw proxy key out of the policy. Increase `revision` whenever bindings change.
+The gateway validates the key in `X-API-KEY` against this selector and namespace.
+An existing trusted identity must match the binding. An unbound key still requires
+a trusted tenant and subject. With bindings enabled, upstream requests always use
+the target's mounted credential, so the proxy mapping can omit its upstream key.
 
 Under `shenyu.plugins.ai.proxy.credential-directory`, provide one mounted credential
 per target. For example, `east/v1.json` has the following shape. Set `name` to the
