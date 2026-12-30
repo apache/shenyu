@@ -24,6 +24,8 @@ import org.apache.shenyu.common.audit.AgentInvocationAuditBridge;
 import org.apache.shenyu.common.audit.AgentInvocationAuditEvent;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.exception.ShenyuException;
+import org.apache.shenyu.common.metrics.AiBudgetFacts;
+import org.apache.shenyu.common.metrics.AiFallbackFacts;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
@@ -257,6 +259,81 @@ class AiProxyEngineOrchestrationTest {
         assertEquals(List.of(new AiProxyAttemptEvent(events.get(0).invocationId(), 0,
                 AiProxyAttemptEvent.Phase.PRIMARY,
                 AiProxyAttemptEvent.Reason.REQUEST_DEADLINE_EXCEEDED, null)), events);
+    }
+
+    @Test
+    void fallbackUsesOnlyTheRemainingRequestBudgetAndAuditsBothAttempts() {
+        // The shared budget is the engine-local deadline: it starts when the engine starts
+        // timing the request, not at the admission layer of #7931. The transport is simulated
+        // and the audit is collected in memory, so this proves the budget arithmetic and the
+        // cancellation of the started fallback, not a real upstream cancellation, a persisted
+        // audit record or a billing settlement.
+        final Duration sharedBudget = Duration.ofMillis(5000);
+        // The primary consumes most of the shared budget and then fails, which leaves the
+        // fallback a remainder of the shared budget instead of a budget of its own.
+        final Duration primaryWork = Duration.ofMillis(3000);
+        // The response comes after the remaining budget but before a fresh full budget
+        // would expire, so resetting the attempt timeout would let this request succeed.
+        final Duration fallbackResponseDelay = Duration.ofMillis(3500);
+        final AtomicInteger calls = new AtomicInteger();
+        final AtomicBoolean fallbackCancelled = new AtomicBoolean();
+        final List<AgentInvocationAuditEvent> audits = new CopyOnWriteArrayList<>();
+        final AgentRequestContext requestContext = new AgentRequestContext("shared-budget", "llm", "selector", "rule");
+        final AiProxyRetryProperties settings = new AiProxyRetryProperties(0, 0, Duration.ZERO);
+        settings.setRequestDeadline(sharedBudget);
+        final AiProxyEngine engine = AiProxyEngine.builder(new AiProxyProtocolFactory(List.of(new OpenAiChat())),
+                new AiProxyProviderFactory(List.of(new OpenAi())), protocolRouteResolver(), request -> {
+                    if (calls.incrementAndGet() == 1) {
+                        return Mono.delay(primaryWork).thenReturn(response(503, Flux.just(bytes("busy"))));
+                    }
+                    return Mono.delay(fallbackResponseDelay)
+                            .thenReturn(response(200, Flux.just(bytes("too late"))))
+                            .doOnCancel(() -> fallbackCancelled.set(true));
+                })
+                .retryProperties(settings)
+                .observer(AgentInvocationAuditBridge.ai(null, audits::add))
+                .build();
+
+        // Virtual time would advance the delays but not the deadline's monotonic clock.
+        // The two-second admission margin leaves room for real scheduler delays.
+        StepVerifier.create(engine.execute(BODY, config(false, "main"), Optional.of(config(false, "fallback")),
+                        result -> result.getBody().then())
+                        .contextWrite(context -> context.put(AgentRequestContext.REACTOR_KEY, requestContext)))
+                .expectErrorSatisfies(error -> assertEquals("AI proxy request deadline exceeded", error.getMessage()))
+                .verify(Duration.ofSeconds(15));
+
+        assertEquals(2, calls.get(), "only primary and fallback should start");
+        assertTrue(fallbackCancelled.get(), "the shared deadline must cancel the active fallback");
+        await().atMost(Duration.ofSeconds(10)).until(() -> audits.stream()
+                .anyMatch(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL));
+        assertEquals(3, audits.size(), "two actual attempts and one logical terminal");
+        assertTrue(audits.stream().allMatch(event -> requestContext.getRequestId().equals(event.getRequestId())));
+        final AgentInvocationAuditEvent primary = audits.stream()
+                .filter(event -> event.getAttempt().equals(Optional.of(1))).findFirst().orElseThrow();
+        assertEquals(Optional.of(503), primary.getHttpStatus());
+        assertTrue(primary.getFallbackFacts().isEmpty());
+        final AgentInvocationAuditEvent fallback = audits.stream()
+                .filter(event -> event.getAttempt().equals(Optional.of(2))).findFirst().orElseThrow();
+        final AiBudgetFacts budget = fallback.getBudgetFacts().orElseThrow();
+        assertEquals(sharedBudget.toMillis(), budget.timeoutBudgetMillis());
+        // The fallback is admitted against what the shared budget left, never against a fresh
+        // budget of its own. The primary delays at least its own duration, so the remainder
+        // can never exceed the part of the shared budget the primary did not use, and a slower
+        // scheduler only shrinks it further.
+        assertTrue(budget.remainingBudgetMillis() > 0L,
+                "the fallback was admitted against a live deadline, so budget was left");
+        assertTrue(budget.remainingBudgetMillis() <= sharedBudget.minus(primaryWork).toMillis(),
+                "the fallback must report the remainder of the shared budget, not a fresh one");
+        assertEquals("TIMEOUT", fallback.getOutcome());
+        final AiFallbackFacts transition = fallback.getFallbackFacts().orElseThrow();
+        assertEquals("main", transition.fromModel());
+        assertEquals("fallback", transition.toModel());
+        assertEquals(AiFallbackFacts.Reason.UPSTREAM_STATUS, transition.reason());
+        final AgentInvocationAuditEvent logical = audits.stream()
+                .filter(event -> event.getRecordType() == AgentInvocationAuditEvent.RecordType.LOGICAL).findFirst().orElseThrow();
+        assertEquals(Optional.of(0), logical.getRetryCount());
+        assertEquals("TIMEOUT", logical.getOutcome());
+        assertEquals(budget, logical.getBudgetFacts().orElseThrow());
     }
 
     @Test
