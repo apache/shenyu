@@ -65,7 +65,10 @@ The Agent Gateway rule must separately enable the intended tools. Both
 `tools/list` and `tools/call` use this same permission snapshot, for JSON and SSE.
 Unauthorized calls are rejected before tool execution; listing does not grant
 permission. Existing tool registration, target restrictions and result filtering
-remain in effect. The adapter adds no prompts/resources authorization.
+remain in effect. The example grants tools only. Bindings can grant
+[prompts](agent-gateway-prompts.md) and
+[resources](../shenyu-plugin/shenyu-plugin-agent-gateway/README.md#explicit-resource-grants-in-built-in-adapters)
+separately.
 
 ## Isolation, conflicts and changes
 
