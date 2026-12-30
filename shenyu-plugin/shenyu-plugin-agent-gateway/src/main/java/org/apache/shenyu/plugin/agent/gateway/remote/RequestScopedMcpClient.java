@@ -17,8 +17,6 @@
 
 package org.apache.shenyu.plugin.agent.gateway.remote;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -74,9 +72,7 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
 
     private static final int HTTP_TOO_MANY_REQUESTS = 429;
 
-    private static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-
-    private static final int MAX_REQUEST_BYTES = 8192;
+    private static final ObjectMapper JSON = RemoteMcpHttpSupport.JSON;
 
     private static final int MAX_IN_FLIGHT = 64;
 
@@ -93,6 +89,8 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
     private final URI endpoint;
 
     private final String name;
+
+    private final int maxRequestBytes;
 
     private final String authorization;
 
@@ -175,9 +173,11 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
             throw new SecurityException("Route does not match the credential binding");
         }
         this.route = Objects.requireNonNull(route, "route");
-        http = ApacheRemoteMcpTransport.create(route, testContext);
+        http = ApacheRemoteMcpTransport.create(route, testContext, binding.config().responseBytes());
         this.endpoint = binding.config().endpoint();
         this.name = binding.config().name();
+        // Trusted, immutable budget snapshot captured at binding time; request metadata cannot change it.
+        this.maxRequestBytes = binding.config().requestBytes();
         this.authorization = binding.authorization();
         this.observer = observer;
         this.sessionIdleTtl = sessionIdleTtl;
@@ -395,7 +395,7 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
                 return Mono.error(new TimeoutException("Deadline expired before upstream side effect"));
             }
             byte[] requestBytes = message.toString().getBytes(StandardCharsets.UTF_8);
-            if (requestBytes.length > MAX_REQUEST_BYTES) {
+            if (requestBytes.length > maxRequestBytes) {
                 return Mono.error(new IllegalArgumentException("Request byte limit"));
             }
             // A shared handshake, directory refresh or session cleanup never belongs to an Agent call.

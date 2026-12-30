@@ -25,6 +25,7 @@ import org.apache.shiro.lang.codec.Base64;
 import java.io.Serializable;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * this is plugin view to web front.
@@ -57,6 +58,16 @@ public class PluginVO implements Serializable {
      * plugin sort.
      */
     private Integer sort;
+
+    /**
+     * plugin names to sort after.
+     */
+    private Set<String> sortAfter;
+
+    /**
+     * plugin names to sort before.
+     */
+    private Set<String> sortBefore;
 
     /**
      * whether enabled.
@@ -199,6 +210,42 @@ public class PluginVO implements Serializable {
     }
 
     /**
+     * Gets the value of sortAfter.
+     *
+     * @return the value of sortAfter
+     */
+    public Set<String> getSortAfter() {
+        return sortAfter;
+    }
+
+    /**
+     * Sets the sortAfter.
+     *
+     * @param sortAfter sortAfter
+     */
+    public void setSortAfter(final Set<String> sortAfter) {
+        this.sortAfter = sortAfter;
+    }
+
+    /**
+     * Gets the value of sortBefore.
+     *
+     * @return the value of sortBefore
+     */
+    public Set<String> getSortBefore() {
+        return sortBefore;
+    }
+
+    /**
+     * Sets the sortBefore.
+     *
+     * @param sortBefore sortBefore
+     */
+    public void setSortBefore(final Set<String> sortBefore) {
+        this.sortBefore = sortBefore;
+    }
+
+    /**
      * Gets the value of enabled.
      *
      * @return the value of enabled
@@ -295,11 +342,14 @@ public class PluginVO implements Serializable {
      * @return {@linkplain PluginVO}
      */
     public static PluginVO buildPluginVO(final PluginDO pluginDO) {
-        return new PluginVO(pluginDO.getId(), pluginDO.getRole(), pluginDO.getName(),
+        PluginVO pluginVO = new PluginVO(pluginDO.getId(), pluginDO.getRole(), pluginDO.getName(),
                 pluginDO.getConfig(), pluginDO.getSort(), pluginDO.getEnabled(),
                 DateUtils.localDateTimeToString(pluginDO.getDateCreated().toLocalDateTime()),
                 DateUtils.localDateTimeToString(pluginDO.getDateUpdated().toLocalDateTime()),
                 Optional.ofNullable(pluginDO.getPluginJar()).map(Base64::encodeToString).orElse(""),
                 Lists.newArrayList());
+        pluginVO.setSortAfter(pluginDO.getSortAfter());
+        pluginVO.setSortBefore(pluginDO.getSortBefore());
+        return pluginVO;
     }
 }

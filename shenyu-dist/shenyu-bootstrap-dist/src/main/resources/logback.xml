@@ -18,7 +18,6 @@
 
 <configuration>
 
-    <shutdownHook class="ch.qos.logback.core.hook.DelayingShutdownHook"/>
     <statusListener class="ch.qos.logback.core.status.OnConsoleStatusListener"/>
     <property name="LOG_HOME" value="${log.home:-./logs}"/>
     <property name="LOG_APP_NAME" value="${log.app-name:-shenyu-bootstrap}"/>

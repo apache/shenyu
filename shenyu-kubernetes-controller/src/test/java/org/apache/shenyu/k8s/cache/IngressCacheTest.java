@@ -59,4 +59,24 @@ public final class IngressCacheTest {
         assertNull(cache.get(TEST_NS, TEST_NAME));
         assertNull(cache.remove(TEST_NS, TEST_NAME));
     }
+
+    @Test
+    public void testKeysWithHyphensDoNotCollideAcrossNamespaces() {
+        V1Ingress first = new V1Ingress().metadata(new V1ObjectMeta().namespace("ns-a").name("b"));
+        V1Ingress second = new V1Ingress().metadata(new V1ObjectMeta().namespace("ns").name("a-b"));
+        try {
+            cache.put("ns-a", "b", first);
+            cache.put("ns", "a-b", second);
+
+            assertSame(first, cache.get("ns-a", "b"));
+            assertSame(second, cache.get("ns", "a-b"));
+
+            assertSame(first, cache.remove("ns-a", "b"));
+            assertNull(cache.get("ns-a", "b"));
+            assertSame(second, cache.get("ns", "a-b"));
+        } finally {
+            cache.remove("ns-a", "b");
+            cache.remove("ns", "a-b");
+        }
+    }
 }

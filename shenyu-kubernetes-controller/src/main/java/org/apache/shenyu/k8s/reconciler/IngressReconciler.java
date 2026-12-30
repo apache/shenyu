@@ -24,7 +24,6 @@ import io.kubernetes.client.informer.SharedIndexInformer;
 import io.kubernetes.client.informer.cache.Lister;
 import io.kubernetes.client.openapi.ApiClient;
 import io.kubernetes.client.openapi.apis.CoreV1Api;
-import io.kubernetes.client.openapi.models.CoreV1EndpointPort;
 import io.kubernetes.client.openapi.models.V1EndpointAddress;
 import io.kubernetes.client.openapi.models.V1EndpointSubset;
 import io.kubernetes.client.openapi.models.V1Endpoints;
@@ -54,21 +53,18 @@ import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
-import org.apache.shenyu.common.dto.convert.selector.DivideUpstream;
-import org.apache.shenyu.common.dto.convert.selector.WebSocketUpstream;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.PluginRoleEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
-import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.k8s.cache.IngressCache;
 import org.apache.shenyu.k8s.cache.IngressSecretCache;
 import org.apache.shenyu.k8s.cache.IngressSelectorCache;
 import org.apache.shenyu.k8s.cache.ServiceIngressCache;
+import org.apache.shenyu.k8s.common.BackendTarget;
 import org.apache.shenyu.k8s.common.IngressBackendPort;
 import org.apache.shenyu.k8s.common.IngressConfiguration;
 import org.apache.shenyu.k8s.common.IngressConstants;
-import org.apache.shenyu.k8s.common.IngressUtils;
 import org.apache.shenyu.k8s.common.ServiceIngressRelation;
 import org.apache.shenyu.k8s.common.ShenyuMemoryConfig;
 import org.apache.shenyu.k8s.parser.IngressPluginDefinition;
@@ -79,7 +75,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import reactor.netty.tcp.SslProvider;
 
-import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -92,6 +87,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.locks.Lock;
 
 import static org.apache.shenyu.common.utils.IpUtils.getZookeeperHost;
 import static org.apache.shenyu.common.utils.IpUtils.isCompleteHost;
@@ -103,6 +99,8 @@ import static org.apache.shenyu.common.utils.IpUtils.replaceZookeeperHost;
 public class IngressReconciler implements Reconciler {
 
     private static final Logger LOG = LoggerFactory.getLogger(IngressReconciler.class);
+
+    private static final String KEY_SEPARATOR = "/";
 
     // ingressName serviceName selectorData ruleData
     private static Pair<Pair<String, String>, IngressConfiguration> globalDefaultBackend;
@@ -122,6 +120,8 @@ public class IngressReconciler implements Reconciler {
     private final TlsSecretTargets tlsTargets;
 
     private final TlsCertificateCatalog certificateCatalog;
+
+    private final IngressUpstreamPublisher publisher;
 
     /**
      * IngressReconciler Constructor.
@@ -167,6 +167,8 @@ public class IngressReconciler implements Reconciler {
         this.certificateCatalog = tlsTargets.certificateCatalog();
         this.ingressParser = ingressParser;
         this.apiClient = apiClient;
+        this.publisher = new IngressUpstreamPublisher(shenyuCacheRepository,
+                new IngressBackendResolver(ingressParser.getServiceLister(), ingressParser.getEndpointsLister()));
         initPlugins(shenyuCacheRepository);
     }
 
@@ -180,68 +182,152 @@ public class IngressReconciler implements Reconciler {
     public Result reconcile(final Request request) {
         LOG.info("Starting to reconcile ingress {}", request);
 
-        // Do not modify current ingress object directly
         final V1Ingress v1Ingress = this.ingressLister.namespace(request.getNamespace()).get(request.getName());
         final V1Ingress oldIngress = IngressCache.getInstance().get(request.getNamespace(), request.getName());
-        if (Objects.isNull(v1Ingress)) {
-            // A deleted Ingress is terminal, so its TLS refresh marker can never be consumed again.
-            IngressSecretCache.getInstance().consumeTlsDirty(request.getNamespace(), request.getName());
-            if (Objects.nonNull(oldIngress)) {
-                // Delete ingress binding selectors
-                doDeleteConfigByIngress(request, oldIngress);
+        if (Objects.isNull(v1Ingress) || !checkIngressClass(v1Ingress)) {
+            if (Objects.nonNull(v1Ingress)) {
+                LOG.info("IngressClass is not match {}", request);
+            }
+            cleanupIngress(request);
+            return new Result(false);
+        }
+        Map<String, String> annotations = getAnnotations(v1Ingress);
+        enablePluginsBasedOnAnnotations(v1Ingress, annotations, request);
 
-                // Remove ssl config
+        final boolean tlsDirty = IngressSecretCache.getInstance().consumeTlsDirty(request.getNamespace(), request.getName());
+        boolean changed = Objects.isNull(oldIngress) || !oldIngress.equals(v1Ingress) || tlsDirty;
+        List<ShenyuMemoryConfig> configs = null;
+        if (changed) {
+            try {
+                // Resolve and parse outside the Ingress lock so API calls never hold the lock and
+                // failures leave the last applied configuration intact.
+                V1Ingress ingressCopy = new V1IngressBuilder(v1Ingress).build();
+                configs = ingressParser.parse(ingressCopy, new CoreV1Api(apiClient));
+            } catch (EndpointsUnavailableException e) {
+                restoreTlsDirty(request, tlsDirty);
+                LOG.info("Retry ingress {}: {}", request, e.getMessage());
+                return new Result(true);
+            } catch (RuntimeException e) {
+                restoreTlsDirty(request, tlsDirty);
+                throw e;
+            }
+        }
+        return applyUnderLock(request, v1Ingress, changed, configs, tlsDirty);
+    }
+
+    private void cleanupIngress(final Request request) {
+        final String namespace = request.getNamespace();
+        final String ingressName = request.getName();
+        Lock lock = IngressLocks.get(namespace, ingressName);
+        lock.lock();
+        try {
+            // A deleted or unmatched Ingress is terminal, so its TLS refresh marker cannot be consumed later.
+            IngressSecretCache.getInstance().consumeTlsDirty(namespace, ingressName);
+            V1Ingress cached = IngressCache.getInstance().get(namespace, ingressName);
+            if (Objects.nonNull(cached)) {
+                doDeleteConfigByIngress(request, cached);
                 removeTlsByIngress(request);
-                IngressSecretCache.getInstance().removeDomainByIngress(request.getNamespace(), request.getName());
-
-                IngressCache.getInstance().remove(request.getNamespace(), request.getName());
+                IngressSecretCache.getInstance().removeDomainByIngress(namespace, ingressName);
+                IngressCache.getInstance().remove(namespace, ingressName);
                 LOG.info("Delete selector and rule for ingress {}", request);
             } else {
                 LOG.info("Cannot find ingress {}", request);
             }
-            return new Result(false);
+        } finally {
+            lock.unlock();
         }
-        Map<String, String> annotations = getAnnotations(v1Ingress);
-        if (!checkIngressClass(v1Ingress)) {
-            LOG.info("IngressClass is not match {}", request);
-            return new Result(false);
-        }
-        enablePluginsBasedOnAnnotations(v1Ingress, annotations, request);
+    }
 
-        if (Objects.isNull(oldIngress) || needUpdate(oldIngress, v1Ingress)) {
-            try {
-                // Resolve all backends before replacing the last successfully applied configuration.
-                V1Ingress ingressCopy = new V1IngressBuilder(v1Ingress).build();
-                List<ShenyuMemoryConfig> configs = ingressParser.parse(ingressCopy, new CoreV1Api(apiClient));
-                if (Objects.nonNull(oldIngress)) {
-                    doDeleteConfigByIngress(request, oldIngress);
-                }
-                addNewIngressConfigToShenyu(v1Ingress, configs);
-                // Clear the TLS refresh marker only after the new configuration was applied.
-                IngressSecretCache.getInstance().consumeTlsDirty(request.getNamespace(), request.getName());
-            } catch (EndpointsUnavailableException e) {
-                LOG.info("Retry ingress {}: {}", request, e.getMessage());
-                return new Result(true);
-            } catch (IOException e) {
-                LOG.error("add new ingress config error", e);
-                return new Result(true);
+    private Result applyUnderLock(final Request request,
+                                  final V1Ingress v1Ingress,
+                                  final boolean changed,
+                                  final List<ShenyuMemoryConfig> configs,
+                                  final boolean tlsDirty) {
+        final String namespace = request.getNamespace();
+        final String ingressName = request.getName();
+        Lock lock = IngressLocks.get(namespace, ingressName);
+        lock.lock();
+        try {
+            // Pre-read every TLS stream before deleting old routes or registering new relations
+            // so an IOException leaves the previously applied configuration intact.
+            final List<List<RawTlsCertificate>> rawTlsByConfig = changed ? readTlsStreams(configs) : Collections.emptyList();
+            V1Ingress lockedOldIngress = IngressCache.getInstance().get(namespace, ingressName);
+            if (changed && Objects.nonNull(lockedOldIngress)) {
+                doDeleteConfigByIngress(request, lockedOldIngress);
             }
+            // Register Service relations before resolving addresses so events arriving after the
+            // parse snapshot cannot be missed without a compensating refresh pass.
+            if (!isRulelessDefaultBackend(v1Ingress)) {
+                registerServiceRelations(request, v1Ingress);
+            }
+            if (changed) {
+                addNewIngressConfigToShenyu(v1Ingress, configs, rawTlsByConfig);
+            }
+            IngressCache.getInstance().put(namespace, ingressName, v1Ingress);
+            if (!changed) {
+                refreshUnchangedIngress(request, v1Ingress);
+            }
+            return new Result(false);
+        } catch (IOException e) {
+            restoreTlsDirty(request, tlsDirty);
+            LOG.error("add new ingress config error", e);
+            return new Result(true);
+        } catch (RuntimeException e) {
+            restoreTlsDirty(request, tlsDirty);
+            throw e;
+        } finally {
+            lock.unlock();
         }
-        IngressCache.getInstance().put(request.getNamespace(), request.getName(), v1Ingress);
+    }
+
+    private static void restoreTlsDirty(final Request request, final boolean tlsDirty) {
+        if (tlsDirty) {
+            IngressSecretCache.getInstance().markTlsDirty(request.getNamespace(), request.getName());
+        }
+    }
+
+    private static String namespacedKey(final String namespace, final String name) {
+        return namespace + KEY_SEPARATOR + name;
+    }
+
+    private static boolean isAnnotationEnabled(final Map<String, String> annotations, final String key) {
+        return Boolean.parseBoolean(annotations.get(key));
+    }
+
+    private void refreshUnchangedIngress(final Request request, final V1Ingress v1Ingress) {
+        String pluginName = getPluginName(v1Ingress);
+        if (!PluginEnum.DIVIDE.getName().equals(pluginName) && !PluginEnum.WEB_SOCKET.getName().equals(pluginName)) {
+            return;
+        }
+        if (isRulelessDefaultBackend(v1Ingress)) {
+            synchronized (IngressReconciler.class) {
+                String namespacedName = namespacedKey(request.getNamespace(), request.getName());
+                if (Objects.isNull(globalDefaultBackend) || !namespacedName.equals(globalDefaultBackend.getLeft().getLeft())) {
+                    return;
+                }
+                registerServiceRelations(request, v1Ingress);
+                publisher.refresh(v1Ingress, pluginName, binding -> true);
+            }
+            return;
+        }
+        publisher.refresh(v1Ingress, pluginName, binding -> true);
+    }
+
+    private void registerServiceRelations(final Request request, final V1Ingress v1Ingress) {
         final String serviceNamespace = Objects.requireNonNull(v1Ingress.getMetadata()).getNamespace();
         parseServiceFromIngress(v1Ingress).forEach((serviceName, port) -> {
             ServiceIngressCache.getInstance().putIngressName(serviceNamespace, serviceName,
                     new ServiceIngressRelation(request.getNamespace(), request.getName(), port));
-            LOG.info("Add service cache {} for ingress {}, the backend port is {}", serviceNamespace + "/" + serviceName,
-                    request.getNamespace() + "/" + request.getName(), port);
+            LOG.info("Add service cache {} for ingress {}, the backend port is {}", namespacedKey(serviceNamespace, serviceName),
+                    namespacedKey(request.getNamespace(), request.getName()), port);
         });
+    }
 
-        // Ensure upstream handles are populated from endpoints
-        // This handles the race condition where EndpointsReconciler may have already
-        // fired before ServiceIngressCache was populated during initial informer sync
-        updateUpstreamFromEndpoints(v1Ingress);
-
-        return new Result(false);
+    private static boolean isRulelessDefaultBackend(final V1Ingress ingress) {
+        return Objects.nonNull(ingress.getSpec())
+                && CollectionUtils.isEmpty(ingress.getSpec().getRules())
+                && Objects.nonNull(ingress.getSpec().getDefaultBackend())
+                && Objects.nonNull(ingress.getSpec().getDefaultBackend().getService());
     }
 
     private void removeTlsByIngress(final Request request) {
@@ -270,14 +356,14 @@ public class IngressReconciler implements Reconciler {
             if (Objects.nonNull(pluginData)) {
                 shenyuCacheRepository.saveOrUpdatePluginData(pluginData);
             }
-        } else if (Objects.equals(annotations.get(IngressConstants.PLUGIN_DUBBO_ENABLED), "true")) {
+        } else if (isAnnotationEnabled(annotations, IngressConstants.PLUGIN_DUBBO_ENABLED)) {
             String zookeeperUrl = getZookeeperUrl(annotations, request);
             enablePlugin(shenyuCacheRepository, PluginEnum.DUBBO, zookeeperUrl);
-        } else if (Objects.equals(annotations.get(IngressConstants.PLUGIN_WEB_SOCKET_ENABLED), "true")) {
+        } else if (isAnnotationEnabled(annotations, IngressConstants.PLUGIN_WEB_SOCKET_ENABLED)) {
             enablePlugin(shenyuCacheRepository, PluginEnum.WEB_SOCKET, null);
-        } else if (Objects.equals(annotations.get(IngressConstants.PLUGIN_GRPC_ENABLED), "true")) {
+        } else if (isAnnotationEnabled(annotations, IngressConstants.PLUGIN_GRPC_ENABLED)) {
             enablePlugin(shenyuCacheRepository, PluginEnum.GRPC, null);
-        } else if (Objects.equals(annotations.get(IngressConstants.PLUGIN_SOFA_ENABLED), "true")) {
+        } else if (isAnnotationEnabled(annotations, IngressConstants.PLUGIN_SOFA_ENABLED)) {
             String zookeeperUrl = getZookeeperUrl(annotations, request);
             enablePlugin(shenyuCacheRepository, PluginEnum.SOFA, zookeeperUrl);
         }
@@ -290,14 +376,14 @@ public class IngressReconciler implements Reconciler {
             List<String> metadataPaths = ingressParser.findMetadataPaths(pluginDefinition.get(), oldIngress);
             deleteSelectorByIngressName(request.getNamespace(), request.getName(), pluginDefinition.get().pluginName(),
                     metadataPaths);
-        } else if (Objects.equals(annotations.get(IngressConstants.PLUGIN_DUBBO_ENABLED), "true")) {
+        } else if (isAnnotationEnabled(annotations, IngressConstants.PLUGIN_DUBBO_ENABLED)) {
             deleteSelectorByIngressName(request.getNamespace(), request.getName(), PluginEnum.DUBBO.getName(),
                     annotations.get(IngressConstants.PLUGIN_DUBBO_CONTEXT_PATH));
-        } else if (Objects.equals(annotations.get(IngressConstants.PLUGIN_WEB_SOCKET_ENABLED), "true")) {
+        } else if (isAnnotationEnabled(annotations, IngressConstants.PLUGIN_WEB_SOCKET_ENABLED)) {
             deleteSelectorByIngressName(request.getNamespace(), request.getName(), PluginEnum.WEB_SOCKET.getName(), "");
-        } else if (Objects.equals(annotations.get(IngressConstants.PLUGIN_GRPC_ENABLED), "true")) {
+        } else if (isAnnotationEnabled(annotations, IngressConstants.PLUGIN_GRPC_ENABLED)) {
             deleteSelectorByIngressName(request.getNamespace(), request.getName(), PluginEnum.GRPC.getName(), "");
-        } else if (Objects.equals(annotations.get(IngressConstants.PLUGIN_SOFA_ENABLED), "true")) {
+        } else if (isAnnotationEnabled(annotations, IngressConstants.PLUGIN_SOFA_ENABLED)) {
             deleteSelectorByIngressName(request.getNamespace(), request.getName(), PluginEnum.SOFA.getName(),
                     annotations.get(IngressConstants.PLUGIN_SOFA_CONTEXT_PATH));
         } else {
@@ -306,14 +392,17 @@ public class IngressReconciler implements Reconciler {
         final String serviceNamespace = Objects.requireNonNull(oldIngress.getMetadata()).getNamespace();
         parseServiceFromIngress(oldIngress).forEach((serviceName, port) -> {
             ServiceIngressCache.getInstance().removeSpecifiedIngressName(serviceNamespace, serviceName, request.getNamespace(), request.getName());
-            LOG.info("Delete service cache {} for ingress {}", serviceNamespace + "/" + serviceName, request.getNamespace() + "/" + request.getName());
+            LOG.info("Delete service cache {} for ingress {}", namespacedKey(serviceNamespace, serviceName),
+                    namespacedKey(request.getNamespace(), request.getName()));
         });
         deleteGlobalDefaultBackend(request.getNamespace(), request.getName());
     }
 
     private void deleteGlobalDefaultBackend(final String namespace, final String name) {
-        if (Objects.nonNull(globalDefaultBackend) && (namespace + "/" + name).equals(globalDefaultBackend.getLeft().getLeft())) {
-            globalDefaultBackend = null;
+        synchronized (IngressReconciler.class) {
+            if (Objects.nonNull(globalDefaultBackend) && namespacedKey(namespace, name).equals(globalDefaultBackend.getLeft().getLeft())) {
+                globalDefaultBackend = null;
+            }
         }
     }
 
@@ -452,15 +541,14 @@ public class IngressReconciler implements Reconciler {
     }
 
     /**
-     * Parse the backend services referenced by the ingress, mapped to the service port selected by the ingress.
+     * Parse the backend services referenced by the ingress, mapped to the representative port.
      *
      * <p>The result is keyed by service name, so when an ingress routes several paths to the same service
      * with different service ports, only the port of the first path that references the service is kept.
-     * The relation cached for the ingress is therefore per service rather than per path, and an endpoint
-     * update rebuilds the upstream handle of that single port for every selector of the ingress.
+     * Per-selector upstream resolution uses the binding stored in {@link IngressSelectorCache}.</p>
      *
      * @param ingress ingress resource
-     * @return the backend service names mapped to the service port selected by the ingress
+     * @return the backend service names mapped to the representative service port
      */
     private Map<String, IngressBackendPort> parseServiceFromIngress(final V1Ingress ingress) {
         Map<String, IngressBackendPort> res = new HashMap<>(4);
@@ -469,17 +557,13 @@ public class IngressReconciler implements Reconciler {
         }
         String namespace = Objects.requireNonNull(ingress.getMetadata()).getNamespace();
         String name = ingress.getMetadata().getName();
-        String namespacedName = namespace + "/" + name;
+        String namespacedName = namespacedKey(namespace, name);
         V1IngressServiceBackend defaultBackendService = null;
         if (Objects.nonNull(ingress.getSpec().getDefaultBackend()) && Objects.nonNull(ingress.getSpec().getDefaultBackend().getService())) {
             defaultBackendService = ingress.getSpec().getDefaultBackend().getService();
             String defaultService = defaultBackendService.getName();
             if (Objects.isNull(ingress.getSpec().getRules())) {
-                if (Objects.nonNull(globalDefaultBackend)) {
-                    if (globalDefaultBackend.getLeft().getLeft().equals(namespacedName)) {
-                        res.put(defaultService, IngressBackendPort.from(defaultBackendService.getPort()));
-                    }
-                } else {
+                if (canTrackGlobalDefault(namespacedName)) {
                     res.put(defaultService, IngressBackendPort.from(defaultBackendService.getPort()));
                 }
                 return res;
@@ -500,61 +584,91 @@ public class IngressReconciler implements Reconciler {
                 }
             }
         }
+        // Register spec.defaultBackend.service after path references so the first path's port is
+        // kept on the legacy relation while fallback and deletion cleanup stay symmetric.
+        if (Objects.nonNull(defaultBackendService) && Objects.nonNull(defaultBackendService.getName())) {
+            res.putIfAbsent(defaultBackendService.getName(), IngressBackendPort.from(defaultBackendService.getPort()));
+        }
         return res;
     }
 
-    private boolean needUpdate(final V1Ingress oldIngress, final V1Ingress currentIngress) {
-        if (!oldIngress.equals(currentIngress)) {
-            return true;
+    private static boolean canTrackGlobalDefault(final String namespacedName) {
+        synchronized (IngressReconciler.class) {
+            return Objects.isNull(globalDefaultBackend)
+                    || globalDefaultBackend.getLeft().getLeft().equals(namespacedName);
         }
-        V1ObjectMeta metadata = currentIngress.getMetadata();
-        return Objects.nonNull(metadata)
-                && IngressSecretCache.getInstance().isTlsDirty(metadata.getNamespace(), metadata.getName());
     }
 
-    private void addNewIngressConfigToShenyu(final V1Ingress v1Ingress, final List<ShenyuMemoryConfig> shenyuMemoryConfigList) throws IOException {
+    private static List<List<RawTlsCertificate>> readTlsStreams(final List<ShenyuMemoryConfig> configs) throws IOException {
+        if (CollectionUtils.isEmpty(configs)) {
+            return Collections.emptyList();
+        }
+        List<List<RawTlsCertificate>> result = new ArrayList<>(configs.size());
+        for (ShenyuMemoryConfig config : configs) {
+            if (Objects.isNull(config) || CollectionUtils.isEmpty(config.getTlsConfigList())) {
+                result.add(Collections.emptyList());
+                continue;
+            }
+            List<RawTlsCertificate> rawList = new ArrayList<>(config.getTlsConfigList().size());
+            for (SslCrtAndKeyStream stream : config.getTlsConfigList()) {
+                rawList.add(new RawTlsCertificate(stream.getDomain(),
+                        IngressTlsStreams.read(stream.getKeyCertChainInputStream()),
+                        IngressTlsStreams.read(stream.getKeyInputStream())));
+            }
+            result.add(rawList);
+        }
+        return result;
+    }
+
+    private void addNewIngressConfigToShenyu(final V1Ingress v1Ingress,
+                                             final List<ShenyuMemoryConfig> shenyuMemoryConfigList,
+                                             final List<List<RawTlsCertificate>> rawTlsByConfig) {
         String pluginName = getPluginName(v1Ingress);
 
-        for (ShenyuMemoryConfig shenyuMemoryConfig : shenyuMemoryConfigList) {
+        for (int i = 0; i < shenyuMemoryConfigList.size(); i++) {
+            ShenyuMemoryConfig shenyuMemoryConfig = shenyuMemoryConfigList.get(i);
             if (Objects.nonNull(shenyuMemoryConfig)) {
-                processShenyuMemoryConfig(shenyuMemoryConfig, v1Ingress, pluginName);
+                List<RawTlsCertificate> rawTls = i < rawTlsByConfig.size() ? rawTlsByConfig.get(i) : Collections.emptyList();
+                processShenyuMemoryConfig(shenyuMemoryConfig, v1Ingress, pluginName, rawTls);
             }
         }
     }
 
-    private void processShenyuMemoryConfig(final ShenyuMemoryConfig shenyuMemoryConfig, final V1Ingress v1Ingress, final String pluginName) throws IOException {
+    private void processShenyuMemoryConfig(final ShenyuMemoryConfig shenyuMemoryConfig,
+                                           final V1Ingress v1Ingress,
+                                           final String pluginName,
+                                           final List<RawTlsCertificate> rawTlsCertificates) {
         List<IngressConfiguration> routeConfigList = shenyuMemoryConfig.getRouteConfigList();
 
         // Process global default backend if present. The parsers build one only from an ingress without rules,
-        // which has no route, so it must be handled before a configuration without routes is skipped.
+        // which has no route, so it must be handled before route processing.
         processGlobalDefaultBackend(shenyuMemoryConfig, v1Ingress, pluginName);
 
-        if (CollectionUtils.isEmpty(routeConfigList)) {
-            return;
-        }
+        if (CollectionUtils.isNotEmpty(routeConfigList)) {
+            for (IngressConfiguration routeConfig : routeConfigList) {
+                SelectorData selectorData = routeConfig.getSelectorData();
 
-        for (IngressConfiguration routeConfig : routeConfigList) {
-            SelectorData selectorData = routeConfig.getSelectorData();
+                if (Objects.nonNull(selectorData)) {
+                    processSelectorData(routeConfig, selectorData, v1Ingress, pluginName);
+                }
 
-            if (Objects.nonNull(selectorData)) {
-                processSelectorData(routeConfig, selectorData, v1Ingress, pluginName);
-            }
+                List<MetaData> metaDataList = routeConfig.getMetaDataList();
 
-            List<MetaData> metaDataList = routeConfig.getMetaDataList();
-
-            if (Objects.nonNull(metaDataList)) {
-                processMetaDataList(metaDataList);
+                if (Objects.nonNull(metaDataList)) {
+                    processMetaDataList(metaDataList);
+                }
             }
         }
 
-        // Process TLS configurations
-        processTlsConfigurations(shenyuMemoryConfig, v1Ingress);
+        // Process TLS configurations even for ruleless default-backend Ingresses.
+        processTlsConfigurations(rawTlsCertificates, v1Ingress);
     }
 
     private void processSelectorData(final IngressConfiguration routeConfig, final SelectorData selectorData, final V1Ingress v1Ingress, final String pluginName) {
         selectorData.setId(IngressSelectorCache.getInstance().generateSelectorId());
         selectorData.setSort(100);
-        shenyuCacheRepository.saveOrUpdateSelectorData(selectorData);
+        IngressSelectorCache.SelectorBinding binding = toSelectorBinding(routeConfig, selectorData.getPluginName());
+        publisher.publish(selectorData, binding, v1Ingress);
 
         List<RuleData> ruleDataList = routeConfig.getRuleDataList();
 
@@ -562,12 +676,12 @@ public class IngressReconciler implements Reconciler {
             processRuleDataList(ruleDataList, selectorData);
         }
 
-        IngressSelectorCache.getInstance().put(
+        IngressSelectorCache.getInstance().putBinding(
                 Objects.requireNonNull(v1Ingress.getMetadata()).getNamespace(),
                 v1Ingress.getMetadata().getName(),
                 pluginName,
                 selectorData.getId(),
-                selectorData.getPluginName()
+                binding
         );
     }
 
@@ -596,41 +710,50 @@ public class IngressReconciler implements Reconciler {
         if (Objects.nonNull(configurationPair)) {
             synchronized (IngressReconciler.class) {
                 if (Objects.isNull(globalDefaultBackend)) {
-                    // Add a default backend
+                    String namespace = Objects.requireNonNull(v1Ingress.getMetadata()).getNamespace();
+                    String ingressName = v1Ingress.getMetadata().getName();
                     IngressConfiguration ingressConfiguration = configurationPair.getRight();
                     SelectorData selectorData = ingressConfiguration.getSelectorData();
-                    shenyuCacheRepository.saveOrUpdateSelectorData(selectorData);
+                    IngressSelectorCache.SelectorBinding binding = toSelectorBinding(ingressConfiguration, selectorData.getPluginName());
+                    registerServiceRelations(new Request(namespace, ingressName), v1Ingress);
+                    publisher.publish(selectorData, binding, v1Ingress);
                     ingressConfiguration.getRuleDataList().forEach(shenyuCacheRepository::saveOrUpdateRuleData);
                     List<MetaData> metaDataList = ingressConfiguration.getMetaDataList();
                     if (Objects.nonNull(metaDataList)) {
                         metaDataList.forEach(shenyuCacheRepository::saveOrUpdateMetaData);
                     }
                     globalDefaultBackend = configurationPair;
-                    IngressSelectorCache.getInstance().put(
-                            Objects.requireNonNull(v1Ingress.getMetadata()).getNamespace(),
-                            v1Ingress.getMetadata().getName(),
+                    IngressSelectorCache.getInstance().putBinding(
+                            namespace,
+                            ingressName,
                             pluginName,
                             selectorData.getId(),
-                            selectorData.getPluginName()
+                            binding
                     );
                 }
             }
         }
     }
 
-    private void processTlsConfigurations(final ShenyuMemoryConfig shenyuMemoryConfig, final V1Ingress v1Ingress) throws IOException {
+    private static IngressSelectorCache.SelectorBinding toSelectorBinding(final IngressConfiguration routeConfig, final String ownerPlugin) {
+        BackendTarget primary = routeConfig.getPrimaryBackend();
+        BackendTarget fallback = Objects.nonNull(primary) ? routeConfig.getFallbackBackend() : null;
+        return new IngressSelectorCache.SelectorBinding(ownerPlugin, primary, fallback);
+    }
+
+    private void processTlsConfigurations(final List<RawTlsCertificate> rawTlsCertificates, final V1Ingress v1Ingress) {
         final String namespace = Objects.requireNonNull(v1Ingress.getMetadata()).getNamespace();
         final String ingressName = v1Ingress.getMetadata().getName();
         Set<String> oldDomainSet = Optional.ofNullable(IngressSecretCache.getInstance().getDomainByIngress(namespace, ingressName))
                 .map(HashSet::new)
                 .orElseGet(HashSet::new);
-        // Read and validate every certificate before changing any state, so an unreadable stream
-        // leaves the previous providers and the stored bookkeeping untouched.
+        // Validate every pre-read certificate before activating any state so failures leave
+        // the previous providers and stored bookkeeping untouched.
         Set<String> newDomainSet = new HashSet<>();
         List<PreparedCertificate> preparedCertificates = new ArrayList<>();
-        for (SslCrtAndKeyStream sslCrtAndKeyStream : CollectionUtils.emptyIfNull(shenyuMemoryConfig.getTlsConfigList())) {
-            newDomainSet.add(sslCrtAndKeyStream.getDomain());
-            PreparedCertificate prepared = prepareTlsCertificate(namespace, ingressName, sslCrtAndKeyStream);
+        for (RawTlsCertificate rawTls : CollectionUtils.emptyIfNull(rawTlsCertificates)) {
+            newDomainSet.add(rawTls.domain());
+            PreparedCertificate prepared = prepareTlsCertificate(namespace, ingressName, rawTls);
             if (Objects.nonNull(prepared)) {
                 preparedCertificates.add(prepared);
             }
@@ -658,6 +781,14 @@ public class IngressReconciler implements Reconciler {
                 IngressSecretCache.getInstance().getAndIncrementDomainNums(domain);
             }
         }
+        removeDroppedTlsDomains(namespace, ingressName, oldDomainSet, newDomainSet);
+        IngressSecretCache.getInstance().putDomainByIngress(namespace, ingressName, newDomainSet);
+    }
+
+    private void removeDroppedTlsDomains(final String namespace,
+                                         final String ingressName,
+                                         final Set<String> oldDomainSet,
+                                         final Set<String> newDomainSet) {
         Set<String> removedDomainSet = new HashSet<>(oldDomainSet);
         removedDomainSet.removeAll(newDomainSet);
         for (String domain : removedDomainSet) {
@@ -670,8 +801,6 @@ public class IngressReconciler implements Reconciler {
                 handOffDomain(domain, namespace, ingressName);
             }
         }
-
-        IngressSecretCache.getInstance().putDomainByIngress(namespace, ingressName, newDomainSet);
     }
 
     private static Set<String> declaredTlsDomains(final V1Ingress ingress) {
@@ -688,12 +817,10 @@ public class IngressReconciler implements Reconciler {
     }
 
     private PreparedCertificate prepareTlsCertificate(final String namespace, final String ingressName,
-                                                      final SslCrtAndKeyStream sslCrtAndKeyStream) throws IOException {
-        final String domain = sslCrtAndKeyStream.getDomain();
-        byte[] certificateChain = IngressTlsStreams.read(sslCrtAndKeyStream.getKeyCertChainInputStream());
-        byte[] privateKey = IngressTlsStreams.read(sslCrtAndKeyStream.getKeyInputStream());
-        CertificateMaterial material = new CertificateMaterial(domain, certificateChain, privateKey,
-                "kubernetes-ingress:" + namespace + "/" + ingressName, Instant.now());
+                                                      final RawTlsCertificate rawTls) {
+        final String domain = rawTls.domain();
+        CertificateMaterial material = new CertificateMaterial(domain, rawTls.certificateChain(), rawTls.privateKey(),
+                "kubernetes-ingress:" + namespacedKey(namespace, ingressName), Instant.now());
         final String revision = material.getRevision();
         if (revision.equals(IngressSecretCache.getInstance().getTlsRevision(namespace, ingressName, domain))) {
             return null;
@@ -737,9 +864,9 @@ public class IngressReconciler implements Reconciler {
     }
 
     private boolean applyTlsCertificate(final String namespace, final String ingressName,
-                                        final SslCrtAndKeyStream sslCrtAndKeyStream) throws IOException {
-        final String domain = sslCrtAndKeyStream.getDomain();
-        PreparedCertificate prepared = prepareTlsCertificate(namespace, ingressName, sslCrtAndKeyStream);
+                                        final RawTlsCertificate rawTls) {
+        final String domain = rawTls.domain();
+        PreparedCertificate prepared = prepareTlsCertificate(namespace, ingressName, rawTls);
         if (Objects.isNull(prepared)) {
             return Objects.nonNull(IngressSecretCache.getInstance().getTlsRevision(namespace, ingressName, domain));
         }
@@ -780,14 +907,9 @@ public class IngressReconciler implements Reconciler {
                 // The Secret is unreadable: keep the previous provider, a later Secret event retries.
                 continue;
             }
-            try {
-                if (applyTlsCertificate(metadata.getNamespace(), metadata.getName(),
-                        new SslCrtAndKeyStream(domain, new ByteArrayInputStream(certificateChain),
-                                new ByteArrayInputStream(privateKey)))) {
-                    return;
-                }
-            } catch (IOException e) {
-                LOG.error("Cannot read the Secret of ingress {}/{} for domain {}", metadata.getNamespace(), metadata.getName(), domain);
+            if (applyTlsCertificate(metadata.getNamespace(), metadata.getName(),
+                    new RawTlsCertificate(domain, certificateChain, privateKey))) {
+                return;
             }
         }
     }
@@ -849,126 +971,6 @@ public class IngressReconciler implements Reconciler {
         }
     }
 
-    private void updateUpstreamFromEndpoints(final V1Ingress v1Ingress) {
-        String pluginName = getPluginName(v1Ingress);
-        if (!PluginEnum.DIVIDE.getName().equals(pluginName) && !PluginEnum.WEB_SOCKET.getName().equals(pluginName)) {
-            return;
-        }
-        Map<String, IngressBackendPort> serviceList = parseServiceFromIngress(v1Ingress);
-        if (serviceList.isEmpty()) {
-            return;
-        }
-        String namespace = Objects.requireNonNull(v1Ingress.getMetadata()).getNamespace();
-        String ingressName = v1Ingress.getMetadata().getName();
-        Lister<V1Endpoints> endpointsLister = ingressParser.getEndpointsLister();
-        for (Map.Entry<String, IngressBackendPort> service : serviceList.entrySet()) {
-            String serviceName = service.getKey();
-            V1Endpoints v1Endpoints = endpointsLister.namespace(namespace).get(serviceName);
-            if (Objects.isNull(v1Endpoints)) {
-                LOG.info("Cannot find endpoints for service {}/{} when updating upstream", namespace, serviceName);
-                continue;
-            }
-            List<Pair<V1EndpointAddress, String>> addresses = endpointAddresses(v1Endpoints, service.getValue());
-            if (CollectionUtils.isEmpty(addresses)) {
-                continue;
-            }
-            String handle;
-            if (PluginEnum.WEB_SOCKET.getName().equals(pluginName)) {
-                handle = buildWebSocketUpstreamHandle(addresses);
-            } else {
-                handle = buildDivideUpstreamHandle(addresses, v1Ingress.getMetadata().getAnnotations());
-            }
-            List<String> selectorIdList = IngressSelectorCache.getInstance().get(namespace, ingressName, pluginName);
-            if (CollectionUtils.isEmpty(selectorIdList)) {
-                continue;
-            }
-            List<SelectorData> totalSelectors = shenyuCacheRepository.findSelectorDataList(pluginName);
-            if (CollectionUtils.isEmpty(totalSelectors)) {
-                continue;
-            }
-            for (SelectorData selectorData : totalSelectors) {
-                if (selectorIdList.contains(selectorData.getId())) {
-                    SelectorData newSelectorData = SelectorData.builder()
-                            .id(selectorData.getId())
-                            .pluginId(selectorData.getPluginId())
-                            .pluginName(selectorData.getPluginName())
-                            .name(selectorData.getName())
-                            .matchMode(selectorData.getMatchMode())
-                            .type(selectorData.getType())
-                            .sort(selectorData.getSort())
-                            .enabled(selectorData.getEnabled())
-                            .logged(selectorData.getLogged())
-                            .continued(selectorData.getContinued())
-                            .handle(handle)
-                            .conditionList(selectorData.getConditionList())
-                            .matchRestful(selectorData.getMatchRestful()).build();
-                    shenyuCacheRepository.saveOrUpdateSelectorData(newSelectorData);
-                    LOG.info("Updated upstream handle for selector {} of plugin {} from endpoints {}/{}",
-                            selectorData.getId(), pluginName, namespace, serviceName);
-                }
-            }
-        }
-    }
-
-    private String buildWebSocketUpstreamHandle(final List<Pair<V1EndpointAddress, String>> addresses) {
-        List<WebSocketUpstream> res = new ArrayList<>();
-        addresses.forEach(pair -> res.add(WebSocketUpstream.builder()
-                .upstreamUrl(pair.getLeft().getIp() + ":" + pair.getRight())
-                .weight(100)
-                .protocol("ws://")
-                .warmup(0)
-                .status(true)
-                .host("")
-                .build()));
-        return GsonUtils.getInstance().toJson(res);
-    }
-
-    private String buildDivideUpstreamHandle(final List<Pair<V1EndpointAddress, String>> addresses, final Map<String, String> annotations) {
-        List<DivideUpstream> res = new ArrayList<>();
-        for (int i = 0; i < addresses.size(); i++) {
-            Pair<V1EndpointAddress, String> pair = addresses.get(i);
-            DivideUpstream upstream = new DivideUpstream();
-            upstream.setUpstreamUrl(pair.getLeft().getIp() + ":" + pair.getRight());
-            upstream.setWeight(100);
-            upstream.setProtocol(IngressUtils.getUpstreamProtocol(annotations, i, "http://"));
-            upstream.setWarmup(0);
-            upstream.setStatus(true);
-            upstream.setUpstreamHost("");
-            res.add(upstream);
-        }
-        return GsonUtils.getInstance().toJson(res);
-    }
-
-    private List<Pair<V1EndpointAddress, String>> endpointAddresses(final V1Endpoints v1Endpoints, final IngressBackendPort backendPort) {
-        List<Pair<V1EndpointAddress, String>> res = new ArrayList<>();
-        List<V1EndpointSubset> subsets = v1Endpoints.getSubsets();
-        if (CollectionUtils.isNotEmpty(subsets)) {
-            for (V1EndpointSubset subset : subsets) {
-                List<CoreV1EndpointPort> ports = subset.getPorts();
-                List<V1EndpointAddress> addresses = subset.getAddresses();
-                if (CollectionUtils.isEmpty(ports) || CollectionUtils.isEmpty(addresses)) {
-                    continue;
-                }
-                CoreV1EndpointPort endpointPort = IngressBackendPort.selectEndpointPort(ports, backendPort);
-                if (Objects.isNull(endpointPort)) {
-                    continue;
-                }
-                String port = endpointPort.getPort() > 0
-                        ? String.valueOf(endpointPort.getPort())
-                        : endpointPort.getName();
-                if (Objects.isNull(port)) {
-                    continue;
-                }
-                for (V1EndpointAddress address : addresses) {
-                    if (Objects.nonNull(address.getIp())) {
-                        res.add(Pair.of(address, port));
-                    }
-                }
-            }
-        }
-        return res;
-    }
-
     /**
      * Get the annotations of the ingress, an absent metadata or annotations is treated as an empty annotation map.
      *
@@ -989,23 +991,21 @@ public class IngressReconciler implements Reconciler {
         }
         Map<String, String> annotations = getAnnotations(ingress);
         String pluginName;
-        String pluginDubboEnabled = annotations.get(IngressConstants.PLUGIN_DUBBO_ENABLED);
-        String pluginWebSocketEnabled = annotations.get(IngressConstants.PLUGIN_WEB_SOCKET_ENABLED);
-        String pluginBrpcEnabled = annotations.get(IngressConstants.PLUGIN_BRPC_ENABLED);
-        String pluginGrpcEnabled = annotations.get(IngressConstants.PLUGIN_GRPC_ENABLED);
-        String pluginSofaEnabled = annotations.get(IngressConstants.PLUGIN_SOFA_ENABLED);
-        if ((Boolean.TRUE.toString()).equals(pluginDubboEnabled)) {
+        if (isAnnotationEnabled(annotations, IngressConstants.PLUGIN_DUBBO_ENABLED)) {
             pluginName = PluginEnum.DUBBO.getName();
-        } else if ((Boolean.TRUE.toString()).equals(pluginWebSocketEnabled)) {
+        } else if (isAnnotationEnabled(annotations, IngressConstants.PLUGIN_WEB_SOCKET_ENABLED)) {
             pluginName = PluginEnum.WEB_SOCKET.getName();
-        } else if ((Boolean.TRUE.toString()).equals(pluginGrpcEnabled)) {
+        } else if (isAnnotationEnabled(annotations, IngressConstants.PLUGIN_GRPC_ENABLED)) {
             pluginName = PluginEnum.GRPC.getName();
-        } else if ((Boolean.TRUE.toString()).equals(pluginSofaEnabled)) {
+        } else if (isAnnotationEnabled(annotations, IngressConstants.PLUGIN_SOFA_ENABLED)) {
             pluginName = PluginEnum.SOFA.getName();
         } else {
             pluginName = PluginEnum.DIVIDE.getName();
         }
         return pluginName;
+    }
+
+    private record RawTlsCertificate(String domain, byte[] certificateChain, byte[] privateKey) {
     }
 
     private record PreparedCertificate(String domain, String revision, SslProvider provider, CertificateSnapshot snapshot) {

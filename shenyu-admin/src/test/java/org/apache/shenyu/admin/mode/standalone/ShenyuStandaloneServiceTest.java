@@ -18,6 +18,7 @@
 package org.apache.shenyu.admin.mode.standalone;
 
 import org.apache.shenyu.admin.scale.scaler.ScaleLifecycleService;
+import org.apache.shenyu.admin.service.DiscoveryService;
 import org.apache.shenyu.admin.service.impl.InstanceCheckService;
 import org.apache.shenyu.admin.service.impl.UpstreamCheckService;
 import org.apache.shenyu.admin.service.manager.LoadServiceDocEntry;
@@ -27,6 +28,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.mockito.Mockito.inOrder;
 
@@ -46,6 +48,9 @@ public final class ShenyuStandaloneServiceTest {
     private InstanceCheckService instanceCheckService;
 
     @Mock
+    private DiscoveryService discoveryService;
+
+    @Mock
     private ScaleLifecycleService scaleLifecycleService;
 
     private ShenyuStandaloneService standaloneService;
@@ -54,6 +59,7 @@ public final class ShenyuStandaloneServiceTest {
     public void setUp() {
         standaloneService = new ShenyuStandaloneService(
                 upstreamCheckService, loadServiceDocEntry, instanceCheckService, scaleLifecycleService);
+        ReflectionTestUtils.setField(standaloneService, "discoveryService", discoveryService);
     }
 
     @Test
@@ -61,10 +67,11 @@ public final class ShenyuStandaloneServiceTest {
         standaloneService.start("127.0.0.1", 9095, "/");
 
         final InOrder order = inOrder(
-                upstreamCheckService, instanceCheckService, scaleLifecycleService, loadServiceDocEntry);
+                upstreamCheckService, instanceCheckService, scaleLifecycleService, discoveryService, loadServiceDocEntry);
         order.verify(upstreamCheckService).setup();
         order.verify(instanceCheckService).setup();
         order.verify(scaleLifecycleService).start();
+        order.verify(discoveryService).startEurekaDiscovery(false);
         order.verify(loadServiceDocEntry).loadApiDocument();
     }
 

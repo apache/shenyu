@@ -26,7 +26,14 @@
         <result column="plugin_id" jdbcType="VARCHAR" property="pluginId"/>
         <result column="config" jdbcType="VARCHAR" property="config"/>
         <result column="sort" jdbcType="INTEGER" property="sort"/>
+        <result column="sort_after" jdbcType="VARCHAR" property="sortAfter" typeHandler="org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler"/>
+        <result column="sort_before" jdbcType="VARCHAR" property="sortBefore" typeHandler="org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler"/>
         <result column="enabled" jdbcType="TINYINT" property="enabled"/>
+    </resultMap>
+
+    <resultMap id="NamespacePluginVOResultMap" type="org.apache.shenyu.admin.model.vo.NamespacePluginVO" autoMapping="true">
+        <result column="sortAfter" jdbcType="VARCHAR" property="sortAfter" typeHandler="org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler"/>
+        <result column="sortBefore" jdbcType="VARCHAR" property="sortBefore" typeHandler="org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler"/>
     </resultMap>
 
     <sql id="Base_Column_List">
@@ -35,6 +42,8 @@
         plugin_id,
         config,
         sort,
+        sort_after,
+        sort_before,
         enabled,
         date_created,
         date_updated
@@ -60,6 +69,8 @@
         plugin_id,
         config,
         sort,
+        sort_after,
+        sort_before,
         enabled,
         date_created,
         date_updated)
@@ -71,6 +82,8 @@
             #{namespacePluginRelDO.pluginId, jdbcType=VARCHAR},
             #{namespacePluginRelDO.config, jdbcType=VARCHAR},
             #{namespacePluginRelDO.sort, jdbcType=INTEGER},
+            #{namespacePluginRelDO.sortAfter, jdbcType=VARCHAR, typeHandler=org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler},
+            #{namespacePluginRelDO.sortBefore, jdbcType=VARCHAR, typeHandler=org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler},
             #{namespacePluginRelDO.enabled, jdbcType=BOOLEAN},
             #{namespacePluginRelDO.dateCreated, jdbcType=TIMESTAMP},
             #{namespacePluginRelDO.dateUpdated, jdbcType=TIMESTAMP})
@@ -78,7 +91,7 @@
     </insert>
 
     <select id="selectByQuery" parameterType="org.apache.shenyu.admin.model.query.NamespacePluginQuery"
-            resultType="org.apache.shenyu.admin.model.vo.NamespacePluginVO">
+            resultMap="NamespacePluginVOResultMap">
         SELECT
         npr.namespace_id AS namespaceId,
         npr.id AS id,
@@ -86,6 +99,8 @@
         npr.id AS pluginRelId,
         npr.config AS config,
         npr.sort AS sort,
+        npr.sort_after AS sortAfter,
+        npr.sort_before AS sortBefore,
         npr.enabled AS enabled,
         npr.date_created AS dateCreated,
         npr.date_updated AS dateUpdated,
@@ -117,12 +132,14 @@
     </select>
 
     <select id="selectByPluginIdAndNamespaceId" parameterType="java.lang.String"
-            resultType="org.apache.shenyu.admin.model.vo.NamespacePluginVO">
+            resultMap="NamespacePluginVOResultMap">
         SELECT
         npr.namespace_id AS namespaceId,
         npr.plugin_id AS pluginId,
         npr.config AS config,
         npr.sort AS sort,
+        npr.sort_after AS sortAfter,
+        npr.sort_before AS sortBefore,
         npr.enabled AS enabled,
         npr.date_created AS dateCreated,
         npr.date_updated AS dateUpdated,
@@ -140,12 +157,14 @@
     </select>
 
     <select id="selectByPluginId" parameterType="java.lang.String"
-            resultType="org.apache.shenyu.admin.model.vo.NamespacePluginVO">
+            resultMap="NamespacePluginVOResultMap">
         SELECT
         npr.namespace_id AS namespaceId,
         npr.plugin_id AS pluginId,
         npr.config AS config,
         npr.sort AS sort,
+        npr.sort_after AS sortAfter,
+        npr.sort_before AS sortBefore,
         npr.enabled AS enabled,
         npr.date_created AS dateCreated,
         npr.date_updated AS dateUpdated,
@@ -162,12 +181,14 @@
         LEFT JOIN plugin p ON npr.plugin_id = p.id
     </select>
 
-    <select id="searchByCondition" resultType="org.apache.shenyu.admin.model.vo.NamespacePluginVO">
+    <select id="searchByCondition" resultMap="NamespacePluginVOResultMap">
         SELECT
         npr.namespace_id AS namespaceId,
         npr.plugin_id AS pluginId,
         npr.config AS config,
         npr.sort AS sort,
+        npr.sort_after AS sortAfter,
+        npr.sort_before AS sortBefore,
         npr.enabled AS enabled,
         npr.date_created AS dateCreated,
         npr.date_updated AS dateUpdated,
@@ -236,6 +257,12 @@
             <if test="sort != null">
                 sort = #{sort, jdbcType=INTEGER},
             </if>
+            <if test="sortAfter != null">
+                sort_after = #{sortAfter, jdbcType=VARCHAR, typeHandler=org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler},
+            </if>
+            <if test="sortBefore != null">
+                sort_before = #{sortBefore, jdbcType=VARCHAR, typeHandler=org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler},
+            </if>
             <if test="enabled != null">
                 enabled = #{enabled, jdbcType=TINYINT},
             </if>
@@ -255,6 +282,12 @@
             <if test="sort != null">
                 sort = #{sort, jdbcType=INTEGER},
             </if>
+            <if test="sortAfter != null">
+                sort_after = #{sortAfter, jdbcType=VARCHAR, typeHandler=org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler},
+            </if>
+            <if test="sortBefore != null">
+                sort_before = #{sortBefore, jdbcType=VARCHAR, typeHandler=org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler},
+            </if>
             <if test="enabled != null">
                 enabled = #{enabled, jdbcType=TINYINT},
             </if>
@@ -263,13 +296,15 @@
         AND plugin_id = #{pluginId, jdbcType=VARCHAR}
     </update>
 
-    <select id="selectByIds" parameterType="java.util.List" resultType="org.apache.shenyu.admin.model.vo.NamespacePluginVO">
+    <select id="selectByIds" parameterType="java.util.List" resultMap="NamespacePluginVOResultMap">
         SELECT
         npr.id AS id,
         npr.namespace_id AS namespaceId,
         npr.plugin_id AS pluginId,
         npr.config AS config,
         npr.sort AS sort,
+        npr.sort_after AS sortAfter,
+        npr.sort_before AS sortBefore,
         npr.enabled AS enabled,
         npr.date_created AS dateCreated,
         npr.date_updated AS dateUpdated,
@@ -282,13 +317,15 @@
         </foreach>
     </select>
 
-    <select id="selectByNamespaceIdAndPluginIds" parameterType="java.util.List" resultType="org.apache.shenyu.admin.model.vo.NamespacePluginVO">
+    <select id="selectByNamespaceIdAndPluginIds" parameterType="java.util.List" resultMap="NamespacePluginVOResultMap">
         SELECT
         npr.id AS id,
         npr.namespace_id AS namespaceId,
         npr.plugin_id AS pluginId,
         npr.config AS config,
         npr.sort AS sort,
+        npr.sort_after AS sortAfter,
+        npr.sort_before AS sortBefore,
         npr.enabled AS enabled,
         npr.date_created AS dateCreated,
         npr.date_updated AS dateUpdated,
@@ -311,13 +348,15 @@
         </foreach>
     </delete>
 
-    <select id="selectAllByNamespaceId" resultType="org.apache.shenyu.admin.model.vo.NamespacePluginVO">
+    <select id="selectAllByNamespaceId" resultMap="NamespacePluginVOResultMap">
         SELECT
         npr.id as id,
         npr.namespace_id AS namespaceId,
         npr.plugin_id AS pluginId,
         npr.config AS config,
         npr.sort AS sort,
+        npr.sort_after AS sortAfter,
+        npr.sort_before AS sortBefore,
         npr.enabled AS enabled,
         npr.date_created AS dateCreated,
         npr.date_updated AS dateUpdated,
@@ -332,13 +371,15 @@
         npr.id ASC
     </select>
 
-    <select id="selectAllByNamespaceIds" resultType="org.apache.shenyu.admin.model.vo.NamespacePluginVO">
+    <select id="selectAllByNamespaceIds" resultMap="NamespacePluginVOResultMap">
         SELECT
         npr.id as id,
         npr.namespace_id AS namespaceId,
         npr.plugin_id AS pluginId,
         npr.config AS config,
         npr.sort AS sort,
+        npr.sort_after AS sortAfter,
+        npr.sort_before AS sortBefore,
         npr.enabled AS enabled,
         npr.date_created AS dateCreated,
         npr.date_updated AS dateUpdated,
@@ -356,13 +397,15 @@
         npr.id ASC
     </select>
 
-    <select id="selectAll" resultType="org.apache.shenyu.admin.model.vo.NamespacePluginVO">
+    <select id="selectAll" resultMap="NamespacePluginVOResultMap">
         SELECT
         npr.id as id,
         npr.namespace_id AS namespaceId,
         npr.plugin_id AS pluginId,
         npr.config AS config,
         npr.sort AS sort,
+        npr.sort_after AS sortAfter,
+        npr.sort_before AS sortBefore,
         npr.enabled AS enabled,
         npr.date_created AS dateCreated,
         npr.date_updated AS dateUpdated,
@@ -376,13 +419,15 @@
         npr.id ASC
     </select>
 
-    <select id="selectByNamespaceId" resultType="org.apache.shenyu.admin.model.vo.NamespacePluginVO">
+    <select id="selectByNamespaceId" resultMap="NamespacePluginVOResultMap">
         SELECT
         npr.id as id,
         npr.namespace_id AS namespaceId,
         npr.plugin_id AS pluginId,
         npr.config AS config,
         npr.sort AS sort,
+        npr.sort_after AS sortAfter,
+        npr.sort_before AS sortBefore,
         npr.enabled AS enabled,
         npr.date_created AS dateCreated,
         npr.date_updated AS dateUpdated,
@@ -428,13 +473,15 @@
         </foreach>
     </update>
 
-    <select id="selectById" resultType="org.apache.shenyu.admin.model.vo.NamespacePluginVO">
+    <select id="selectById" resultMap="NamespacePluginVOResultMap">
         SELECT
         npr.id as id,
         npr.namespace_id AS namespaceId,
         npr.plugin_id AS pluginId,
         npr.config AS config,
         npr.sort AS sort,
+        npr.sort_after AS sortAfter,
+        npr.sort_before AS sortBefore,
         npr.enabled AS enabled,
         npr.date_created AS dateCreated,
         npr.date_updated AS dateUpdated,
@@ -466,6 +513,12 @@
             <if test="sort != null">
                 sort,
             </if>
+            <if test="sortAfter != null">
+                sort_after,
+            </if>
+            <if test="sortBefore != null">
+                sort_before,
+            </if>
             <if test="enabled != null">
                 enabled,
             </if>
@@ -489,6 +542,12 @@
             </if>
             <if test="sort != null">
                 #{sort, jdbcType=INTEGER},
+            </if>
+            <if test="sortAfter != null">
+                #{sortAfter, jdbcType=VARCHAR, typeHandler=org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler},
+            </if>
+            <if test="sortBefore != null">
+                #{sortBefore, jdbcType=VARCHAR, typeHandler=org.apache.shenyu.admin.mybatis.handler.SetStringTypeHandler},
             </if>
             <if test="enabled != null">
                 #{enabled, jdbcType=INTEGER},

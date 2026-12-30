@@ -262,6 +262,9 @@ public class IngressControllerConfiguration {
         builder = builder.watch(q -> ControllerBuilder.controllerWatchBuilder(V1Endpoints.class, q)
                 .withResyncPeriod(properties.getResyncPeriod())
                 .build());
+        builder = builder.watch(q -> ControllerBuilder.controllerWatchBuilder(V1Service.class, q)
+                .withResyncPeriod(properties.getResyncPeriod())
+                .build());
         builder.withWorkerCount(properties.getWorkerCount());
         return builder.withReconciler(endpointsReconciler).withName("endpointsController").build();
     }
@@ -269,18 +272,16 @@ public class IngressControllerConfiguration {
     /**
      * EndpointsReconciler.
      *
-     * @param ingressInformer ingressInformer
      * @param endpointsInformer endpointsInformer
+     * @param serviceInformer serviceInformer
      * @param shenyuCacheRepository shenyuCacheRepository
-     * @param apiClient apiClient
      * @return EndpointsReconciler
      */
     @Bean
-    public EndpointsReconciler endpointsReconciler(final SharedIndexInformer<V1Ingress> ingressInformer,
-                                                   final SharedIndexInformer<V1Endpoints> endpointsInformer,
-                                                   final ShenyuCacheRepository shenyuCacheRepository,
-                                                   final ApiClient apiClient) {
-        return new EndpointsReconciler(ingressInformer, endpointsInformer, shenyuCacheRepository, apiClient);
+    public EndpointsReconciler endpointsReconciler(final SharedIndexInformer<V1Endpoints> endpointsInformer,
+                                                   final SharedIndexInformer<V1Service> serviceInformer,
+                                                   final ShenyuCacheRepository shenyuCacheRepository) {
+        return new EndpointsReconciler(endpointsInformer, serviceInformer, shenyuCacheRepository);
     }
 
     /**

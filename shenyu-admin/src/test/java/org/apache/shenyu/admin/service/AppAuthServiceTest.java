@@ -795,6 +795,92 @@ public final class AppAuthServiceTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    public void testImportDataPublishesCreateEventWithPathsAndParams() {
+        when(appAuthMapper.selectAll()).thenReturn(Collections.emptyList());
+        when(appAuthMapper.insertSelective(any())).thenReturn(1);
+        AppAuthDTO appAuthDTO = buildAppAuthDTO();
+        appAuthDTO.setNamespaceId("namespace-import");
+        appAuthDTO.setAuthPathList(Collections.singletonList(requestedPath("/imported", "testAppName", true)));
+        appAuthDTO.setAuthParamList(Collections.singletonList(buildAuthParamDTO()));
+
+        ConfigImportResult result = this.appAuthService.importData(Collections.singletonList(appAuthDTO));
+
+        assertEquals(1, result.getSuccessCount());
+        ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        DataChangedEvent event = eventCaptor.getValue();
+        assertEquals(ConfigGroupEnum.APP_AUTH, event.getGroupKey());
+        assertEquals(DataEventTypeEnum.CREATE, ReflectionTestUtils.invokeMethod(event, "getEventType"));
+        assertEquals("namespace-import", event.getNamespaceId());
+        List<AppAuthData> dataList = (List<AppAuthData>) event.getSource();
+        assertEquals(1, dataList.size());
+        AppAuthData data = dataList.get(0);
+        assertEquals("testAppKey", data.getAppKey());
+        assertEquals("namespace-import", data.getNamespaceId());
+        assertEquals(1, data.getPathDataList().size());
+        assertEquals("/imported", data.getPathDataList().get(0).getPath());
+        assertEquals(1, data.getParamDataList().size());
+        assertEquals("testAppName", data.getParamDataList().get(0).getAppName());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testNamespaceImportDataPublishesCreateEvent() {
+        String namespace = "namespace-import";
+        when(appAuthMapper.selectAllByNamespaceId(namespace)).thenReturn(Collections.emptyList());
+        when(appAuthMapper.insertSelective(any())).thenReturn(1);
+
+        ConfigImportResult result = this.appAuthService.importData(namespace, Collections.singletonList(buildAppAuthDTO()));
+
+        assertEquals(1, result.getSuccessCount());
+        ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        DataChangedEvent event = eventCaptor.getValue();
+        assertEquals(ConfigGroupEnum.APP_AUTH, event.getGroupKey());
+        assertEquals(DataEventTypeEnum.CREATE, ReflectionTestUtils.invokeMethod(event, "getEventType"));
+        assertEquals(namespace, event.getNamespaceId());
+        List<AppAuthData> dataList = (List<AppAuthData>) event.getSource();
+        assertEquals(1, dataList.size());
+        assertEquals(namespace, dataList.get(0).getNamespaceId());
+        assertEquals("testAppKey", dataList.get(0).getAppKey());
+    }
+
+    @Test
+    public void testImportAllDuplicatesDoesNotPublishEvent() {
+        AppAuthDO existing = new AppAuthDO();
+        existing.setAppKey("testAppKey");
+        when(appAuthMapper.selectAll()).thenReturn(Collections.singletonList(existing));
+
+        ConfigImportResult result = this.appAuthService.importData(Collections.singletonList(buildAppAuthDTO()));
+
+        assertEquals(0, result.getSuccessCount());
+        verifyNoInteractions(eventPublisher);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testPartialImportPublishesOnlyInsertedRecord() {
+        AppAuthDO existing = new AppAuthDO();
+        existing.setAppKey("existing-key");
+        when(appAuthMapper.selectAll()).thenReturn(Collections.singletonList(existing));
+        when(appAuthMapper.insertSelective(any())).thenReturn(1);
+        AppAuthDTO duplicate = buildAppAuthDTO();
+        duplicate.setAppKey("existing-key");
+        AppAuthDTO fresh = buildAppAuthDTO();
+        fresh.setAppKey("fresh-key");
+
+        ConfigImportResult result = this.appAuthService.importData(List.of(duplicate, fresh));
+
+        assertEquals(1, result.getSuccessCount());
+        ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(eventCaptor.capture());
+        List<AppAuthData> dataList = (List<AppAuthData>) eventCaptor.getValue().getSource();
+        assertEquals(1, dataList.size());
+        assertEquals("fresh-key", dataList.get(0).getAppKey());
+    }
+
+    @Test
     public void testSyncData() {
         AppAuthDO authDO = new AppAuthDO();
         authDO.setNamespaceId("test");

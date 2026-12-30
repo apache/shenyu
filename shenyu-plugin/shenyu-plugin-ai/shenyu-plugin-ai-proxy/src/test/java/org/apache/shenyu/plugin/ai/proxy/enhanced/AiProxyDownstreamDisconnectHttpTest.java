@@ -47,6 +47,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.http.server.reactive.ReactorHttpHandlerAdapter;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -206,16 +207,19 @@ class AiProxyDownstreamDisconnectHttpTest {
         }
     }
 
-    @Test
-    void deletingProxyKeyStopsCommittedOutputAndRejectsNewAdmission() {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void deletingProxyKeyStopsCommittedOutputAndRejectsNewAdmission(final boolean bearer) {
         try (AiStreamRetirement retirement = new AiStreamRetirement(Duration.ofMinutes(1), 2);
                 Probe probe = new Probe(Flux.just(FIRST_CHUNK).concatWith(Flux.never()), null, null, retirement)) {
-            CommonAiProxyApiKeyDataSubscriber keys = new CommonAiProxyApiKeyDataSubscriber(retirement);
-            ProxyApiKeyData key = ProxyApiKeyData.builder().id("mapping").selectorId(probe.selectorId).namespaceId("test")
+            final CommonAiProxyApiKeyDataSubscriber keys = new CommonAiProxyApiKeyDataSubscriber(retirement);
+            final ProxyApiKeyData key = ProxyApiKeyData.builder().id("mapping").selectorId(probe.selectorId).namespaceId("test")
                     .proxyApiKey("client-key").realApiKey("provider-key").enabled(true).build();
             probe.handle.setProxyEnabled("true");
+            probe.handle.setProxyBearerEnabled(bearer);
             probe.publish(probe.upstream.port(), "protected");
-            WebClient client = WebClient.builder().defaultHeader(Constants.X_API_KEY, key.getProxyApiKey()).build();
+            WebClient client = WebClient.builder().defaultHeader(bearer ? HttpHeaders.AUTHORIZATION : Constants.X_API_KEY,
+                    bearer ? "Bearer " + key.getProxyApiKey() : key.getProxyApiKey()).build();
             keys.onSubscribe(key);
             try {
                 StepVerifier.create(probe.post(client).bodyToFlux(String.class))

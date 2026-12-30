@@ -102,7 +102,7 @@ public class IngressParser implements K8sResourceListParser<V1Ingress> {
             DubboIngressParser dubboIngressParser = new DubboIngressParser(serviceLister, endpointsLister);
             shenyuMemoryConfigList.add(dubboIngressParser.parse(ingress, coreV1Api));
         } else if (webSocketEnabled) {
-            WebSocketParser webSocketParser = new WebSocketParser(serviceLister, endpointsLister);
+            WebSocketParser webSocketParser = new WebSocketParser();
             shenyuMemoryConfigList.add(webSocketParser.parse(ingress, coreV1Api));
         } else if (grpcEnabled) {
             GrpcParser grpcParser = new GrpcParser(serviceLister, endpointsLister);
@@ -111,7 +111,7 @@ public class IngressParser implements K8sResourceListParser<V1Ingress> {
             SofaParser sofaParser = new SofaParser(serviceLister, endpointsLister);
             shenyuMemoryConfigList.add(sofaParser.parse(ingress, coreV1Api));
         } else {
-            DivideIngressParser divideIngressParser = new DivideIngressParser(serviceLister, endpointsLister);
+            DivideIngressParser divideIngressParser = new DivideIngressParser();
             shenyuMemoryConfigList.add(divideIngressParser.parse(ingress, coreV1Api));
         }
         return shenyuMemoryConfigList;
@@ -169,5 +169,13 @@ public class IngressParser implements K8sResourceListParser<V1Ingress> {
      */
     public Lister<V1Endpoints> getEndpointsLister() {
         return endpointsLister;
+    }
+
+    /**
+     * get serviceLister.
+     * @return serviceLister
+     */
+    public Lister<V1Service> getServiceLister() {
+        return serviceLister;
     }
 }

@@ -24,6 +24,20 @@ Choose **one** authority for this gateway: key-auth rule bindings (see
 principal described here, or a custom `AgentMcpSecurityResolver`.
 All adapters default to disabled. No identity means no MCP access.
 
+## Choose a principal adapter
+
+This guide uses `shenyu.plugins.agent.gateway.security.principal`. Select
+`source: jwt`, `opaque-token` or `oauth2-login` here to map scopes to tools.
+The separate [JWT-only adapter](../shenyu-plugin/shenyu-plugin-agent-gateway/README.md#optional-authenticated-jwt-identity-bridge)
+under `security.jwt` reads tool permissions directly from verified claims.
+It accepts a single audience string or a collection and requires an explicit
+choice between `tenant-claim-required: true` and a `default-tenant`.
+
+Enable only one adapter. When switching from key-auth to a principal, also
+check the route. A matching key-auth rule can reject the request before it
+reaches Agent Gateway, and the principal adapter rejects a request carrying
+both authentication results.
+
 ## Application prerequisites
 
 | Source | Accepted authenticated principal | Application responsibility |
@@ -101,9 +115,10 @@ Server source instead of assuming support for browser login.
 - The configured source accepts only its matching authenticated token type.
   Missing/malformed identity, wrong issuer/audience/registration, or a verified
   key-auth result together with a principal is rejected; no source overrides
-  another. Multiple resolver beans fail startup even with `@Primary`. Both
-  built-in adapters enabled together also fail startup. Unknown settings,
-  duplicate mappings and missing selected dependencies fail startup.
+  another. Multiple resolver beans fail startup even with `@Primary`. This
+  includes enabling `security.jwt` and `security.principal` together. Unknown
+  principal settings, duplicate mappings and missing selected dependencies
+  also fail startup.
 - Policies and identities are copied, not read from mutable configuration during
   execution. Policy changes require restart. Rule/credential sync is unchanged;
   newly admitted requests use current rules while already admitted calls retain
@@ -122,8 +137,6 @@ validation. API key cancellation and in-flight snapshots reuse their existing
 regressions. Fixtures own their local configuration caches and identity providers:
 this is not proof of a production IdP deployment or an Admin/WebSocket deployment.
 
-Prompts/resources permissions follow those capabilities separately. AI/MCP
-terminal events, quotas, tracing propagation and audit remain separate work.
-The existing JWT-only PR and this local complete candidate overlap; reconcile
-their public interfaces against merged master before publishing, without changing
-other PRs or silently depending on an unmerged branch.
+Tool grants apply only to tools. Configure [prompt permissions](agent-gateway-prompts.md)
+and [resource grants](../shenyu-plugin/shenyu-plugin-agent-gateway/README.md#explicit-resource-grants-in-built-in-adapters)
+separately.

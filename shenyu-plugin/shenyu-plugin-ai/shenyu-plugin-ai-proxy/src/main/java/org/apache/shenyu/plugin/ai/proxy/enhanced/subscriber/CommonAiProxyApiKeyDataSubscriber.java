@@ -44,10 +44,10 @@ public final class CommonAiProxyApiKeyDataSubscriber implements AiProxyApiKeyDat
         if (Objects.isNull(data) || Objects.isNull(data.getProxyApiKey())) {
             return;
         }
-        if (Boolean.FALSE.equals(data.getEnabled())) {
-            unSubscribe(data);
-        } else {
-            AiProxyApiKeyCache.getInstance().cache(data);
+        // A disable update may rotate the key, so evict the previous value by mapping ID first.
+        AiProxyApiKeyCache.getInstance().cache(data);
+        if (Boolean.FALSE.equals(data.getEnabled()) && Objects.nonNull(retirement)) {
+            retirement.revoke(data);
         }
     }
 

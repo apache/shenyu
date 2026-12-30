@@ -29,6 +29,8 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.subscriber.CommonAiProxyApiKey
 import org.apache.shenyu.plugin.api.credential.OutboundCredentialTarget;
 import org.apache.shenyu.plugin.api.credential.PreparedOutboundCredential;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
@@ -143,8 +145,9 @@ class AiStreamRetirementTest {
         }
     }
 
-    @Test
-    void disabledKeyInterruptsOnlyItsOwnAdmissionDuringGrace() {
+    @ParameterizedTest
+    @ValueSource(strings = {"fixture", "rotated"})
+    void disabledKeyInterruptsOnlyItsOwnAdmissionDuringGrace(final String disabledKey) {
         try (AiStreamRetirement registry = new AiStreamRetirement(Duration.ofMinutes(1), 1)) {
             CommonAiProxyApiKeyDataSubscriber keys = new CommonAiProxyApiKeyDataSubscriber(registry);
             ProxyApiKeyData key = ProxyApiKeyData.builder().id("one").namespaceId("a").selectorId("chat").proxyApiKey("fixture").enabled(true).build();
@@ -158,7 +161,8 @@ class AiStreamRetirementTest {
                     registry.selectorChanged(replacement, false);
                     keys.unSubscribe(ProxyApiKeyData.builder().id("two").selectorId("chat").proxyApiKey("other").build());
                     assertEquals(1, registry.snapshot().retiring());
-                    keys.onSubscribe(ProxyApiKeyData.builder().id("one").selectorId("chat").proxyApiKey("fixture").enabled(false).build());
+                    keys.onSubscribe(ProxyApiKeyData.builder().id("one").namespaceId("a").selectorId("chat")
+                            .proxyApiKey(disabledKey).enabled(false).build());
                 }).expectError(AiProxyException.class).verify(Duration.ofSeconds(2));
                 // Revocation between lookup and registration must also fail closed.
                 StepVerifier.create(call).expectError(AiProxyException.class).verify(Duration.ofSeconds(2));

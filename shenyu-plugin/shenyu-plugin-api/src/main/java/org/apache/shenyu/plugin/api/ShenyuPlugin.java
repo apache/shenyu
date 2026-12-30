@@ -27,7 +27,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
+import java.util.Collections;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * the shenyu plugin interface.
@@ -53,6 +55,47 @@ public interface ShenyuPlugin {
      * @return int order
      */
     int getOrder();
+
+    /**
+     * Update the dynamically computed order of this plugin.
+     *
+     * <p>Only plugins whose order is driven by {@code sortAfter}/{@code sortBefore} anchors
+     * need to override this method and store the supplied order in a volatile field returned
+     * by {@link #getOrder()}. The default implementation is a no-op for plugins with a
+     * static order.</p>
+     *
+     * @param newOrder the effective order computed from the current anchor constraints
+     * @return the previous order, or -1 when this plugin does not support dynamic order
+     */
+    default int setOrder(final int newOrder) {
+        return -1;
+    }
+
+    /**
+     * Plugin names this plugin should be ordered after.
+     *
+     * <p>Used for plugins without admin {@code PluginData} (such as {@code global} and other
+     * classpath-only or dynamically loaded plugins). When admin {@code PluginData} exists,
+     * its {@code sortAfter} field is authoritative and this declaration is ignored.</p>
+     *
+     * @return target plugin names to sort after
+     */
+    default Set<String> sortAfter() {
+        return Collections.emptySet();
+    }
+
+    /**
+     * Plugin names this plugin should be ordered before.
+     *
+     * <p>Used for plugins without admin {@code PluginData} (such as {@code global} and other
+     * classpath-only or dynamically loaded plugins). When admin {@code PluginData} exists,
+     * its {@code sortBefore} field is authoritative and this declaration is ignored.</p>
+     *
+     * @return target plugin names to sort before
+     */
+    default Set<String> sortBefore() {
+        return Collections.emptySet();
+    }
 
     /**
      * acquire plugin name.

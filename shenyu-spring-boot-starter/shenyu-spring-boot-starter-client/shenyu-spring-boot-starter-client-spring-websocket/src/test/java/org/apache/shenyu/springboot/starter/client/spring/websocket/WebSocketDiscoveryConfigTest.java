@@ -98,6 +98,94 @@ class WebSocketDiscoveryConfigTest {
         }
     }
 
+    @Test
+    void excludedWebSocketClientDoesNotBreakMvcDiscovery() {
+        final HttpClientRegisterRepository admin = mock(HttpClientRegisterRepository.class);
+        final ShenyuInstanceRegisterRepository instances = mock(ShenyuInstanceRegisterRepository.class);
+        ExtensionLoader<ShenyuInstanceRegisterRepository> loader = mock();
+        when(loader.getJoin("nacos")).thenReturn(instances);
+        try (MockedStatic<ShenyuClientRegisterRepositoryFactory> factory = mockStatic(ShenyuClientRegisterRepositoryFactory.class);
+                MockedStatic<ShenyuClientRegisterEventPublisher> publisher = mockStatic(ShenyuClientRegisterEventPublisher.class);
+                MockedStatic<ExtensionLoader> extensions = mockStatic(ExtensionLoader.class)) {
+            factory.when(() -> ShenyuClientRegisterRepositoryFactory.newInstance(any())).thenReturn(admin);
+            publisher.when(ShenyuClientRegisterEventPublisher::getInstance).thenReturn(mock(ShenyuClientRegisterEventPublisher.class));
+            extensions.when(() -> ExtensionLoader.getExtensionLoader(ShenyuInstanceRegisterRepository.class)).thenReturn(loader);
+            new ApplicationContextRunner()
+                    .withBean(HttpClientRegisterRepository.class, () -> admin, definition -> definition.setPrimary(true))
+                    .withBean(ShenyuDiscoveryConfig.class, this::discoveryConfig)
+                    .withConfiguration(AutoConfigurations.of(ConfigurationPropertiesAutoConfiguration.class,
+                            ShenyuSpringMvcClientConfiguration.class, ShenyuSpringMvcDiscoveryConfiguration.class,
+                            ShenyuSpringWebSocketDiscoveryConfiguration.class))
+                    .withPropertyValues(
+                            "shenyu.register.registerType=http",
+                            "shenyu.register.serverLists=http://localhost:9095",
+                            "spring.application.name=test",
+                            "shenyu.namespace=mvc-only-test",
+                            "shenyu.discovery.register=true",
+                            "shenyu.discovery.serverList=127.0.0.1:8848",
+                            "shenyu.client.http.props[appName]=test",
+                            "shenyu.client.http.props[contextPath]=/api",
+                            "shenyu.client.http.props[host]=127.0.0.1",
+                            "shenyu.client.http.props[port]=8080")
+                    .run(context -> {
+                        assertNull(context.getStartupFailure());
+                        assertThat(context).doesNotHaveBean(ShenyuSpringWebSocketDiscoveryConfiguration.class);
+                        ArgumentCaptor<InstanceEntity> instance = ArgumentCaptor.forClass(InstanceEntity.class);
+                        ArgumentCaptor<DiscoveryConfigRegisterDTO> registration = ArgumentCaptor.forClass(DiscoveryConfigRegisterDTO.class);
+                        verify(instances).persistInstance(instance.capture());
+                        verify(admin).doPersistDiscoveryConfig(registration.capture());
+                        assertEquals("127.0.0.1", instance.getValue().getHost());
+                        assertEquals(8080, instance.getValue().getPort());
+                        assertEquals(PluginEnum.DIVIDE.getName(), registration.getValue().getPluginName());
+                        assertEquals("/api", registration.getValue().getSelectorName());
+                    });
+        }
+    }
+
+    @Test
+    void excludedMvcClientDoesNotRegisterDivideDiscoveryAndHonorsAutoConfigOrder() {
+        final HttpClientRegisterRepository admin = mock(HttpClientRegisterRepository.class);
+        final ShenyuInstanceRegisterRepository instances = mock(ShenyuInstanceRegisterRepository.class);
+        ExtensionLoader<ShenyuInstanceRegisterRepository> loader = mock();
+        when(loader.getJoin("nacos")).thenReturn(instances);
+        try (MockedStatic<ShenyuClientRegisterRepositoryFactory> factory = mockStatic(ShenyuClientRegisterRepositoryFactory.class);
+                MockedStatic<ShenyuClientRegisterEventPublisher> publisher = mockStatic(ShenyuClientRegisterEventPublisher.class);
+                MockedStatic<ExtensionLoader> extensions = mockStatic(ExtensionLoader.class)) {
+            factory.when(() -> ShenyuClientRegisterRepositoryFactory.newInstance(any())).thenReturn(admin);
+            publisher.when(ShenyuClientRegisterEventPublisher::getInstance).thenReturn(mock(ShenyuClientRegisterEventPublisher.class));
+            extensions.when(() -> ExtensionLoader.getExtensionLoader(ShenyuInstanceRegisterRepository.class)).thenReturn(loader);
+            new ApplicationContextRunner()
+                    .withBean(HttpClientRegisterRepository.class, () -> admin, definition -> definition.setPrimary(true))
+                    .withBean(ShenyuDiscoveryConfig.class, this::discoveryConfig)
+                    .withConfiguration(AutoConfigurations.of(ConfigurationPropertiesAutoConfiguration.class,
+                            ShenyuSpringWebSocketDiscoveryConfiguration.class, ShenyuSpringWebSocketClientConfiguration.class,
+                            ShenyuSpringMvcDiscoveryConfiguration.class))
+                    .withPropertyValues(
+                            "shenyu.register.registerType=http",
+                            "shenyu.register.serverLists=http://localhost:9095",
+                            "spring.application.name=test",
+                            "shenyu.namespace=ws-only-test",
+                            "shenyu.discovery.register=true",
+                            "shenyu.discovery.serverList=127.0.0.1:8848",
+                            "shenyu.client.websocket.props[appName]=test",
+                            "shenyu.client.websocket.props[contextPath]=/ws",
+                            "shenyu.client.websocket.props[host]=127.0.0.2",
+                            "shenyu.client.websocket.props[port]=8081")
+                    .run(context -> {
+                        assertNull(context.getStartupFailure());
+                        assertThat(context).doesNotHaveBean(ShenyuSpringMvcDiscoveryConfiguration.class);
+                        ArgumentCaptor<InstanceEntity> instance = ArgumentCaptor.forClass(InstanceEntity.class);
+                        ArgumentCaptor<DiscoveryConfigRegisterDTO> registration = ArgumentCaptor.forClass(DiscoveryConfigRegisterDTO.class);
+                        verify(instances).persistInstance(instance.capture());
+                        verify(admin).doPersistDiscoveryConfig(registration.capture());
+                        assertEquals("127.0.0.2", instance.getValue().getHost());
+                        assertEquals(8081, instance.getValue().getPort());
+                        assertEquals(PluginEnum.WEB_SOCKET.getName(), registration.getValue().getPluginName());
+                        assertEquals("/ws", registration.getValue().getSelectorName());
+                    });
+        }
+    }
+
     private void assertWebSocketDiscoverySelector(final Class<?>... additionalConfigurations) {
         HttpClientRegisterRepository repository = mock(HttpClientRegisterRepository.class);
         ShenyuClientRegisterEventPublisher publisher = mock(ShenyuClientRegisterEventPublisher.class);

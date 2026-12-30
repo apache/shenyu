@@ -240,7 +240,10 @@ class RemoteMcpClientInteropTest {
             boolean sse = responseTypes.get(0).toLowerCase(Locale.ROOT).startsWith("text/event-stream");
             String text = sse ? BOM + ": comment\revent: message\rdata: " + envelope + "\r\n\r" : envelope.toString();
             HttpResponse.BodyHandler<byte[]> handler = invocation.getArgument(1);
-            HttpResponse.BodySubscriber<byte[]> subscriber = handler.apply(mock());
+            HttpHeaders headers = HttpHeaders.of(Map.of("Content-Type", responseTypes), (k, v) -> true);
+            HttpResponse.ResponseInfo info = mock();
+            when(info.headers()).thenReturn(headers);
+            HttpResponse.BodySubscriber<byte[]> subscriber = handler.apply(info);
             Flux.just(List.of(ByteBuffer.wrap(text.getBytes(StandardCharsets.UTF_8))))
                     .as(JdkFlowAdapter::publisherToFlowPublisher).subscribe(subscriber);
             List<String> headerContentTypes = responseTypes;
