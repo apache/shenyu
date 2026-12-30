@@ -187,8 +187,11 @@ class NacosPersistedDiscoveryRecoveryIT {
         Instance instance = new Instance();
         instance.setIp("127.0.0.1");
         instance.setPort(port);
-        // A persistent instance does not expire while the test waits for the Admin.
-        instance.setEphemeral(false);
+        // The instance is ephemeral, so the client heartbeats it and the registry marks it
+        // healthy. A persistent instance is not heartbeaten, so the registry reports it as
+        // unhealthy to every client but the one that registered it, and the Admin, which
+        // reads the registry with its own client, would never see it.
+        instance.setEphemeral(true);
         instance.setServiceName(service);
         registry.registerInstance(service, GROUP, instance);
         // The registry accepts the instance asynchronously, so the Admin may read the
@@ -202,7 +205,7 @@ class NacosPersistedDiscoveryRecoveryIT {
         Instance instance = new Instance();
         instance.setIp("127.0.0.1");
         instance.setPort(port);
-        instance.setEphemeral(false);
+        instance.setEphemeral(true);
         instance.setServiceName(service);
         registry.deregisterInstance(service, GROUP, instance);
     }
