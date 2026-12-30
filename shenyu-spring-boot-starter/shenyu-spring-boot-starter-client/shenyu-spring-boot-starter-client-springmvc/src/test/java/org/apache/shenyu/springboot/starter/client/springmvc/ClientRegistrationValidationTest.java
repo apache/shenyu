@@ -27,12 +27,15 @@ import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.register.client.api.ShenyuClientRegisterRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
+
+import java.util.Objects;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -42,11 +45,13 @@ import static org.mockito.Mockito.mockStatic;
 /** Invalid bound properties must fail before the repository or publisher is touched. */
 class ClientRegistrationValidationTest {
 
-    private final ApplicationContextRunner runner = new ApplicationContextRunner()
+    private final ApplicationContextRunner baseRunner = new ApplicationContextRunner()
             .withConfiguration(AutoConfigurations.of(ShenyuSpringMvcClientConfiguration.class))
             .withUserConfiguration(Binding.class)
             .withPropertyValues("shenyu.register.register-type=http", "shenyu.register.server-lists=http://localhost:9095",
-                    "spring.application.name=validation-fixture", "shenyu.client.http.props.port=8189");
+                    "shenyu.client.http.props.port=8189");
+
+    private final ApplicationContextRunner runner = baseRunner.withPropertyValues("spring.application.name=validation-fixture");
 
     @ParameterizedTest
     @ValueSource(strings = {"invalid", "65536", "-2"})
@@ -97,17 +102,23 @@ class ClientRegistrationValidationTest {
         }
     }
 
-    @Test
-    void testAppNameProvidesDefaultContextPathWhenSpringApplicationNameIsBlank() {
+    @ParameterizedTest
+    @CsvSource({", /orders", "'spring.application.name=   ', /orders", "spring.application.name=shop, /shop",
+            "shenyu.client.http.props.contextPath=/api, /api"})
+    void testLegacyMvcContextPathWithClientAppName(final String setting, final String expectedPath) {
+        ApplicationContextRunner application = baseRunner.withPropertyValues("shenyu.client.http.props.appName=orders");
+        if (Objects.nonNull(setting)) {
+            application = application.withPropertyValues(setting);
+        }
         try (MockedStatic<ShenyuClientRegisterRepositoryFactory> factory = mockStatic(ShenyuClientRegisterRepositoryFactory.class);
                 MockedStatic<ShenyuClientRegisterEventPublisher> publishers = mockStatic(ShenyuClientRegisterEventPublisher.class)) {
             factory.when(() -> ShenyuClientRegisterRepositoryFactory.newInstance(any())).thenReturn(mock(ShenyuClientRegisterRepository.class));
             publishers.when(ShenyuClientRegisterEventPublisher::getInstance).thenReturn(mock(ShenyuClientRegisterEventPublisher.class));
-            runner.withPropertyValues("spring.application.name=", "shenyu.client.http.props.appName=orders").run(context -> {
+            application.run(context -> {
                 assertThat(context).hasNotFailed();
                 SpringMvcClientEventListener listener = context.getBean(SpringMvcClientEventListener.class);
                 assertThat(listener.getAppName()).isEqualTo("orders");
-                assertThat(listener.getContextPath()).isEqualTo("/orders");
+                assertThat(listener.getContextPath()).isEqualTo(expectedPath);
             });
         }
     }

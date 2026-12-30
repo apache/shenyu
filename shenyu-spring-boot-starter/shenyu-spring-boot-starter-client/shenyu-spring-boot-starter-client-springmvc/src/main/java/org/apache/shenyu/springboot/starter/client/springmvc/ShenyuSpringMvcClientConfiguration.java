@@ -74,17 +74,18 @@ public class ShenyuSpringMvcClientConfiguration {
         String applicationName = env.getProperty("spring.application.name");
         String discoveryMode = env.getProperty("shenyu.discovery.type", ShenyuClientConstants.DISCOVERY_LOCAL_MODE);
         if (Objects.nonNull(props)) {
-            String appName = props.getProperty(ShenyuClientConstants.APP_NAME);
-            if (StringUtils.isBlank(appName) && StringUtils.isBlank(applicationName)) {
+            String configuredAppName = props.getProperty(ShenyuClientConstants.APP_NAME);
+            if (StringUtils.isBlank(configuredAppName) && StringUtils.isBlank(applicationName)) {
                 throw new IllegalArgumentException("spring.application.name or shenyu.client.http.props.appName must not be empty");
             }
-            if (StringUtils.isBlank(appName)) {
-                appName = applicationName;
-                props.setProperty(ShenyuClientConstants.APP_NAME, applicationName);
+            String clientAppName = StringUtils.defaultIfBlank(configuredAppName, applicationName);
+            if (StringUtils.isBlank(configuredAppName)) {
+                props.setProperty(ShenyuClientConstants.APP_NAME, clientAppName);
             }
             String contextPath = props.getProperty(ShenyuClientConstants.CONTEXT_PATH);
             if (StringUtils.isBlank(contextPath)) {
-                props.setProperty(ShenyuClientConstants.CONTEXT_PATH, String.format("/%s", appName));
+                String defaultContextPathName = StringUtils.defaultIfBlank(applicationName, clientAppName);
+                props.setProperty(ShenyuClientConstants.CONTEXT_PATH, String.format("/%s", defaultContextPathName));
             }
             props.setProperty(ShenyuClientConstants.DISCOVERY_LOCAL_MODE_KEY, Boolean.valueOf(ShenyuClientConstants.DISCOVERY_LOCAL_MODE.equals(discoveryMode)).toString());
         }
