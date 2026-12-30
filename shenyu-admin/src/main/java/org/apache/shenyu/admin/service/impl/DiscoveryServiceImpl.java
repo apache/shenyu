@@ -23,6 +23,7 @@ import com.google.common.util.concurrent.Striped;
 import com.google.gson.JsonParseException;
 import jakarta.annotation.PreDestroy;
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.EnumUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.discovery.DiscoveryLevel;
 import org.apache.shenyu.admin.discovery.DiscoveryMode;
@@ -573,10 +574,8 @@ public class DiscoveryServiceImpl implements DiscoveryService {
     }
 
     private boolean isExternalDiscovery(final String type) {
-        return DiscoveryMode.EUREKA.name().equalsIgnoreCase(type)
-                || DiscoveryMode.NACOS.name().equalsIgnoreCase(type)
-                || DiscoveryMode.ZOOKEEPER.name().equalsIgnoreCase(type)
-                || DiscoveryMode.ETCD.name().equalsIgnoreCase(type);
+        DiscoveryMode mode = EnumUtils.getEnumIgnoreCase(DiscoveryMode.class, type);
+        return Objects.nonNull(mode) && mode != DiscoveryMode.LOCAL;
     }
 
     @Override

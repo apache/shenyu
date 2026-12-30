@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.discovery;
 
+import com.sun.net.httpserver.HttpServer;
 import org.apache.ibatis.session.Configuration;
 import org.apache.shenyu.admin.config.DiscoveryConfiguration;
 import org.apache.shenyu.admin.config.StandaloneConfiguration;
@@ -60,9 +61,12 @@ import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
 
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -132,6 +136,45 @@ class EurekaDiscoveryRecoveryTest {
         });
         verify(original).close();
         verify(restarted).close();
+    }
+
+    @Test
+    void onlyTheOwnerFetchesInstancesFromTheConfiguredEurekaServer() throws Exception {
+        persistSelector();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        List<String> requests = new CopyOnWriteArrayList<>();
+        server.createContext("/registry/", exchange -> {
+            try (exchange) {
+                requests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI().getPath());
+                byte[] body = """
+                        {"applications":{"versions__delta":"1","apps__hashcode":"UP_1_","application":[{
+                          "name":"PAYMENT-WALLET","instance":[{"instanceId":"wallet-1","hostName":"wallet",
+                          "app":"PAYMENT-WALLET","ipAddr":"10.0.0.7","status":"UP","vipAddress":"payment-wallet",
+                          "port":{"$":8181,"@enabled":"true"},"metadata":{"weight":"50"}}]}]}}
+                        """.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            }
+        });
+        server.start();
+        try {
+            jdbc.update("UPDATE discovery SET server_list = ? WHERE id = 'registry'", "http://127.0.0.1:" + server.getAddress().getPort() + "/registry/");
+            ApplicationContextRunner admin = standaloneAdmin();
+            admin.run(follower -> admin.run(owner -> {
+                DiscoveryService inactive = follower.getBean(DiscoveryService.class);
+                inactive.syncDataByNamespaceId(NAMESPACE);
+                assertEquals(List.of(), requests);
+                owner.getBean(DiscoveryService.class).startEurekaDiscovery(false);
+                inactive.syncDataByNamespaceId(NAMESPACE);
+                assertEquals(List.of("GET /registry/apps/"), requests);
+                assertEquals(1, owner.getBean(APDiscoveryProcessor.class).watchCount());
+                assertEquals(0, follower.getBean(APDiscoveryProcessor.class).watchCount());
+                assertEquals(List.of("10.0.0.7:8181"), upstreams());
+            }));
+        } finally {
+            server.stop(0);
+        }
     }
 
     @Test

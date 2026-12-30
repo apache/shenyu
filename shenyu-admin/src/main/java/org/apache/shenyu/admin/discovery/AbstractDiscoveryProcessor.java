@@ -35,7 +35,6 @@ import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.enums.HttpSchemeEnum;
-import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.UUIDUtils;
 import org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository;
@@ -101,12 +100,13 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
         this.dataChangedEventListenerCache = new ConcurrentHashMap<>();
     }
 
-    @Override
-    public void createDiscovery(final DiscoveryDO discoveryDO) {
-        if (discoveryServiceCache.containsKey(discoveryDO.getId())) {
-            LOG.info("shenyu DiscoveryProcessor {} discovery has been init", discoveryDO.getId());
-            return;
-        }
+    /**
+     * Initialize a client before making it visible to other operations.
+     *
+     * @param discoveryDO persisted discovery configuration
+     * @return initialized client
+     */
+    protected ShenyuInstanceRegisterRepository initializeRepository(final DiscoveryDO discoveryDO) {
         String type = discoveryDO.getDiscoveryType();
         String props = discoveryDO.getProps();
         Properties properties = Optional.ofNullable(GsonUtils.getGson().fromJson(props, Properties.class)).orElseGet(Properties::new);
@@ -129,33 +129,31 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
             }
             throw ex;
         }
-        discoveryServiceCache.put(discoveryDO.getId(), discoveryService);
-        dataChangedEventListenerCache.put(discoveryDO.getId(), new HashSet<>());
-    }
-
-    @Override
-    public void setRecoveryListener(final String discoveryId, final Runnable listener) {
-        ShenyuInstanceRegisterRepository repository = discoveryServiceCache.get(discoveryId);
-        if (Objects.nonNull(repository)) {
-            repository.setRecoveryListener(listener);
-        }
+        return discoveryService;
     }
 
     /**
-     * Retire all local registrations without deleting persisted selectors.
+     * Install the initialized client for the current owner.
+     *
+     * @param discoveryId discovery id
+     * @param repository registry client
      */
-    protected void closeRepositories() {
+    protected void cacheRepository(final String discoveryId, final ShenyuInstanceRegisterRepository repository) {
+        discoveryServiceCache.put(discoveryId, repository);
+        dataChangedEventListenerCache.put(discoveryId, new HashSet<>());
+    }
+
+    /**
+     * Detach all local registrations without deleting persisted selectors.
+     *
+     * @return clients to retire after in-flight provider calls finish
+     */
+    protected Set<ShenyuInstanceRegisterRepository> detachRepositories() {
         final Set<ShenyuInstanceRegisterRepository> repositories = new HashSet<>(discoveryServiceCache.values());
         discoveryServiceCache.clear();
         dataChangedEventListenerCache.clear();
         dataChangedEventListenerMap.clear();
-        for (ShenyuInstanceRegisterRepository repository : repositories) {
-            try {
-                repository.close();
-            } catch (RuntimeException ex) {
-                LOG.warn("Failed to close discovery repository", ex);
-            }
-        }
+        return repositories;
     }
 
     /**
@@ -178,44 +176,34 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
     }
 
     /**
-     * removeDiscovery by ShenyuDiscoveryService#shutdown .
+     * Detach the client only if this is its last binding.
      *
-     * @param discoveryDO discoveryDO
+     * @param discoveryId discovery id
+     * @return unshared client to close, if any
      */
-    @Override
-    public void removeDiscovery(final DiscoveryDO discoveryDO) {
-        ShenyuInstanceRegisterRepository shenyuDiscoveryService = discoveryServiceCache.remove(discoveryDO.getId());
-        if (Objects.isNull(shenyuDiscoveryService)) {
-            return;
-        }
-        if (discoveryServiceCache.values().stream().noneMatch(p -> p.equals(shenyuDiscoveryService))) {
-            shenyuDiscoveryService.close();
-            LOG.info("shenyu discovery shutdown [{}] discovery", discoveryDO.getDiscoveryName());
-        }
+    protected ShenyuInstanceRegisterRepository detachRepository(final String discoveryId) {
+        ShenyuInstanceRegisterRepository repository = discoveryServiceCache.remove(discoveryId);
+        return Objects.nonNull(repository) && !discoveryServiceCache.containsValue(repository) ? repository : null;
     }
 
     /**
-     * removeProxySelector.
+     * Forget the key even if the client was already removed.
      *
-     * @param proxySelectorDTO proxySelectorDTO
+     * @param discoveryId discovery id
+     * @param key watched service
+     * @return whether this discovery has a selector cache
      */
-    @Override
-    public void removeProxySelector(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {
-        ShenyuInstanceRegisterRepository shenyuDiscoveryService = discoveryServiceCache.get(discoveryHandlerDTO.getDiscoveryId());
-        String key = buildProxySelectorKey(discoveryHandlerDTO.getListenerNode());
-        Optional.ofNullable(dataChangedEventListenerCache.get(discoveryHandlerDTO.getDiscoveryId())).ifPresent(cacheKey -> {
-            cacheKey.remove(key);
-            if (cacheKey.isEmpty()) {
-                // converge the map instead of leaving an empty tombstone set behind forever
-                dataChangedEventListenerCache.remove(discoveryHandlerDTO.getDiscoveryId());
-            }
-            // removeDiscovery drops the service entry but leaves the listener-cache key behind;
-            // with the service already closed there is nothing to unwatch, but the delete event must still fire
-            Optional.ofNullable(shenyuDiscoveryService).ifPresent(service -> service.unWatchInstances(key));
-            DataChangedEvent dataChangedEvent = new DataChangedEvent(ConfigGroupEnum.PROXY_SELECTOR, DataEventTypeEnum.DELETE,
-                    Collections.singletonList(DiscoveryTransfer.INSTANCE.mapToData(proxySelectorDTO)));
-            eventPublisher.publishEvent(dataChangedEvent);
-        });
+    protected boolean removeWatchKey(final String discoveryId, final String key) {
+        removeChangedEventListener(discoveryId, key);
+        Set<String> keys = dataChangedEventListenerCache.get(discoveryId);
+        if (Objects.isNull(keys)) {
+            return false;
+        }
+        keys.remove(key);
+        if (keys.isEmpty()) {
+            dataChangedEventListenerCache.remove(discoveryId);
+        }
+        return true;
     }
 
     @Override
@@ -256,54 +244,50 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
      * @param discoveryHandlerDTO discovery binding
      * @param proxySelectorDTO selector
      */
-    protected void refreshUpstreams(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {
-        String discoveryId = discoveryHandlerDTO.getDiscoveryId();
-        if (discoveryServiceCache.containsKey(discoveryId)) {
-            ShenyuInstanceRegisterRepository shenyuDiscoveryService = discoveryServiceCache.get(discoveryId);
-            final String key = buildProxySelectorKey(discoveryHandlerDTO.getListenerNode());
-            final List<InstanceEntity> instanceEntities;
-            try {
-                instanceEntities = shenyuDiscoveryService.selectInstances(key);
-            } catch (ShenyuException e) {
-                LOG.error("shenyu discovery {} failed to read the instances of selector {}, keep the persisted upstreams",
-                        discoveryId, proxySelectorDTO.getId(), e);
-                publishPersistedUpstreams(discoveryHandlerDTO, proxySelectorDTO);
-                return;
+    protected abstract void refreshUpstreams(DiscoveryHandlerDTO discoveryHandlerDTO, ProxySelectorDTO proxySelectorDTO);
+
+    /**
+     * Reconcile a completed registry read while the caller still owns the client.
+     *
+     * @param discoveryHandlerDTO discovery binding
+     * @param proxySelectorDTO selector
+     * @param instanceEntities complete registry snapshot
+     */
+    protected void reconcileUpstreams(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO,
+                                      final List<InstanceEntity> instanceEntities) {
+        List<DiscoveryUpstreamData> discoveryUpstreamDataList = instanceEntities.stream().map(instanceEntity -> {
+            final DiscoveryUpstreamData discoveryUpstreamData = new DiscoveryUpstreamData();
+            String uri = String.format("%s:%s", instanceEntity.getHost(), instanceEntity.getPort());
+            discoveryUpstreamData.setUrl(uri);
+            discoveryUpstreamData.setWeight(instanceEntity.getWeight());
+            discoveryUpstreamData.setStatus(instanceEntity.getStatus());
+            discoveryUpstreamData.setProtocol(resolveProtocol(instanceEntity));
+            if (Objects.isNull(discoveryUpstreamData.getNamespaceId())) {
+                discoveryUpstreamData.setNamespaceId(proxySelectorDTO.getNamespaceId());
             }
-            List<DiscoveryUpstreamData> discoveryUpstreamDataList = instanceEntities.stream().map(instanceEntity -> {
-                final DiscoveryUpstreamData discoveryUpstreamData = new DiscoveryUpstreamData();
-                String uri = String.format("%s:%s", instanceEntity.getHost(), instanceEntity.getPort());
-                discoveryUpstreamData.setUrl(uri);
-                discoveryUpstreamData.setWeight(instanceEntity.getWeight());
-                discoveryUpstreamData.setStatus(instanceEntity.getStatus());
-                discoveryUpstreamData.setProtocol(resolveProtocol(instanceEntity));
-                if (Objects.isNull(discoveryUpstreamData.getNamespaceId())) {
-                    discoveryUpstreamData.setNamespaceId(proxySelectorDTO.getNamespaceId());
-                }
-                discoveryUpstreamData.setDiscoveryHandlerId(proxySelectorDTO.getId());
-                return discoveryUpstreamData;
-            }).collect(Collectors.toList());
-            Set<String> urlList = discoveryUpstreamDataList.stream().map(DiscoveryUpstreamData::getUrl).collect(Collectors.toSet());
-            List<DiscoveryUpstreamDO> discoveryUpstreamDOS = discoveryUpstreamMapper.selectByDiscoveryHandlerId(discoveryHandlerDTO.getId());
-            Set<String> dbUrlList = discoveryUpstreamDOS.stream().map(DiscoveryUpstreamDO::getUpstreamUrl).collect(Collectors.toSet());
-            List<String> deleteIds = discoveryUpstreamDOS.stream()
-                    .filter(upstream -> !urlList.contains(upstream.getUpstreamUrl()))
-                    .map(DiscoveryUpstreamDO::getId).toList();
-            if (!deleteIds.isEmpty()) {
-                discoveryUpstreamMapper.deleteByIds(deleteIds);
-            }
-            for (DiscoveryUpstreamData currDiscoveryUpstreamDate : discoveryUpstreamDataList) {
-                if (!dbUrlList.contains(currDiscoveryUpstreamDate.getUrl())) {
-                    DiscoveryUpstreamDO discoveryUpstreamDO = DiscoveryTransfer.INSTANCE.mapToDo(currDiscoveryUpstreamDate);
-                    discoveryUpstreamDO.setId(UUIDUtils.getInstance().generateShortUuid());
-                    discoveryUpstreamDO.setDiscoveryHandlerId(discoveryHandlerDTO.getId());
-                    discoveryUpstreamDO.setDateCreated(new Timestamp(System.currentTimeMillis()));
-                    discoveryUpstreamDO.setDateUpdated(new Timestamp(System.currentTimeMillis()));
-                    discoveryUpstreamMapper.insert(discoveryUpstreamDO);
-                }
-            }
-            publishPersistedUpstreams(discoveryHandlerDTO, proxySelectorDTO);
+            discoveryUpstreamData.setDiscoveryHandlerId(proxySelectorDTO.getId());
+            return discoveryUpstreamData;
+        }).collect(Collectors.toList());
+        Set<String> urlList = discoveryUpstreamDataList.stream().map(DiscoveryUpstreamData::getUrl).collect(Collectors.toSet());
+        List<DiscoveryUpstreamDO> discoveryUpstreamDOS = discoveryUpstreamMapper.selectByDiscoveryHandlerId(discoveryHandlerDTO.getId());
+        Set<String> dbUrlList = discoveryUpstreamDOS.stream().map(DiscoveryUpstreamDO::getUpstreamUrl).collect(Collectors.toSet());
+        List<String> deleteIds = discoveryUpstreamDOS.stream()
+                .filter(upstream -> !urlList.contains(upstream.getUpstreamUrl()))
+                .map(DiscoveryUpstreamDO::getId).toList();
+        if (!deleteIds.isEmpty()) {
+            discoveryUpstreamMapper.deleteByIds(deleteIds);
         }
+        for (DiscoveryUpstreamData currDiscoveryUpstreamDate : discoveryUpstreamDataList) {
+            if (!dbUrlList.contains(currDiscoveryUpstreamDate.getUrl())) {
+                DiscoveryUpstreamDO discoveryUpstreamDO = DiscoveryTransfer.INSTANCE.mapToDo(currDiscoveryUpstreamDate);
+                discoveryUpstreamDO.setId(UUIDUtils.getInstance().generateShortUuid());
+                discoveryUpstreamDO.setDiscoveryHandlerId(discoveryHandlerDTO.getId());
+                discoveryUpstreamDO.setDateCreated(new Timestamp(System.currentTimeMillis()));
+                discoveryUpstreamDO.setDateUpdated(new Timestamp(System.currentTimeMillis()));
+                discoveryUpstreamMapper.insert(discoveryUpstreamDO);
+            }
+        }
+        publishPersistedUpstreams(discoveryHandlerDTO, proxySelectorDTO);
     }
 
     private String resolveProtocol(final InstanceEntity instanceEntity) {
@@ -311,7 +295,13 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
         return Objects.nonNull(uri) && HttpSchemeEnum.HTTPS.getScheme().equalsIgnoreCase(uri.getScheme()) ? "https://" : "http://";
     }
 
-    private void publishPersistedUpstreams(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {
+    /**
+     * Publish the last known snapshot, including when a registry read failed.
+     *
+     * @param discoveryHandlerDTO discovery binding
+     * @param proxySelectorDTO selector
+     */
+    protected void publishPersistedUpstreams(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {
         // Publish persisted configuration instead of registry defaults for existing upstreams.
         List<DiscoveryUpstreamData> persistedUpstreamDataList = discoveryUpstreamMapper.selectByDiscoveryHandlerId(discoveryHandlerDTO.getId()).stream()
                 .map(upstream -> {

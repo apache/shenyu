@@ -20,6 +20,7 @@ package org.apache.shenyu.admin.discovery;
 import org.apache.ibatis.session.Configuration;
 import org.apache.shenyu.admin.config.DiscoveryConfiguration;
 import org.apache.shenyu.admin.config.StandaloneConfiguration;
+import org.apache.shenyu.admin.config.properties.ClusterProperties;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.DiscoveryHandlerMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryMapper;
@@ -29,21 +30,29 @@ import org.apache.shenyu.admin.mapper.PluginMapper;
 import org.apache.shenyu.admin.mapper.ProxySelectorMapper;
 import org.apache.shenyu.admin.mapper.SelectorMapper;
 import org.apache.shenyu.admin.mode.ShenyuRunningModeService;
+import org.apache.shenyu.admin.mode.cluster.filter.ClusterForwardFilter;
+import org.apache.shenyu.admin.mode.cluster.service.ClusterSelectMasterService;
+import org.apache.shenyu.admin.model.dto.ClusterMasterDTO;
+import org.apache.shenyu.admin.model.dto.ProxySelectorAddDTO;
 import org.apache.shenyu.admin.scale.scaler.ScaleLifecycleService;
 import org.apache.shenyu.admin.service.DiscoveryService;
+import org.apache.shenyu.admin.service.ProxySelectorService;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.service.impl.DiscoveryServiceImpl;
 import org.apache.shenyu.admin.service.impl.InstanceCheckService;
+import org.apache.shenyu.admin.service.impl.ProxySelectorServiceImpl;
 import org.apache.shenyu.admin.service.impl.UpstreamCheckService;
 import org.apache.shenyu.admin.service.manager.LoadServiceDocEntry;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
+import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository;
 import org.apache.shenyu.registry.api.entity.InstanceEntity;
 import org.apache.shenyu.registry.api.event.ChangedEventListener;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -53,17 +62,26 @@ import org.mybatis.spring.SqlSessionTemplate;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.mock.web.MockFilterChain;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
+import org.springframework.web.client.RestTemplate;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -89,6 +107,59 @@ class PersistedDiscoveryRecoveryTest {
     @AfterEach
     void closeDatabase() {
         jdbc.execute("SHUTDOWN");
+    }
+
+    @Test
+    void bindingPostedToAFollowerActivatesOneWatchOnTheOwner() throws Exception {
+        new ResourceDatabasePopulator(new ClassPathResource("sql-script/h2/schema.sql")).execute(dataSource);
+        ShenyuInstanceRegisterRepository provider = mock(ShenyuInstanceRegisterRepository.class);
+        repositoryLoader.stubRepositories("nacos", provider);
+        ApplicationContextRunner admin = standaloneAdmin().withUserConfiguration(ProxySelectorServiceImpl.class);
+        admin.run(follower -> admin.run(owner -> {
+            owner.getBean(DiscoveryService.class).startEurekaDiscovery(false);
+            List<ConfigGroupEnum> published = new ArrayList<>();
+            owner.addApplicationListener(event -> {
+                if (event instanceof DataChangedEvent change) {
+                    published.add(change.getGroupKey());
+                }
+            });
+            forwardBinding(owner.getBean(ProxySelectorService.class));
+            assertEquals(List.of("wallet-selector"), jdbc.queryForList("SELECT selector_id FROM discovery_rel", String.class));
+            assertEquals(List.of(ConfigGroupEnum.PROXY_SELECTOR), published);
+            follower.getBean(DiscoveryService.class).syncDataByNamespaceId(NAMESPACE);
+            assertEquals(0, follower.getBean(DiscoveryProcessorHolder.class).watchCount());
+            assertEquals(1, owner.getBean(DiscoveryProcessorHolder.class).watchCount());
+            ArgumentCaptor<ChangedEventListener> watch = ArgumentCaptor.forClass(ChangedEventListener.class);
+            verify(provider).watchInstances(eq(SERVICE), watch.capture());
+            addInstance(watch.getValue(), 8083);
+            assertEquals(List.of("127.0.0.1:8083"), jdbc.queryForList("SELECT upstream_url FROM discovery_upstream", String.class));
+            assertEquals(List.of(ConfigGroupEnum.PROXY_SELECTOR, ConfigGroupEnum.DISCOVER_UPSTREAM), published);
+        }));
+    }
+
+    private void forwardBinding(final ProxySelectorService owner) throws Exception {
+        ClusterSelectMasterService election = mock(ClusterSelectMasterService.class);
+        ClusterMasterDTO master = new ClusterMasterDTO();
+        master.setMasterHost("master");
+        master.setMasterPort("9095");
+        when(election.getMaster()).thenReturn(master);
+        ClusterProperties properties = new ClusterProperties();
+        properties.setForwardList(List.of("/proxy-selector/**"));
+        RestTemplate transport = mock(RestTemplate.class);
+        when(transport.exchange(eq("http://master:9095/proxy-selector/binding"), eq(HttpMethod.POST), any(HttpEntity.class), eq(byte[].class)))
+                .thenAnswer(invocation -> {
+                    HttpEntity<byte[]> entity = invocation.getArgument(2);
+                    owner.bindingDiscoveryHandler(GsonUtils.getInstance().fromJson(new String(entity.getBody(), StandardCharsets.UTF_8), ProxySelectorAddDTO.class));
+                    return ResponseEntity.ok(new byte[0]);
+                });
+        MockHttpServletRequest request = new MockHttpServletRequest("POST", "/proxy-selector/binding");
+        request.setContent("""
+                {"selectorId":"wallet-selector","pluginName":"divide","name":"wallet","type":"http","namespaceId":"payments",
+                 "listenerNode":"payment-wallet","handler":"{}","discovery":{"discoveryType":"nacos","serverList":"127.0.0.1:8848","props":"{}"}}
+                """.getBytes(StandardCharsets.UTF_8));
+        MockFilterChain chain = new MockFilterChain();
+        new ClusterForwardFilter(transport, election, properties).doFilter(request, new MockHttpServletResponse(), chain);
+        assertNull(chain.getRequest());
     }
 
     @ParameterizedTest
@@ -287,7 +358,7 @@ class PersistedDiscoveryRecoveryTest {
         factory.setConfiguration(configuration);
         factory.setMapperLocations(new ClassPathResource("mappers/discovery-sqlmap.xml"), new ClassPathResource("mappers/discovery-upstream-sqlmap.xml"),
                 new ClassPathResource("mappers/discovery-handler-sqlmap.xml"), new ClassPathResource("mappers/selector-sqlmap.xml"),
-                new ClassPathResource("mappers/proxy-selector-sqlmap.xml"));
+                new ClassPathResource("mappers/proxy-selector-sqlmap.xml"), new ClassPathResource("mappers/discovery-rel-sqlmap.xml"));
         SqlSessionTemplate sessions = new SqlSessionTemplate(factory.getObject());
         return new ApplicationContextRunner().withUserConfiguration(StandaloneConfiguration.class, DiscoveryConfiguration.class, DiscoveryServiceImpl.class, Transactions.class)
                 .withBean(DataSourceTransactionManager.class, () -> new DataSourceTransactionManager(dataSource))
@@ -296,7 +367,7 @@ class PersistedDiscoveryRecoveryTest {
                 .withBean(DiscoveryHandlerMapper.class, () -> sessions.getMapper(DiscoveryHandlerMapper.class))
                 .withBean(SelectorMapper.class, () -> sessions.getMapper(SelectorMapper.class))
                 .withBean(ProxySelectorMapper.class, () -> sessions.getMapper(ProxySelectorMapper.class))
-                .withBean(DiscoveryRelMapper.class, () -> mock(DiscoveryRelMapper.class))
+                .withBean(DiscoveryRelMapper.class, () -> sessions.getMapper(DiscoveryRelMapper.class))
                 .withBean(PluginMapper.class, () -> mock(PluginMapper.class))
                 .withBean(RegistrationFencingGuard.class, () -> mock(RegistrationFencingGuard.class))
                 .withBean(UpstreamCheckService.class, () -> mock(UpstreamCheckService.class))

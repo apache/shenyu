@@ -46,7 +46,7 @@ public class APDiscoveryProcessor extends DefaultDiscoveryProcessor {
     }
 
     /**
-     * Create a Eureka processor with its initial ownership state.
+     * Initialize Eureka discovery with the given ownership state.
      *
      * @param discoveryUpstreamMapper discovery upstream mapper
      * @param registrationFencingGuard selector write guard
@@ -54,9 +54,6 @@ public class APDiscoveryProcessor extends DefaultDiscoveryProcessor {
      */
     public APDiscoveryProcessor(final DiscoveryUpstreamMapper discoveryUpstreamMapper,
                                 final RegistrationFencingGuard registrationFencingGuard, final boolean active) {
-        super(discoveryUpstreamMapper, registrationFencingGuard);
-        if (!active) {
-            stop();
-        }
+        super(discoveryUpstreamMapper, registrationFencingGuard, active);
     }
 }

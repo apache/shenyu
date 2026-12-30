@@ -33,7 +33,7 @@ public class DiscoveryProcessorHolderTest {
     private DiscoveryProcessorHolder processorHolder;
 
     @Mock
-    private DiscoveryProcessor defaultProcessor;
+    private DefaultDiscoveryProcessor defaultProcessor;
 
     @Mock
     private DiscoveryProcessor localProcessor;

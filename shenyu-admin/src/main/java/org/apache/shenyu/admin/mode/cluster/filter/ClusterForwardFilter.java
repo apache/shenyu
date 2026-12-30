@@ -27,6 +27,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.config.properties.ClusterProperties;
 import org.apache.shenyu.admin.mode.cluster.service.ClusterSelectMasterService;
 import org.apache.shenyu.admin.model.dto.ClusterMasterDTO;
+import org.apache.shenyu.register.common.protocol.RegistrationProtocol;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -62,6 +63,10 @@ public class ClusterForwardFilter extends OncePerRequestFilter {
     private static final Logger LOG = LoggerFactory.getLogger(ClusterForwardFilter.class);
     
     private static final PathMatcher PATH_MATCHER = new AntPathMatcher();
+
+    private static final List<String> DISCOVERY_WRITE_PATHS = List.of(
+            "/discovery/**", "/proxy-selector/**", "/selector/**", "/discovery-upstream/**",
+            RegistrationProtocol.DISCOVERY_CONFIG_PATH, "/configs/import", "/namespace-plugin/syncPluginAll");
 
     private static final Set<String> HOP_BY_HOP_HEADERS = Set.of(
             "connection",
@@ -100,9 +105,7 @@ public class ClusterForwardFilter extends OncePerRequestFilter {
                                     @NotNull final FilterChain filterChain) throws ServletException, IOException {
         String method = request.getMethod();
         
-        String uri = request.getRequestURI();
-        String requestContextPath = request.getContextPath();
-        String simpleUri = uri.replaceAll(requestContextPath, "");
+        String simpleUri = StringUtils.removeStart(request.getRequestURI(), request.getContextPath());
         
         if (StringUtils.equals(HttpMethod.OPTIONS.name(), method)) {
             if (LOG.isDebugEnabled()) {
@@ -124,18 +127,10 @@ public class ClusterForwardFilter extends OncePerRequestFilter {
         // check whether the uri should be ignored
         boolean shouldIgnore = clusterProperties.getIgnoredList()
                 .stream().anyMatch(x -> PATH_MATCHER.match(x, simpleUri));
-        if (shouldIgnore) {
-            if (LOG.isDebugEnabled()) {
-                LOG.debug("shouldIgnore, no forward :{}", simpleUri);
-            }
-            filterChain.doFilter(request, response);
-            return;
-        }
-        
-        // check whether the uri should be forwarded
-        boolean shouldForward = clusterProperties.getForwardList()
+        boolean shouldForward = !shouldIgnore && clusterProperties.getForwardList()
                 .stream().anyMatch(x -> PATH_MATCHER.match(x, simpleUri));
         if (!shouldForward) {
+            warnIfLocalDiscoveryWrite(method, simpleUri);
             if (LOG.isDebugEnabled()) {
                 LOG.debug("!shouldForward, no forward :{}", simpleUri);
             }
@@ -147,6 +142,14 @@ public class ClusterForwardFilter extends OncePerRequestFilter {
         forwardRequest(request, response);
     }
     
+    private void warnIfLocalDiscoveryWrite(final String method, final String path) {
+        if (HttpMethod.POST.matches(method) || HttpMethod.PUT.matches(method) || HttpMethod.DELETE.matches(method)) {
+            DISCOVERY_WRITE_PATHS.stream().filter(pattern -> PATH_MATCHER.match(pattern, path)).findFirst().ifPresent(pattern ->
+                    LOG.warn("Follower handling {} {} locally; only the master manages discovery watches. Include {} in shenyu.cluster.forward-list "
+                            + "and remove matching entries from shenyu.cluster.ignored-list", method, path, pattern));
+        }
+    }
+
     private void forwardRequest(final HttpServletRequest request,
                                 final HttpServletResponse response) throws IOException {
         String targetUrl = getForwardingUrl(request);

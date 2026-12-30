@@ -24,10 +24,13 @@ import org.apache.shenyu.admin.model.dto.ProxySelectorDTO;
 import org.apache.shenyu.admin.model.entity.DiscoveryDO;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository;
+import org.apache.shenyu.registry.api.entity.InstanceEntity;
 import org.apache.shenyu.registry.api.event.ChangedEventListener;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.springframework.context.ApplicationEventPublisher;
@@ -36,11 +39,15 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -176,6 +183,114 @@ class DefaultDiscoveryLifecycleTest {
         verify(publisher).publishEvent(any(DataChangedEvent.class));
         processor.stop();
         verify(replacement).close();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void blockedWatchDoesNotBlockAnotherDiscoveryOrTheNextTerm(final boolean failLate) throws Exception {
+        ShenyuInstanceRegisterRepository other = mock(ShenyuInstanceRegisterRepository.class);
+        repositoryLoader.stubRepositories("nacos", other);
+        processor.createDiscovery(DiscoveryDO.builder().id("other").discoveryType("nacos").props("{}").build());
+        DiscoveryHandlerDTO otherHandler = new DiscoveryHandlerDTO();
+        otherHandler.setId("other-handler");
+        otherHandler.setDiscoveryId("other");
+        otherHandler.setListenerNode(SERVICE);
+        otherHandler.setHandler("{}");
+        CountDownLatch registering = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            registering.countDown();
+            assertTrue(release.await(15, TimeUnit.SECONDS));
+            ChangedEventListener listener = invocation.getArgument(1);
+            listener.onEvent(SERVICE, PAYLOAD, ChangedEventListener.Event.ADDED);
+            if (failLate) {
+                throw new ShenyuException("old registration failed");
+            }
+            return null;
+        }).when(repository).watchInstances(eq(SERVICE), any());
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        try {
+            final CompletableFuture<Void> blocked = CompletableFuture.runAsync(() -> processor.createProxySelector(handler, selector), workers);
+            assertTrue(registering.await(5, TimeUnit.SECONDS));
+            CompletableFuture.runAsync(() -> processor.createProxySelector(otherHandler, selector), workers).get(5, TimeUnit.SECONDS);
+            verify(other).watchInstances(eq(SERVICE), any());
+            CompletableFuture.runAsync(processor::stop, workers).get(5, TimeUnit.SECONDS);
+            verify(other).close();
+            assertEquals(0, processor.watchCount());
+            ShenyuInstanceRegisterRepository current = mock(ShenyuInstanceRegisterRepository.class);
+            repositoryLoader.stubRepositories("nacos", current);
+            assertTrue(processor.start());
+            processor.createDiscovery(discovery);
+            CompletableFuture.runAsync(() -> processor.createProxySelector(handler, selector), workers).get(5, TimeUnit.SECONDS);
+            clearInvocations(publisher);
+            release.countDown();
+            if (failLate) {
+                ExecutionException failure = assertThrows(ExecutionException.class, () -> blocked.get(5, TimeUnit.SECONDS));
+                assertEquals("old registration failed", failure.getCause().getMessage());
+            } else {
+                blocked.get(5, TimeUnit.SECONDS);
+            }
+            verify(repository).close();
+            verifyNoInteractions(upstreamMapper, publisher);
+            assertEquals(1, processor.watchCount());
+            ArgumentCaptor<ChangedEventListener> watch = ArgumentCaptor.forClass(ChangedEventListener.class);
+            verify(current).watchInstances(eq(SERVICE), watch.capture());
+            watch.getValue().onEvent(SERVICE, PAYLOAD, ChangedEventListener.Event.ADDED);
+            verify(upstreamMapper).insert(any());
+        } finally {
+            release.countDown();
+            workers.shutdownNow();
+            processor.stop();
+        }
+    }
+
+    @Test
+    void initializationFinishingAfterReelectionCannotReplaceTheNewClient() {
+        processor.removeDiscovery(discovery);
+        ShenyuInstanceRegisterRepository initializing = mock(ShenyuInstanceRegisterRepository.class);
+        ShenyuInstanceRegisterRepository replacement = mock(ShenyuInstanceRegisterRepository.class);
+        repositoryLoader.stubRepositories("nacos", initializing, replacement);
+        doAnswer(invocation -> {
+            CompletableFuture.runAsync(processor::stop).get(5, TimeUnit.SECONDS);
+            assertTrue(processor.start());
+            processor.createDiscovery(discovery);
+            return null;
+        }).when(initializing).init(any());
+        processor.createDiscovery(discovery);
+        verify(initializing).close();
+        assertSame(replacement, processor.getShenyuDiscoveryService(discovery.getId()));
+        processor.stop();
+        verify(replacement).close();
+    }
+
+    @Test
+    void staleRegistryReadCannotReconcileAfterDemotionAndReelection() throws Exception {
+        CountDownLatch reading = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        when(repository.selectInstances(SERVICE)).thenAnswer(invocation -> {
+            reading.countDown();
+            assertTrue(release.await(10, TimeUnit.SECONDS));
+            return List.of(new InstanceEntity(SERVICE, "127.0.0.1", 8080));
+        });
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        try {
+            final CompletableFuture<Void> blocked = CompletableFuture.runAsync(() -> processor.fetchAll(handler, selector), workers);
+            assertTrue(reading.await(5, TimeUnit.SECONDS));
+            CompletableFuture.runAsync(processor::stop, workers).get(5, TimeUnit.SECONDS);
+            assertTrue(processor.start());
+            ShenyuInstanceRegisterRepository current = mock(ShenyuInstanceRegisterRepository.class);
+            repositoryLoader.stubRepositories("nacos", current);
+            processor.createDiscovery(discovery);
+            release.countDown();
+            blocked.get(5, TimeUnit.SECONDS);
+            verify(repository).close();
+            verifyNoInteractions(upstreamMapper, publisher);
+            verify(current, never()).close();
+        } finally {
+            release.countDown();
+            workers.shutdownNow();
+            processor.stop();
+        }
     }
 
     @Test

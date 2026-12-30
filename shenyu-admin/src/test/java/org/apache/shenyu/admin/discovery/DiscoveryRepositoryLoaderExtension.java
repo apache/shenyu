@@ -20,7 +20,6 @@ package org.apache.shenyu.admin.discovery;
 import org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository;
 import org.apache.shenyu.spi.ExtensionLoader;
 import org.junit.jupiter.api.extension.AfterEachCallback;
-import org.junit.jupiter.api.extension.BeforeEachCallback;
 import org.junit.jupiter.api.extension.ExtensionContext;
 import org.mockito.MockedStatic;
 
@@ -35,15 +34,14 @@ import static org.mockito.Mockito.when;
 /**
  * JUnit 5 extension that stubs {@link ExtensionLoader} for {@link ShenyuInstanceRegisterRepository} lookups.
  */
-public final class DiscoveryRepositoryLoaderExtension implements BeforeEachCallback, AfterEachCallback {
+public final class DiscoveryRepositoryLoaderExtension implements AfterEachCallback {
 
     private MockedStatic<ExtensionLoader> mockedExtensionLoader;
 
     private ExtensionLoader<ShenyuInstanceRegisterRepository> loader;
 
-    @Override
     @SuppressWarnings("unchecked")
-    public void beforeEach(final ExtensionContext context) {
+    private void mockLoader() {
         mockedExtensionLoader = mockStatic(ExtensionLoader.class);
         loader = mock(ExtensionLoader.class);
         mockedExtensionLoader.when(() -> ExtensionLoader.getExtensionLoader(
@@ -72,6 +70,9 @@ public final class DiscoveryRepositoryLoaderExtension implements BeforeEachCallb
             final String type,
             final ShenyuInstanceRegisterRepository first,
             final ShenyuInstanceRegisterRepository... rest) {
+        if (Objects.isNull(mockedExtensionLoader)) {
+            mockLoader();
+        }
         when(loader.getExtensionClasses1()).thenReturn(Collections.singletonMap(type, ShenyuInstanceRegisterRepository.class));
         if (rest.length == 0) {
             when(loader.getJoin(type)).thenReturn(first);
