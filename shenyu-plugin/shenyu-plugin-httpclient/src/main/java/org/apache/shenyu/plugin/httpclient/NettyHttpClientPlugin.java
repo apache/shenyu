@@ -226,7 +226,6 @@ public class NettyHttpClientPlugin extends AbstractHttpClientPlugin<HttpClientRe
             } else {
                 connection.dispose();
             }
-            return Mono.empty();
         }
         return Mono.just(res);
     }
