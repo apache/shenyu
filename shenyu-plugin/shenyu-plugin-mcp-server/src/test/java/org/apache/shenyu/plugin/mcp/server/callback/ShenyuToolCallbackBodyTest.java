@@ -23,8 +23,10 @@ import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.mcp.server.definition.ShenyuToolDefinition;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.codec.multipart.FilePart;
 import org.springframework.http.codec.multipart.FormFieldPart;
@@ -33,23 +35,29 @@ import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import org.springframework.web.reactive.function.BodyInserters;
+import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.server.RouterFunctions;
 import org.springframework.web.reactive.function.server.ServerRequest;
 import org.springframework.web.reactive.function.server.ServerResponse;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.netty.DisposableServer;
+import reactor.netty.http.server.HttpServer;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.springframework.web.reactive.function.server.RequestPredicates.POST;
@@ -156,6 +164,88 @@ class ShenyuToolCallbackBodyTest {
         final ShenyuToolCallback callback = new ShenyuToolCallback(mock(ShenyuToolDefinition.class));
 
         assertEquals("", callback.executeToolCall(origin, chain, "raw-body-test", config, input.toString(), 5));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"GET, Content-Length, 12", "DELETE, Transfer-Encoding, chunked",
+        "HEAD, Transfer-Encoding, chunked", "OPTIONS, Content-Length, 12"})
+    void testNonBodyToolClearsFramingAndBody(final String method, final String templateHeader, final String templateValue) {
+        final String envelope = "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\"}";
+        final MockServerWebExchange origin = MockServerWebExchange.from(MockServerHttpRequest.post("http://gateway.example/mcp/streamablehttp")
+                .contentType(MediaType.APPLICATION_JSON)
+                .header(HttpHeaders.TRANSFER_ENCODING, "chunked")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer token-1")
+                .body(envelope));
+        final ShenyuPluginChain chain = exchange -> {
+            final HttpHeaders headers = exchange.getRequest().getHeaders();
+            assertEquals(method, exchange.getRequest().getMethod().name());
+            assertFalse(headers.containsKey(HttpHeaders.CONTENT_TYPE));
+            assertFalse(headers.containsKey(HttpHeaders.CONTENT_LENGTH));
+            assertFalse(headers.containsKey(HttpHeaders.TRANSFER_ENCODING));
+            assertEquals("Bearer token-1", headers.getFirst(HttpHeaders.AUTHORIZATION));
+            assertEquals("demo", headers.getFirst("X-Tool"));
+            return exchange.getRequest().getBody().doOnNext(DataBufferUtils::release).count()
+                    .doOnNext(count -> assertEquals(0L, count))
+                    .then(Mono.defer(exchange.getResponse()::setComplete));
+        };
+        final String config = """
+                {"requestTemplate":{"url":"/api/item","method":"%s","headers":[
+                    {"key":"X-Tool","value":"demo"},{"key":"%s","value":"%s"}
+                ]},"argsPosition":{}}
+                """.formatted(method, templateHeader, templateValue);
+        final ShenyuToolCallback callback = new ShenyuToolCallback(mock(ShenyuToolDefinition.class));
+
+        assertEquals("", callback.executeToolCall(origin, chain, "non-body-test", config, "{}", 5));
+    }
+
+    @Test
+    void testNonBodyToolSucceedsAgainstRealHttp11Upstream() {
+        final DisposableServer upstream = HttpServer.create().host("127.0.0.1").port(0)
+                .handle((request, response) -> request.receive().aggregate().asString(StandardCharsets.UTF_8)
+                        .defaultIfEmpty("")
+                        .flatMap(body -> {
+                            final String contentLength = request.requestHeaders().get(HttpHeaders.CONTENT_LENGTH);
+                            if ("GET".equals(request.method().name())) {
+                                assertNull(contentLength);
+                            } else {
+                                assertTrue(Objects.isNull(contentLength) || "0".equals(contentLength));
+                            }
+                            assertNull(request.requestHeaders().get(HttpHeaders.TRANSFER_ENCODING));
+                            assertEquals("", body);
+                            return response.header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE)
+                                    .sendString(Mono.just("{\"method\":\"" + request.method().name() + "\"}")).then();
+                        }))
+                .bindNow();
+        try {
+            final WebClient client = WebClient.create("http://127.0.0.1:" + upstream.port());
+            final String envelope = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"item\"}}";
+            final ShenyuToolCallback callback = new ShenyuToolCallback(mock(ShenyuToolDefinition.class));
+            for (String method : List.of("GET", "DELETE")) {
+                final MockServerWebExchange origin = MockServerWebExchange.from(MockServerHttpRequest.post("http://gateway.example/mcp/streamablehttp")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .contentLength(envelope.getBytes(StandardCharsets.UTF_8).length)
+                        .body(envelope));
+                final ShenyuPluginChain chain = exchange -> {
+                    final WebClient.RequestBodySpec requestSpec = client.method(exchange.getRequest().getMethod())
+                            .uri(exchange.getRequest().getURI().getRawPath())
+                            .headers(headers -> {
+                                headers.addAll(exchange.getRequest().getHeaders());
+                                headers.remove(HttpHeaders.HOST);
+                            });
+                    final WebClient.RequestHeadersSpec<?> headersSpec = "DELETE".equals(method)
+                            ? requestSpec.body(BodyInserters.fromDataBuffers(exchange.getRequest().getBody()))
+                            : requestSpec;
+                    return headersSpec.retrieve()
+                            .bodyToMono(String.class)
+                            .flatMap(resp -> exchange.getResponse().writeWith(
+                                    Mono.just(exchange.getResponse().bufferFactory().wrap(resp.getBytes(StandardCharsets.UTF_8)))));
+                };
+                final String config = "{\"requestTemplate\":{\"url\":\"/api/item\",\"method\":\"" + method + "\"},\"argsPosition\":{}}";
+                assertEquals("{\"method\":\"" + method + "\"}", callback.executeToolCall(origin, chain, "http11-test", config, "{}", 5));
+            }
+        } finally {
+            upstream.disposeNow();
+        }
     }
 
     private String execute(final ToolExample example) {

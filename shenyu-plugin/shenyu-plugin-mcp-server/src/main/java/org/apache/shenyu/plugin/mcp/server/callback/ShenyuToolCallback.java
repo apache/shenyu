@@ -42,16 +42,19 @@ import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.definition.ToolDefinition;
+import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpRequest;
+import org.springframework.http.server.reactive.ServerHttpRequestDecorator;
 import org.springframework.http.server.reactive.ServerHttpResponseDecorator;
 import org.springframework.lang.NonNull;
 import org.springframework.util.Assert;
 import org.springframework.util.StringUtils;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.Disposable;
+import reactor.core.publisher.Flux;
 
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -504,8 +507,7 @@ public class ShenyuToolCallback implements ToolCallback {
         // Add custom headers from template
         requestBuilder.headers(headers -> headers.putAll(resolveCustomHeaders(requestConfig.getRequestTemplate(), requestConfig.getInputJson())));
 
-        // Set content type for body methods
-        configureContentType(requestBuilder, requestConfig.getMethod());
+        configureBodyHeaders(requestBuilder, requestConfig.getMethod());
 
         // Set the target URI
         setTargetUri(requestBuilder, originExchange, requestConfig.getPath());
@@ -581,12 +583,12 @@ public class ShenyuToolCallback implements ToolCallback {
     }
 
     /**
-     * Configures content type based on HTTP method.
+     * Configures body headers after merging the tool template with the outer request.
      *
      * @param requestBuilder the request builder
      * @param method         the HTTP method
      */
-    private void configureContentType(final ServerHttpRequest.Builder requestBuilder, final String method) {
+    private void configureBodyHeaders(final ServerHttpRequest.Builder requestBuilder, final String method) {
         requestBuilder.headers(headers -> {
             if (isRequestBodyMethod(method)) {
                 if (!headers.containsKey(HttpHeaders.CONTENT_TYPE)) {
@@ -594,6 +596,8 @@ public class ShenyuToolCallback implements ToolCallback {
                 }
             } else {
                 headers.remove(HttpHeaders.CONTENT_TYPE);
+                headers.remove(HttpHeaders.CONTENT_LENGTH);
+                headers.remove(HttpHeaders.TRANSFER_ENCODING);
             }
         });
     }
@@ -663,8 +667,14 @@ public class ShenyuToolCallback implements ToolCallback {
                 && Objects.nonNull(requestConfig.getBodyJson())) {
             return new BodyWriterExchange(decoratedExchange, requestConfig.getBodyJson());
         }
-        // Methods without a request body keep the existing exchange.
-        return decoratedExchange;
+        // Methods without a request body must not inherit the outer MCP POST envelope body.
+        final ServerHttpRequest emptyBodyRequest = new ServerHttpRequestDecorator(decoratedExchange.getRequest()) {
+            @Override
+            public Flux<DataBuffer> getBody() {
+                return Flux.empty();
+            }
+        };
+        return decoratedExchange.mutate().request(emptyBodyRequest).build();
     }
 
     /**
