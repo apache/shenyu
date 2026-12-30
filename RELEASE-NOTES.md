@@ -1,5 +1,13 @@
 ## 2.7.3
 
+### RPC form decoding
+
+- RPC parameter conversion now uses the charset declared in
+  `application/x-www-form-urlencoded` for both raw body bytes and percent-encoded
+  field names and values. UTF-8 remains the default when no charset is declared.
+  Clients sending UTF-8 with a different charset in `Content-Type` should correct
+  or omit the charset parameter to avoid garbled fields.
+
 ### Gateway Matching
 
 - Gateway deployments can set `shenyu.match-sort-first: true` to prefer a lower

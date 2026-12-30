@@ -18,7 +18,7 @@
 package org.apache.shenyu.plugin.api.utils;
 
 import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
+import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -33,6 +33,7 @@ import org.apache.commons.lang3.tuple.ImmutablePair;
 import org.apache.commons.lang3.tuple.Pair;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.ReflectUtils;
+import org.springframework.http.codec.FormHttpMessageReader;
 import org.springframework.util.LinkedMultiValueMap;
 
 import com.github.benmanes.caffeine.cache.Cache;
@@ -56,19 +57,30 @@ public final class BodyParamUtils {
     }
 
     /**
-     * buildBodyParams.
+     * Decode form parameters using UTF-8.
      *
-     * @param param param.
-     * @return the string change to linkedMultiValueMap.
+     * @param param the URL-encoded form body
+     * @return the decoded form parameters
      */
     public static LinkedMultiValueMap<String, String> buildBodyParams(final String param) {
+        return buildBodyParams(param, FormHttpMessageReader.DEFAULT_CHARSET);
+    }
+
+    /**
+     * Percent-decode form field names and values using the supplied charset.
+     *
+     * @param param the URL-encoded form body
+     * @param charset the charset for percent-encoded names and values
+     * @return the decoded form parameters
+     */
+    public static LinkedMultiValueMap<String, String> buildBodyParams(final String param, final Charset charset) {
         LinkedMultiValueMap<String, String> params = new LinkedMultiValueMap<>();
         Matcher matcher = QUERY_PARAM_PATTERN.matcher(param);
         while (matcher.find()) {
-            String name = URLDecoder.decode(matcher.group(1), StandardCharsets.UTF_8);
+            String name = URLDecoder.decode(matcher.group(1), charset);
             String eq = matcher.group(2);
             String value = matcher.group(3);
-            params.add(name, Objects.nonNull(value) ? URLDecoder.decode(value, StandardCharsets.UTF_8) : (StringUtils.isNotBlank(eq) ? "" : null));
+            params.add(name, Objects.nonNull(value) ? URLDecoder.decode(value, charset) : (StringUtils.isNotBlank(eq) ? "" : null));
         }
         return params;
     }
