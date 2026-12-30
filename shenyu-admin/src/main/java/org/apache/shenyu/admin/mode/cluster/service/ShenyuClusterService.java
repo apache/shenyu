@@ -17,9 +17,11 @@
 
 package org.apache.shenyu.admin.mode.cluster.service;
 
+import jakarta.annotation.Resource;
 import org.apache.shenyu.admin.config.properties.ClusterProperties;
 import org.apache.shenyu.admin.mode.ShenyuRunningModeService;
 import org.apache.shenyu.admin.scale.scaler.ScaleLifecycleService;
+import org.apache.shenyu.admin.service.DiscoveryService;
 import org.apache.shenyu.admin.service.impl.InstanceCheckService;
 import org.apache.shenyu.admin.service.impl.UpstreamCheckService;
 import org.apache.shenyu.common.concurrent.ShenyuThreadFactory;
@@ -47,6 +49,9 @@ public class ShenyuClusterService implements ShenyuRunningModeService {
     private final ClusterProperties clusterProperties;
 
     private final InstanceCheckService instanceCheckService;
+
+    @Resource
+    private DiscoveryService discoveryService;
 
     private final ScaleLifecycleService scaleLifecycleService;
 
@@ -110,6 +115,8 @@ public class ShenyuClusterService implements ShenyuRunningModeService {
 
             scaleLifecycleService.start();
 
+            discoveryService.startEurekaDiscovery(true);
+
             boolean renewed = shenyuClusterSelectMasterService.checkMasterStatus();
             
             while (renewed) {
@@ -129,6 +136,11 @@ public class ShenyuClusterService implements ShenyuRunningModeService {
             LOG.error("select master error (consecutive failures: {})", count, e);
         } finally {
             if (selected) {
+                try {
+                    discoveryService.stopEurekaDiscovery();
+                } catch (Exception e) {
+                    LOG.error("stop Eureka discovery error", e);
+                }
                 try {
                     upstreamCheckService.close();
                 } catch (Exception e) {

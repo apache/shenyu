@@ -47,6 +47,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -181,6 +183,9 @@ public final class EurekaInstanceRegisterRepositoryTest {
         verify(listener, timeout(5000).atLeastOnce())
                 .onEvent(eq(instance.getAppName()), anyString(), eq(ChangedEventListener.Event.ADDED));
         repository.close();
+        Field executor = repository.getClass().getDeclaredField("executorService");
+        executor.setAccessible(true);
+        assertTrue(((ScheduledExecutorService) executor.get(repository)).awaitTermination(5, TimeUnit.SECONDS));
     }
 
     @ParameterizedTest
