@@ -35,10 +35,13 @@ import java.net.SocketException;
 import java.sql.Timestamp;
 import java.util.Collections;
 import java.util.Properties;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -60,6 +63,8 @@ public final class TcpProxyCloseTest {
     private static final int SOCKET_TIMEOUT_MILLIS = 10_000;
 
     private static final long WAIT_SECONDS = 20L;
+
+    private final BlockingQueue<String> unregistrations = new LinkedBlockingQueue<>();
 
     private ServerSocket upstream;
 
@@ -86,7 +91,18 @@ public final class TcpProxyCloseTest {
         configuration.setPluginSelectorName(SELECTOR);
         configuration.setPort(proxyPort);
         configuration.setProps(new Properties());
-        proxy = new TcpBootstrapServer(new EventBus());
+        proxy = new TcpBootstrapServer(new EventBus() {
+            @Override
+            public void unregister(final Object observer) {
+                try {
+                    super.unregister(observer);
+                    unregistrations.add("done");
+                } catch (IllegalArgumentException ex) {
+                    unregistrations.add("not registered");
+                    throw ex;
+                }
+            }
+        });
         proxy.start(configuration);
     }
 
@@ -141,6 +157,16 @@ public final class TcpProxyCloseTest {
             proxy.removeCommonUpstream(UpstreamProvider.getSingleton().removeUpstreams(SELECTOR));
             assertEquals(0L, count(client.getInputStream()));
         }
+    }
+
+    @Test
+    public void rejectedClientUnregistersItsObserverOnce() throws Exception {
+        UpstreamProvider.getSingleton().removeUpstreams(SELECTOR);
+        try (Socket client = connect()) {
+            assertEquals(0L, count(client.getInputStream()));
+        }
+        assertEquals("done", unregistrations.poll(WAIT_SECONDS, TimeUnit.SECONDS));
+        assertNull(unregistrations.poll(1, TimeUnit.SECONDS));
     }
 
     private Socket connect() throws IOException {

@@ -49,6 +49,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -150,7 +151,12 @@ public class TcpBootstrapServerTest {
         when(serverConn.channel()).thenReturn(channel);
         when(channel.remoteAddress()).thenReturn(remoteAddr);
 
-        when(serverConn.onDispose(any(Disposable.class))).thenReturn(serverConn);
+        ArgumentCaptor<Disposable> onDispose = ArgumentCaptor.forClass(Disposable.class);
+        when(serverConn.onDispose(onDispose.capture())).thenReturn(serverConn);
+        doAnswer(invocation -> {
+            onDispose.getValue().dispose();
+            return null;
+        }).when(serverConn).dispose();
 
         RuntimeException exception = new RuntimeException("Connection refused");
         when(connectionContext.getTcpClientConnection(eq("127.0.0.1"), any(ActivityConnectionObserver.class)))
