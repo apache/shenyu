@@ -738,6 +738,28 @@ public final class ShenyuCacheRepositoryTest {
     }
 
     @Test
+    public void testInitialFailedPublishDoesNotLeakManagedOwnership() {
+        TestHarness harness = newHarness();
+        PublishedUpstream first = PublishedUpstream.of(UPSTREAM_A, HTTP_PROTOCOL, DEFAULT_WEIGHT);
+
+        Mockito.doThrow(new IllegalStateException("initial discovery write failed"))
+                .when(harness.discoverySubscriber).onSubscribe(Mockito.any());
+        Assertions.assertThrows(IllegalStateException.class,
+                () -> harness.repository.saveOrUpdateSelectorData(selector(SELECTOR_ID, "[]", 1), List.of(first)));
+
+        Mockito.doCallRealMethod().when(harness.discoverySubscriber).onSubscribe(Mockito.any());
+        Mockito.clearInvocations(harness.pluginSubscriber, harness.discoverySubscriber);
+
+        String legacyHandle = handleOf(UPSTREAM_B);
+        harness.repository.saveOrUpdateSelectorData(selector(SELECTOR_ID, legacyHandle, 1));
+        Mockito.verify(harness.discoverySubscriber, Mockito.times(1)).onSubscribe(Mockito.any());
+        Mockito.verify(harness.pluginSubscriber, Mockito.times(1)).onSelectorSubscribe(Mockito.any());
+        SelectorData cached = harness.repository.findSelectorData(PluginEnum.DIVIDE.getName(), SELECTOR_ID);
+        Assertions.assertEquals(legacyHandle, cached.getHandle());
+        Assertions.assertEquals(UPSTREAM_B, findCachedUpstream(SELECTOR_ID, UPSTREAM_B).getUrl());
+    }
+
+    @Test
     public void testDefaultBackendSelectorIdHandoffRepublishesIdenticalUpstreams() {
         TestHarness harness = newHarness();
         PublishedUpstream first = PublishedUpstream.of(UPSTREAM_A, HTTP_PROTOCOL, DEFAULT_WEIGHT);

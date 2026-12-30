@@ -203,7 +203,6 @@ public class ShenyuCacheRepository {
 
     private void publishSnapshotUnderLock(final SelectorData selectorData, final List<PublishedUpstream> snapshot) {
         String selectorId = selectorData.getId();
-        managedSelectors.add(selectorId);
         SelectorData cachedSelector = findSelectorData(selectorData.getPluginName(), selectorId);
         boolean selectorMissing = Objects.isNull(cachedSelector);
         boolean selectorChanged = selectorMissing || !Objects.equals(cachedSelector, selectorData);
@@ -217,6 +216,7 @@ public class ShenyuCacheRepository {
             try {
                 publishDiscoveryUpstreams(selectorData, snapshot);
                 publishedUpstreamSnapshots.put(selectorId, snapshot);
+                managedSelectors.add(selectorId);
             } catch (RuntimeException ex) {
                 publishedUpstreamSnapshots.remove(selectorId);
                 throw ex;
