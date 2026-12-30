@@ -60,9 +60,12 @@ RBAC in ShenYu is **not** a hard security boundary. It does **not** protect agai
 
 ## 4. WebSocket Sync Channel
 
-Keep `/websocket` on a private network and use TLS (WSS) between hosts. It is exempt from Shiro's interactive login filter so gateways can connect without a user's JWT. Admin authenticates the handshake separately. The gateway sends its dedicated sync token in `X-Shenyu-Sync-Token`. Admin rejects a missing, blank or mismatched token before sending configuration.
+Admin exempts `/websocket` from the Shiro login filter so a gateway can connect without an interactive user session. `WebsocketConfigurator` authenticates the handshake before configuration is sent.
 
-Keep the Shiro exemption and restrict access to trusted gateways. Origin checks complement token verification. Do not log handshake headers, signing keys or configuration payloads.
+- By default, the gateway must send the shared sync token in `X-Shenyu-Sync-Token`. Admin rejects a blank configured token or a missing, blank or mismatched request token.
+- When `shenyu.admin.machine-auth.enabled` is true and the gateway supplies a nonblank `X-Access-Token`, the machine access policy validates the token, the `system:machine:sync` capability and namespace membership. Success replaces the shared-token check. Failure rejects the handshake without falling back to the shared token. If the access token is absent or blank, the shared-token check still applies.
+
+Restrict access to trusted gateways on a private network and use TLS (WSS) between hosts. Origin checks complement authentication. Do not log handshake headers, signing keys or configuration payloads.
 
 ## 5. Control Plane vs. Data Plane
 
