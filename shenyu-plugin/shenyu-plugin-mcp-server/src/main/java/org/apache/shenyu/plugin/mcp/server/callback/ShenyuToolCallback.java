@@ -502,7 +502,16 @@ public class ShenyuToolCallback implements ToolCallback {
                 .method(HttpMethod.valueOf(requestConfig.getMethod()))
                 .header("sessionId", sessionId)
                 .header("Accept", "application/json")
-                .headers(headers -> headers.remove(HttpHeaders.CONTENT_TYPE));
+                .headers(headers -> {
+                    headers.remove(HttpHeaders.CONTENT_TYPE);
+                    if (!isRequestBodyMethod(requestConfig.getMethod())) {
+                        // Discard representation metadata inherited from the JSON-RPC envelope.
+                        headers.remove(HttpHeaders.CONTENT_ENCODING);
+                        headers.remove(HttpHeaders.CONTENT_LANGUAGE);
+                        headers.remove("Content-MD5");
+                        headers.remove("Digest");
+                    }
+                });
 
         // Add custom headers from template
         requestBuilder.headers(headers -> headers.putAll(resolveCustomHeaders(requestConfig.getRequestTemplate(), requestConfig.getInputJson())));
@@ -663,8 +672,7 @@ public class ShenyuToolCallback implements ToolCallback {
      */
     private ServerWebExchange handleRequestBody(final ServerWebExchange decoratedExchange,
                                                 final RequestConfig requestConfig) {
-        if (isRequestBodyMethod(requestConfig.getMethod())
-                && Objects.nonNull(requestConfig.getBodyJson())) {
+        if (isRequestBodyMethod(requestConfig.getMethod())) {
             return new BodyWriterExchange(decoratedExchange, requestConfig.getBodyJson());
         }
         // Methods without a request body must not inherit the outer MCP POST envelope body.

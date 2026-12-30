@@ -545,8 +545,8 @@ multipart 的部件名取自正文映射后的字段名（例如 `file` 或 `fil
 
 #### requestTemplate 配置项：
 - `url`: URL 模板，路径参数支持 `{{.paramName}}` 占位符
-- `method`: HTTP 方法 (GET, POST, PUT, DELETE)
-- `headers`: 请求头数组，每个元素包含 `key` 和 `value`
+- `method`: 只有 POST、PUT 和 PATCH 会写入请求体。GET、HEAD、DELETE 和 OPTIONS 即使配置了 `argsToJsonBody: true` 和 `argsPosition` 的 `body` 映射，也会发送空请求体。对于这些方法，请在 `argsPosition` 中使用 `path` 或 `query`，或在请求头的值中引用参数。
+- `headers`: 请求头数组，每个元素包含 `key` 和 `value`。无请求体的工具会在合并模板后移除 `Content-Type`、`Content-Length` 和 `Transfer-Encoding`，由 HTTP 客户端决定空请求的传输方式。
 - `queryParams`: 查询参数数组，每个元素包含 `key` 和 `value`
 - `timeout`: 超时时间（毫秒）
 - `argsToJsonBody`: 是否将参数转换为 JSON 请求体
