@@ -29,6 +29,8 @@ import org.apache.shenyu.plugin.grpc.context.GrpcShenyuContextDecorator;
 import org.apache.shenyu.plugin.grpc.handler.GrpcDiscoveryUpstreamDataHandler;
 import org.apache.shenyu.plugin.grpc.handler.GrpcMetaDataHandler;
 import org.apache.shenyu.plugin.grpc.handler.GrpcPluginDataHandler;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -45,6 +47,8 @@ import java.util.Objects;
 @ConditionalOnProperty(value = {"shenyu.plugins.grpc.enabled"}, havingValue = "true", matchIfMissing = true)
 public class GrpcPluginConfiguration {
 
+    private static final Logger LOG = LoggerFactory.getLogger(GrpcPluginConfiguration.class);
+
     private final GrpcRetirement retirement;
 
     public GrpcPluginConfiguration() {
@@ -59,7 +63,12 @@ public class GrpcPluginConfiguration {
         }
         Class<ResourceRetirementSource.References> type = ResourceRetirementSource.References.class;
         String[] names = factory.getBeanNamesForType(type, true, false);
-        retirement = names.length == 1 ? new GrpcRetirement(factory.getBean(names[0], type)) : null;
+        if (names.length != 1) {
+            LOG.warn("gRPC retirement diagnostics unavailable: expected one local References bean, found {}", names.length);
+            retirement = null;
+            return;
+        }
+        retirement = new GrpcRetirement(factory.getBean(names[0], type));
     }
 
     /**

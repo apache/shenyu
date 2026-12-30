@@ -226,12 +226,50 @@ class GrpcRetirementTest {
         clock.set(TimeUnit.MINUTES.toNanos(5));
         assertTrue(rows().isEmpty());
         registry.reap();
-        for (String name : List.of("history", "published")) {
-            Field field = GrpcRetirement.class.getDeclaredField(name);
-            field.setAccessible(true);
-            assertTrue(((List<?>) field.get(source)).isEmpty(), name);
-        }
+        assertEquals(List.of(), readField(source, "history"));
+        assertEquals(List.of(), readField(readField(source, "published"), "generations"));
         assertEquals(1L, source.snapshot(() -> false).get("expired"));
+    }
+
+    private Object readField(final Object target, final String name) throws ReflectiveOperationException {
+        Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(target);
+    }
+
+    @Test
+    void snapshotKeepsItsExpiryCountAndRowsTogetherWhenReapingOverlaps() throws Exception {
+        CompletableFuture<Void> sampled = new CompletableFuture<>();
+        CompletableFuture<Void> resume = new CompletableFuture<>();
+        long beforeExpiry = TimeUnit.MINUTES.toNanos(5) - 1;
+        GrpcRetirement observed = new GrpcRetirement(refs, () -> {
+            long now = clock.get();
+            if (now == beforeExpiry) {
+                sampled.complete(null);
+                resume.orTimeout(5, TimeUnit.SECONDS).join();
+            }
+            return now;
+        });
+        observed.bind(mock(ShenyuPlugin.class));
+        registry.init(ID, observed.capture(ID, NAMESPACE, selector));
+        registry.remove(ID);
+        when(first.isTerminated()).thenReturn(true);
+        registry.reap();
+        clock.set(beforeExpiry);
+        CompletableFuture<Map<String, Object>> snapshot = CompletableFuture.supplyAsync(() -> observed.snapshot(() -> false));
+        try {
+            sampled.get(5, TimeUnit.SECONDS);
+            clock.incrementAndGet();
+            registry.reap();
+        } finally {
+            resume.complete(null);
+        }
+        Map<String, Object> before = snapshot.get(5, TimeUnit.SECONDS);
+        assertEquals(0L, before.get("expired"));
+        assertEquals(1, ((List<?>) before.get("generations")).size());
+        Map<String, Object> after = observed.snapshot(() -> false);
+        assertEquals(1L, after.get("expired"));
+        assertEquals(List.of(), after.get("generations"));
     }
 
     @Test
@@ -257,6 +295,20 @@ class GrpcRetirementTest {
         registry.reap();
         assertEquals(2, attempts.get());
         assertEquals(2, rows().get(0).get("forceAttempts"));
+    }
+
+    @Test
+    void removingPendingSelectorsCountsEachDiscardedBindingOnce() {
+        registry.setEnabled(false);
+        registry.init(ID, source.capture(ID, NAMESPACE, selector));
+        registry.remove(ID);
+        registry.remove(ID);
+        assertEquals(1L, source.snapshot(() -> false).get("dropped"));
+        registry.init(ID, source.capture(ID, NAMESPACE, selector));
+        registry.removePlugin();
+        registry.setEnabled(true);
+        assertEquals(2L, source.snapshot(() -> false).get("dropped"));
+        assertTrue(rows().isEmpty());
     }
 
     @Test

@@ -56,13 +56,14 @@ public final class GrpcRetirement implements ResourceRetirementSource, AutoClose
 
     private final List<GrpcGeneration> history = new ArrayList<>();
 
-    private volatile List<GrpcGeneration> published = List.of();
+    // Readers must see the evicted count and the remaining generations from the same publication.
+    private volatile PublishedIndex published = new PublishedIndex(List.of(), 0);
 
     private final AtomicLong lost = new AtomicLong();
 
-    private final AtomicLong expired = new AtomicLong();
-
     private final AtomicLong invalidations = new AtomicLong();
+
+    private long expired;
 
     private Set<GrpcRetirement> histories;
 
@@ -110,7 +111,7 @@ public final class GrpcRetirement implements ResourceRetirementSource, AutoClose
         if (!PluginEnum.GRPC.getName().equals(selector.getPluginName())) {
             return null;
         }
-        for (GrpcGeneration generation : published) {
+        for (GrpcGeneration generation : published.generations()) {
             if (generation.matches(selector)) {
                 String ref = references.selectorRef(selector.getNamespaceId(), selector.getPluginName(), selector.getId());
                 return generation.verify(ref);
@@ -216,24 +217,25 @@ public final class GrpcRetirement implements ResourceRetirementSource, AutoClose
     private boolean evictExpired(final long now) {
         int previous = history.size();
         history.removeIf(generation -> generation.expired(now, HISTORY_NANOS));
-        expired.addAndGet(previous - history.size());
+        expired += previous - history.size();
         return previous != history.size();
     }
 
     private void refreshIndex() {
         List<GrpcGeneration> current = new ArrayList<>(live);
         current.addAll(history);
-        published = List.copyOf(current);
+        published = new PublishedIndex(List.copyOf(current), expired);
     }
 
     @Override
     public Map<String, Object> snapshot(final BooleanSupplier cancelled) {
         long version = invalidations.get();
         List<GrpcGeneration.Sample> samples = new ArrayList<>();
+        PublishedIndex index = published;
         long now = clock.getAsLong();
-        long expiredCount = expired.get();
+        long expiredCount = index.expired();
         boolean incomplete = false;
-        for (GrpcGeneration generation : published) {
+        for (GrpcGeneration generation : index.generations()) {
             if (cancelled.getAsBoolean()) {
                 break;
             }
@@ -279,7 +281,10 @@ public final class GrpcRetirement implements ResourceRetirementSource, AutoClose
         plugin = null;
         history.clear();
         live.clear();
-        published = List.of();
+        published = new PublishedIndex(List.of(), expired);
+    }
+
+    private record PublishedIndex(List<GrpcGeneration> generations, long expired) {
     }
 
     enum Origin {

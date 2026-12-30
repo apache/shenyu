@@ -142,12 +142,19 @@ the references and history. Sections are sampled independently.
    digest. Require `observedGenerationRef` on that digest row to equal the
    resource's `generationRef`, even if a recreated selector has the same ID
    and handle. Compare `observedHandleDigest` with `handleDigest` only when both
-   are present and nonempty. The digest describes the field seen on creation.
+   are present and nonempty. Both sections skip the digest for selector handles
+   longer than 65,536 UTF-16 code units. This limit does not apply to rule
+   handles or plugin configuration. The observed digest describes the field seen on creation.
    It cannot prove which builder options or live discovery addresses were used.
    Discovery and restore callbacks have no observed handle. A later callback
    never supplies a missing historical digest. Replacing the cached selector
    object can remove the comparison reference even when its ID is unchanged.
    A missing or ambiguous match leaves the association unverified.
+
+The local controller and Kubernetes Ingress use the selector's ShenYu
+namespace for gRPC discovery. If the gRPC selector omits it, both callbacks
+use the gateway's configured ShenYu namespace. The Kubernetes resource
+namespace does not identify the ShenYu configuration scope.
 
 For example, if A shows one outstanding call 12 seconds into a 30 second grace
 and B is active, A can drain for another 18 seconds. Use A's evidence for
@@ -172,4 +179,6 @@ from new samples. The existing gRPC reaper releases the stored summaries on
 its next successful sweep, even if no other client has terminated. The shared
 registry keeps up to 128 pending bindings. Tracking loss (`dropped`), expired
 history (`expired`) and section trimming (`partial`) have separate indicators.
+Removing a selector or plugin discards its pending bindings and counts them
+as dropped. Restoring a pending binding after a temporary disable does not.
 These limits do not affect routing, recovery or retirement.

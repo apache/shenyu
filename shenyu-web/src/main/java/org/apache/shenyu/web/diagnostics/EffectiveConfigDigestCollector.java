@@ -116,7 +116,7 @@ public final class EffectiveConfigDigestCollector implements SectionCollector {
                 }
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("pluginName", entry.getKey());
-                item.put("handleDigest", redactor.digest(data.getHandle()));
+                item.put("handleDigest", redactor.selectorHandleDigest(data.getHandle()));
                 if (Objects.nonNull(retirement)) {
                     retirement.identify(data, item);
                 }

@@ -28,9 +28,16 @@ import io.kubernetes.client.informer.SharedInformerFactory;
 import io.kubernetes.client.openapi.models.V1Endpoints;
 import io.kubernetes.client.openapi.models.V1Ingress;
 import io.kubernetes.client.openapi.models.V1Service;
+import org.apache.shenyu.common.config.ShenyuConfig;
+import org.apache.shenyu.common.dto.DiscoverySyncData;
+import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.k8s.reconciler.EndpointsReconciler;
 import org.apache.shenyu.k8s.reconciler.IngressReconciler;
+import org.apache.shenyu.k8s.repository.ShenyuCacheRepository;
+import org.apache.shenyu.plugin.base.cache.CommonDiscoveryUpstreamDataSubscriber;
+import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.SmartLifecycle;
@@ -57,6 +64,22 @@ import static org.mockito.Mockito.when;
 public final class IngressControllerConfigurationTest {
 
     private final IngressControllerConfiguration configuration = new IngressControllerConfiguration();
+
+    @Test
+    void grpcSelectorWithoutUpstreamsUsesConfiguredGatewayNamespace() {
+        ShenyuConfig config = new ShenyuConfig();
+        config.setNamespace("gateway-scope");
+        CommonPluginDataSubscriber selectors = mock(CommonPluginDataSubscriber.class);
+        CommonDiscoveryUpstreamDataSubscriber discovery = mock(CommonDiscoveryUpstreamDataSubscriber.class);
+        ShenyuCacheRepository repository = new IngressControllerConfiguration(config).shenyuCacheRepository(selectors, discovery, null, null);
+        repository.saveSelectorWithoutUpstreams(SelectorData.builder().id("grpc-no-upstreams").pluginName("grpc").handle("[]").build());
+        ArgumentCaptor<SelectorData> selector = ArgumentCaptor.forClass(SelectorData.class);
+        ArgumentCaptor<DiscoverySyncData> update = ArgumentCaptor.forClass(DiscoverySyncData.class);
+        verify(selectors).onSelectorSubscribe(selector.capture());
+        verify(discovery).onSubscribe(update.capture());
+        assertThat(selector.getValue().getNamespaceId(), is("gateway-scope"));
+        assertThat(update.getValue().getNamespaceId(), is("gateway-scope"));
+    }
 
     @Test
     public void testDefaultProperties() {

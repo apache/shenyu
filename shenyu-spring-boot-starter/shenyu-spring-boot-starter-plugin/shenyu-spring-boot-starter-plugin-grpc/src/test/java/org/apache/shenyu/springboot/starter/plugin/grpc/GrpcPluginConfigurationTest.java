@@ -21,6 +21,8 @@ import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.context.ShenyuContextDecorator;
 import org.apache.shenyu.plugin.base.handler.MetaDataHandler;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
+import org.apache.shenyu.plugin.base.lifecycle.ResourceRetirementSource;
+import org.apache.shenyu.plugin.grpc.cache.GrpcRetirement;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -28,7 +30,9 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.mockito.Mockito.mock;
 
 /**
  * Test case for {@link GrpcPluginConfiguration}.
@@ -45,6 +49,21 @@ public class GrpcPluginConfigurationTest {
             .withConfiguration(AutoConfigurations.of(GrpcPluginConfiguration.class))
             .withBean(GrpcPluginConfigurationTest.class)
             .withPropertyValues("debug=true");
+    }
+
+    @Test
+    void diagnosticsWithoutUniqueLocalReferencesKeepGrpcAvailable() {
+        ApplicationContextRunner enabled = applicationContextRunner.withPropertyValues("shenyu.diagnostics.enabled=true");
+        enabled.run(context -> {
+            assertNotNull(context.getBean(ShenyuPlugin.class));
+            assertFalse(context.getBean("grpcRetirement") instanceof GrpcRetirement);
+        });
+        enabled.withBean("first", ResourceRetirementSource.References.class, () -> mock(ResourceRetirementSource.References.class))
+                .withBean("second", ResourceRetirementSource.References.class, () -> mock(ResourceRetirementSource.References.class))
+                .run(context -> {
+                    assertNotNull(context.getBean(ShenyuPlugin.class));
+                    assertFalse(context.getBean("grpcRetirement") instanceof GrpcRetirement);
+                });
     }
 
     @Test

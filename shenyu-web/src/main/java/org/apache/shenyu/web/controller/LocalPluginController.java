@@ -31,6 +31,7 @@ import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.selector.DivideUpstream;
 import org.apache.shenyu.common.enums.MatchModeEnum;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.SelectorTypeEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
@@ -213,6 +214,7 @@ public class LocalPluginController {
 
     private void saveDiscoveryUpstreamData(final SelectorData defaultSelectorData) {
         DiscoverySyncData discoverySyncData = new DiscoverySyncData();
+        discoverySyncData.setNamespaceId(defaultSelectorData.getNamespaceId());
         discoverySyncData.setSelectorId(defaultSelectorData.getId());
         discoverySyncData.setSelectorName(defaultSelectorData.getName());
         discoverySyncData.setPluginName(defaultSelectorData.getPluginName());
@@ -400,6 +402,9 @@ public class LocalPluginController {
     }
 
     private SelectorData buildDefaultSelectorData(final SelectorData selectorData) {
+        if (PluginEnum.GRPC.getName().equals(selectorData.getPluginName()) && StringUtils.isBlank(selectorData.getNamespaceId())) {
+            selectorData.setNamespaceId(namespace);
+        }
         if (StringUtils.isEmpty(selectorData.getId())) {
             selectorData.setId(UUIDUtils.getInstance().generateShortUuid());
         }

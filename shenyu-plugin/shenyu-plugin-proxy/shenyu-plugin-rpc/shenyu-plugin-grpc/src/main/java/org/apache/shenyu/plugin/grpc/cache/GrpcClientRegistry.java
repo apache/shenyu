@@ -186,7 +186,7 @@ final class GrpcClientRegistry {
         RetiredClient client;
         synchronized (this) {
             pending.remove(selectorId);
-            bindings.remove(selectorId);
+            drop(bindings.remove(selectorId));
             client = retire(selectorId);
         }
         closeGracefully(client);
@@ -206,6 +206,7 @@ final class GrpcClientRegistry {
                     active.forEach(this::retainOwner);
                 } else {
                     pending.clear();
+                    bindings.values().forEach(this::drop);
                     bindings.clear();
                 }
                 for (String selectorId : new ArrayList<>(active.keySet())) {
@@ -251,7 +252,7 @@ final class GrpcClientRegistry {
     }
 
     private void expireHistories() {
-        // Never call a context while holding the registry or weak set lock.
+        // Copy the owners so history expiration runs outside both the registry and weak set locks.
         List<GrpcRetirement> owners;
         synchronized (histories) {
             if (histories.isEmpty()) {

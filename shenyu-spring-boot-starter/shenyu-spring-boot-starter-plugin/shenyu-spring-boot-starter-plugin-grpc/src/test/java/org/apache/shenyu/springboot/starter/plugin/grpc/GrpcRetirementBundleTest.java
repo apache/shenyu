@@ -20,9 +20,12 @@ package org.apache.shenyu.springboot.starter.plugin.grpc;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.apache.shenyu.common.config.ShenyuConfig;
+import org.apache.shenyu.common.dto.DiscoverySyncData;
+import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
+import org.apache.shenyu.plugin.base.handler.DiscoveryUpstreamDataHandler;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.grpc.cache.GrpcClientCache;
 import org.apache.shenyu.web.diagnostics.DiagnosticBundleService;
@@ -106,6 +109,56 @@ class GrpcRetirementBundleTest {
                 GrpcClientCache.removeClient(ID);
             }
         });
+    }
+
+    @Test
+    void discoveryFirstKeepsTheOriginalGenerationWithoutBackfillingItsHandle() {
+        verifyCallbackOrder(true);
+    }
+
+    @Test
+    void selectorFirstKeepsItsGenerationWhenDiscoveryArrives() {
+        verifyCallbackOrder(false);
+    }
+
+    private void verifyCallbackOrder(final boolean discoveryFirst) {
+        runner.withPropertyValues("shenyu.diagnostics.enabled=true").run(context -> {
+            SelectorData data = selector("private-handle");
+            data.setId(ID + (discoveryFirst ? "-discovery-first" : "-selector-first"));
+            PluginDataHandler handler = context.getBean(PluginDataHandler.class);
+            DiscoveryUpstreamDataHandler discovery = context.getBean(DiscoveryUpstreamDataHandler.class);
+            DiagnosticBundleService service = context.getBean(DiagnosticBundleService.class);
+            Runnable submit = () -> discovery.handlerDiscoveryUpstreamData(discoveryData(data));
+            Runnable subscribe = () -> handler.handlerSelector(data);
+            try {
+                (discoveryFirst ? submit : subscribe).run();
+                final JsonObject before = archive(service).get("resource-retirement").getAsJsonArray("generations").get(0).getAsJsonObject();
+                (discoveryFirst ? subscribe : submit).run();
+                JsonObject resources = archive(service).get("resource-retirement");
+                assertEquals("AVAILABLE", resources.get("coverage").getAsString());
+                assertEquals(1, resources.getAsJsonArray("generations").size());
+                JsonObject row = resources.getAsJsonArray("generations").get(0).getAsJsonObject();
+                assertEquals(before.get("generationRef"), row.get("generationRef"));
+                assertEquals(discoveryFirst ? "DISCOVERY" : "SELECTOR", row.get("creationSource").getAsString());
+                assertEquals(!discoveryFirst, row.has("observedHandleDigest"));
+            } finally {
+                handler.removeSelector(data);
+            }
+        });
+    }
+
+    private DiscoverySyncData discoveryData(final SelectorData selector) {
+        DiscoveryUpstreamData upstream = new DiscoveryUpstreamData();
+        upstream.setUrl("127.0.0.1:8189");
+        upstream.setProtocol("grpc");
+        upstream.setStatus(0);
+        upstream.setWeight(50);
+        DiscoverySyncData data = new DiscoverySyncData();
+        data.setSelectorId(selector.getId());
+        data.setPluginName(selector.getPluginName());
+        data.setNamespaceId(selector.getNamespaceId());
+        data.setUpstreamDataList(List.of(upstream));
+        return data;
     }
 
     @Test

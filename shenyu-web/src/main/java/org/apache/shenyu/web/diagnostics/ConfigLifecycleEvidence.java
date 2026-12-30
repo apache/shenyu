@@ -67,8 +67,6 @@ public final class ConfigLifecycleEvidence implements ConfigLifecycleRecorder, R
 
     private static final int MAX_LABEL = 64;
 
-    private static final int MAX_HANDLE = 65536;
-
     private static final int MAX_ID = 256;
 
     private static final String ALGORITHM = "HmacSHA256";
@@ -141,7 +139,7 @@ public final class ConfigLifecycleEvidence implements ConfigLifecycleRecorder, R
 
     @Override
     public String handleDigest(final String handle) {
-        return Objects.nonNull(handle) && handle.length() <= MAX_HANDLE ? redactor.digest(handle) : "";
+        return redactor.selectorHandleDigest(handle);
     }
 
     @Override
