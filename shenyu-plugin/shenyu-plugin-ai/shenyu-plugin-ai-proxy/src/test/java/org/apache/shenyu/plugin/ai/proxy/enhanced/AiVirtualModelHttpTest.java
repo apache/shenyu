@@ -63,6 +63,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
@@ -259,6 +260,24 @@ class AiVirtualModelHttpTest {
             assertEquals(401, status(CHAT, "alpha"));
             assertFalse(prior.permits("alpha", ALIAS, "a"));
             assertTrue(calls.isEmpty());
+        } finally {
+            prior.release();
+        }
+    }
+
+    @Test
+    void disablingBearerAdmissionRevokesPriorGrantsAtTheSameRoutingRevision() throws IOException {
+        publish(1, true, Map.of("a", 1));
+        AiModelRoutingPolicy policy = handler.scopedHandle(selector).getModelRouting();
+        selector.setHandle(JSON.writeValueAsString(Map.of("modelRouting", policy, "proxyEnabled", "true", "proxyBearerEnabled", true)));
+        sync.onSelectorSubscribe(selector);
+        await().atMost(TIMEOUT).ignoreExceptions().untilAsserted(() ->
+                assertTrue(handler.routing(selector, handler.scopedHandle(selector)).permits("alpha", ALIAS, "a")));
+        AiModelTargetCredentials prior = handler.routing(selector, handler.scopedHandle(selector)).retain();
+        try {
+            selector.setHandle(JSON.writeValueAsString(Map.of("modelRouting", policy, "proxyEnabled", "true")));
+            sync.onSelectorSubscribe(selector);
+            assertFalse(prior.permits("alpha", ALIAS, "a"));
         } finally {
             prior.release();
         }
@@ -551,6 +570,53 @@ class AiVirtualModelHttpTest {
             assertEquals(200, exchange.getResponse().getStatusCode().value());
             assertTrue(terminals.isEmpty());
             verifyNoInteractions(metrics, transport);
+        } finally {
+            keys.removeBySelectorId(selector.getId());
+        }
+    }
+
+    @Test
+    void discoveryAcceptsBearerOnlyAfterSelectorOptIn() throws IOException {
+        publish(1, true, Map.of("a", 1));
+        AiModelRoutingPolicy policy = handler.scopedHandle(selector).getModelRouting();
+        enableDiscovery(policy, Map.of("proxyEnabled", "true"));
+        AiProxyApiKeyCache keys = AiProxyApiKeyCache.getInstance();
+        keys.cache(ProxyApiKeyData.builder().id("mapping-id").selectorId(selector.getId()).proxyApiKey("discovery-key").realApiKey("key").enabled(true).build());
+        try {
+            MockServerWebExchange disabled = MockServerWebExchange.from(MockServerHttpRequest.get("/v1/models")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer discovery-key"));
+            execute(disabled, "alpha").block(TIMEOUT);
+            assertEquals(401, disabled.getResponse().getStatusCode().value());
+            StepVerifier.create(disabled.getResponse().getBody()).verifyComplete();
+
+            enableDiscovery(policy, Map.of("proxyEnabled", "true", "proxyBearerEnabled", true));
+            MockServerWebExchange accepted = MockServerWebExchange.from(MockServerHttpRequest.get("/v1/models")
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer discovery-key"));
+            execute(accepted, "alpha").block(TIMEOUT);
+            assertEquals(200, accepted.getResponse().getStatusCode().value());
+            assertEquals(ALIAS, JSON.readTree(accepted.getResponse().getBodyAsString().block(TIMEOUT)).at("/data/0/id").asText());
+            assertTrue(terminals.isEmpty());
+            verifyNoInteractions(transport);
+        } finally {
+            keys.removeBySelectorId(selector.getId());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"Bearer other-key", "Bearer discovery-key extra", "Basic discovery-key"})
+    void discoveryRejectsConflictingOrMalformedBearerEvenWithAValidProxyKey(final String authorization) throws IOException {
+        publish(1, true, Map.of("a", 1));
+        enableDiscovery(handler.scopedHandle(selector).getModelRouting(), Map.of("proxyEnabled", "true", "proxyBearerEnabled", true));
+        AiProxyApiKeyCache keys = AiProxyApiKeyCache.getInstance();
+        keys.cache(ProxyApiKeyData.builder().id("mapping-id").selectorId(selector.getId()).proxyApiKey("discovery-key").realApiKey("key").enabled(true).build());
+        try {
+            MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/v1/models")
+                    .header(Constants.X_API_KEY, "discovery-key").header(HttpHeaders.AUTHORIZATION, authorization));
+            execute(exchange, "alpha").block(TIMEOUT);
+            assertEquals(401, exchange.getResponse().getStatusCode().value());
+            StepVerifier.create(exchange.getResponse().getBody()).verifyComplete();
+            assertTrue(terminals.isEmpty());
+            verifyNoInteractions(transport);
         } finally {
             keys.removeBySelectorId(selector.getId());
         }

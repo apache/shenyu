@@ -295,7 +295,8 @@ public final class AiSelectorCredentials implements AutoCloseable {
     }
 
     private static boolean sameAdmission(final AiProxyHandle first, final AiProxyHandle second) {
-        return Boolean.parseBoolean(first.getProxyEnabled()) == Boolean.parseBoolean(second.getProxyEnabled());
+        return Boolean.parseBoolean(first.getProxyEnabled()) == Boolean.parseBoolean(second.getProxyEnabled())
+                && first.isProxyBearerEnabled() == second.isProxyBearerEnabled();
     }
 
     private static Scope scope(final SelectorData selector) {
