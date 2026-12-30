@@ -77,6 +77,7 @@ import org.mockito.ArgumentCaptor;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -94,6 +95,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -732,6 +734,17 @@ public final class IngressReconcilerTest {
 
         assertEquals(List.of(longPath, "/", "/**"), selectorsBySort().map(selector -> pathCondition(selector).getParamValue()).distinct().toList());
         assertTrue(selectorsBySort().allMatch(selector -> selector.getSort() > 0 && selector.getSort() <= 1 << 27));
+    }
+
+    @Test
+    public void testPathWithManyBracesIsSortedInTime() {
+        final String path = "/{" + "{a}".repeat(28);
+        final V1IngressRule rule = new V1IngressRuleBuilder().withNewHttp()
+                .withPaths(pathWithBackend("ImplementationSpecific", path, 1), pathWithBackend("Exact", "/orders", 2)).endHttp().build();
+
+        assertTimeout(Duration.ofSeconds(5), () -> reconcileRules(rule));
+
+        assertEquals(List.of("/orders", path), selectorsBySort().map(selector -> pathCondition(selector).getParamValue()).distinct().toList());
     }
 
     /**

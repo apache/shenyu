@@ -69,8 +69,11 @@ final class IngressSelectorSort {
 
     private static final int VARIABLE_WITH_REGEX = 1;
 
-    /** The wildcards of AntPathMatcher, which matches the ImplementationSpecific paths: segments of any depth, then those within a segment. */
-    private static final Pattern WILDCARD = Pattern.compile("(?:/\\*\\*)+(?:/$|(?=/|$))|\\*|\\?|\\{(?:\\{[^/]+?}|[^/{}]|\\\\[{}])+?}");
+    /**
+     * The wildcards of AntPathMatcher, which matches the ImplementationSpecific paths: segments of any depth, then those within a segment.
+     * There is only one way to read the braces, so the time does not explode for a path with many of them.
+     */
+    private static final Pattern WILDCARD = Pattern.compile("(?:/\\*\\*)+(?:/$|(?=/|$))|\\*|\\?|\\{(?:[^/{}]|\\{[^/{}]+})++}");
 
     private IngressSelectorSort() {
     }
