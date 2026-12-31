@@ -28,7 +28,7 @@
         <maven.compiler.release>17</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <jmh.version>1.37</jmh.version>
-        <shenyu.version>2.7.3-SNAPSHOT</shenyu.version>
+        <shenyu.version>2.7.3</shenyu.version>
         <!-- The same Spring Boot version the project builds against, so the Spring
              Framework artifacts the benchmark measures on are the ones the gateway
              runs on. -->
