@@ -420,6 +420,36 @@ class McpServerPluginTest {
     }
 
     /**
+     * A client may call a tool without a session. The transport uses a temporary session then.
+     * A request with an unknown session id takes the same path in the transport with the same exchange.
+     */
+    @Test
+    void testStreamableHttpToolCallWithoutSession() {
+        final ShenyuMcpServerManager manager = new ShenyuMcpServerManager();
+        manager.getOrCreateStreamableHttpTransport("/mcp/streamablehttp");
+        manager.addTool("/mcp", "echoTool", "Echo backend response",
+                "{\"requestTemplate\":{\"url\":\"/echo\",\"method\":\"GET\"},\"argsPosition\":{}}",
+                "{\"type\":\"object\",\"properties\":{}}");
+        final McpServerPlugin plugin = new McpServerPlugin(manager, HandlerStrategies.withDefaults().messageReaders());
+        stubBackendToolResponse(false);
+        final MockServerWebExchange toolCall = MockServerWebExchange.from(MockServerHttpRequest
+                .post("/mcp/streamablehttp")
+                .header("Content-Type", "application/json")
+                .body("{\"jsonrpc\":\"2.0\",\"id\":\"call-1\",\"method\":\"tools/call\",\"params\":{\"name\":\"echoTool\",\"arguments\":{}}}"));
+        toolCall.getAttributes().put(Constants.CONTEXT, new ShenyuContext());
+
+        StepVerifier.create(plugin.doExecute(toolCall, chain, selector, rule)).verifyComplete();
+
+        final String body = toolCall.getResponse().getBodyAsString().block();
+        assertNotNull(body);
+        assertTrue(body.contains("pong"), body);
+        assertFalse(body.contains("Tool execution failed"), body);
+        final String temporarySessionId = toolCall.getAttribute("MCP_SESSION_ID");
+        assertNotNull(temporarySessionId);
+        assertNull(ShenyuMcpExchangeHolder.get(temporarySessionId));
+    }
+
+    /**
      * Regression test for SSE {@code tools/call}: downstream {@code writeWith} must use a
      * non-committing response decorator so {@code POST /message} stays uncommitted until
      * {@code handleMessageEndpoint} writes the JSON acknowledgement without backend metadata.
