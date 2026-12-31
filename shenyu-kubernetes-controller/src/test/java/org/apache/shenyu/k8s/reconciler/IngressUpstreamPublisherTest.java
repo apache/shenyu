@@ -32,14 +32,12 @@ import io.kubernetes.client.openapi.models.V1ServiceBackendPort;
 import io.kubernetes.client.openapi.models.V1ServiceBuilder;
 import io.kubernetes.client.openapi.models.V1ServicePort;
 import org.apache.shenyu.common.dto.SelectorData;
-import org.apache.shenyu.common.dto.convert.selector.DivideUpstream;
-import org.apache.shenyu.common.dto.convert.selector.WebSocketUpstream;
 import org.apache.shenyu.common.enums.PluginEnum;
-import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.k8s.cache.IngressSelectorCache;
 import org.apache.shenyu.k8s.common.BackendTarget;
 import org.apache.shenyu.k8s.common.IngressBackendPort;
 import org.apache.shenyu.k8s.common.IngressConstants;
+import org.apache.shenyu.k8s.common.PublishedUpstream;
 import org.apache.shenyu.k8s.repository.ShenyuCacheRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -80,6 +78,7 @@ public final class IngressUpstreamPublisherTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     public void testPrimaryFallbackAndEmptyConvergenceMatrix() {
         mockService("svc-a", new V1ServicePort().name("http").port(80).targetPort(new IntOrString(8080)).protocol("TCP"),
                 new V1ServicePort().name("alt").port(90).targetPort(new IntOrString(9090)).protocol("TCP"));
@@ -96,8 +95,10 @@ public final class IngressUpstreamPublisherTest {
                                 new CoreV1EndpointPort().name("alt").port(9090).protocol("TCP")).build());
         publisher.publish(selector, binding, ingress);
         ArgumentCaptor<SelectorData> saved = ArgumentCaptor.forClass(SelectorData.class);
-        verify(repository).saveOrUpdateSelectorData(saved.capture());
-        assertEquals("10.0.0.1:8080", divideUpstreams(saved.getValue().getHandle()).get(0).getUpstreamUrl());
+        ArgumentCaptor<List<PublishedUpstream>> upstreams = ArgumentCaptor.forClass(List.class);
+        verify(repository).saveOrUpdateSelectorData(saved.capture(), upstreams.capture());
+        assertEquals("[]", saved.getValue().getHandle());
+        assertEquals("10.0.0.1:8080", upstreams.getValue().get(0).url());
 
         // Primary port absent, fallback (same Service, different port) available -> fallback wins
         mockEndpoints("svc-a",
@@ -105,8 +106,10 @@ public final class IngressUpstreamPublisherTest {
                         .withPorts(new CoreV1EndpointPort().name("alt").port(9090).protocol("TCP")).build());
         publisher.publish(selector, binding, ingress);
         saved = ArgumentCaptor.forClass(SelectorData.class);
-        verify(repository, org.mockito.Mockito.times(2)).saveOrUpdateSelectorData(saved.capture());
-        assertEquals("10.0.0.2:9090", divideUpstreams(saved.getValue().getHandle()).get(0).getUpstreamUrl());
+        upstreams = ArgumentCaptor.forClass(List.class);
+        verify(repository, org.mockito.Mockito.times(2)).saveOrUpdateSelectorData(saved.capture(), upstreams.capture());
+        assertEquals("[]", saved.getValue().getHandle());
+        assertEquals("10.0.0.2:9090", upstreams.getValue().get(0).url());
 
         // Both primary and fallback empty -> clear via saveSelectorWithoutUpstreams
         when(endpointsIndexer.getByKey(NS + "/svc-a")).thenReturn(null);
@@ -117,6 +120,7 @@ public final class IngressUpstreamPublisherTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     public void testDivideProtocolIndexIncrementsContinuouslyAcrossSubsets() {
         mockService("svc-a", new V1ServicePort().name("http").port(80).targetPort(new IntOrString(8080)).protocol("TCP"));
         mockEndpoints("svc-a",
@@ -132,15 +136,18 @@ public final class IngressUpstreamPublisherTest {
         publisher.publish(selector, binding, ingress);
 
         ArgumentCaptor<SelectorData> captor = ArgumentCaptor.forClass(SelectorData.class);
-        verify(repository).saveOrUpdateSelectorData(captor.capture());
-        List<DivideUpstream> upstreams = divideUpstreams(captor.getValue().getHandle());
+        ArgumentCaptor<List<PublishedUpstream>> upstreamCaptor = ArgumentCaptor.forClass(List.class);
+        verify(repository).saveOrUpdateSelectorData(captor.capture(), upstreamCaptor.capture());
+        assertEquals("[]", captor.getValue().getHandle());
+        List<PublishedUpstream> upstreams = upstreamCaptor.getValue();
         assertEquals(3, upstreams.size());
-        assertEquals("https://", upstreams.get(0).getProtocol());
-        assertEquals("http://", upstreams.get(1).getProtocol());
-        assertEquals("https://", upstreams.get(2).getProtocol());
+        assertEquals("https://", upstreams.get(0).protocol());
+        assertEquals("http://", upstreams.get(1).protocol());
+        assertEquals("https://", upstreams.get(2).protocol());
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     public void testWebSocketAlwaysUsesWsProtocolAndWeight100IgnoringServiceAnnotations() {
         V1Service primaryService = new V1ServiceBuilder()
                 .withNewMetadata().withNamespace(NS).withName("ws-svc")
@@ -173,23 +180,25 @@ public final class IngressUpstreamPublisherTest {
         publisher.publish(selector, binding, ingress);
 
         ArgumentCaptor<SelectorData> captor = ArgumentCaptor.forClass(SelectorData.class);
-        verify(repository, org.mockito.Mockito.times(2)).saveOrUpdateSelectorData(captor.capture());
-        List<WebSocketUpstream> primaryUpstreams = GsonUtils.getInstance()
-                .fromList(captor.getAllValues().get(0).getHandle(), WebSocketUpstream.class);
+        ArgumentCaptor<List<PublishedUpstream>> upstreamCaptor = ArgumentCaptor.forClass(List.class);
+        verify(repository, org.mockito.Mockito.times(2)).saveOrUpdateSelectorData(captor.capture(), upstreamCaptor.capture());
+        assertEquals("[]", captor.getAllValues().get(0).getHandle());
+        assertEquals("[]", captor.getAllValues().get(1).getHandle());
+        List<PublishedUpstream> primaryUpstreams = upstreamCaptor.getAllValues().get(0);
         assertEquals(2, primaryUpstreams.size());
-        for (WebSocketUpstream upstream : primaryUpstreams) {
-            assertEquals("ws://", upstream.getProtocol());
-            assertEquals(100, upstream.getWeight());
+        for (PublishedUpstream upstream : primaryUpstreams) {
+            assertEquals("ws://", upstream.protocol());
+            assertEquals(100, upstream.weight());
         }
-        List<WebSocketUpstream> fallbackUpstreams = GsonUtils.getInstance()
-                .fromList(captor.getAllValues().get(1).getHandle(), WebSocketUpstream.class);
+        List<PublishedUpstream> fallbackUpstreams = upstreamCaptor.getAllValues().get(1);
         assertEquals(1, fallbackUpstreams.size());
-        assertEquals("10.0.0.9:8002", fallbackUpstreams.get(0).getUpstreamUrl());
-        assertEquals("ws://", fallbackUpstreams.get(0).getProtocol());
-        assertEquals(100, fallbackUpstreams.get(0).getWeight());
+        assertEquals("10.0.0.9:8002", fallbackUpstreams.get(0).url());
+        assertEquals("ws://", fallbackUpstreams.get(0).protocol());
+        assertEquals(100, fallbackUpstreams.get(0).weight());
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     public void testRulelessDefaultBackendDivideHonorsIngressProtocolAnnotation() {
         mockService("default-svc", new V1ServicePort().name("http").port(80).targetPort(new IntOrString(8080)).protocol("TCP"));
         mockEndpoints("default-svc",
@@ -204,11 +213,13 @@ public final class IngressUpstreamPublisherTest {
                 ingress(Map.of(IngressConstants.UPSTREAMS_PROTOCOL_ANNOTATION_KEY, "https://,http://")));
 
         ArgumentCaptor<SelectorData> captor = ArgumentCaptor.forClass(SelectorData.class);
-        verify(repository).saveOrUpdateSelectorData(captor.capture());
-        List<DivideUpstream> upstreams = divideUpstreams(captor.getValue().getHandle());
+        ArgumentCaptor<List<PublishedUpstream>> upstreamCaptor = ArgumentCaptor.forClass(List.class);
+        verify(repository).saveOrUpdateSelectorData(captor.capture(), upstreamCaptor.capture());
+        assertEquals("[]", captor.getValue().getHandle());
+        List<PublishedUpstream> upstreams = upstreamCaptor.getValue();
         assertEquals(2, upstreams.size());
-        assertEquals("https://", upstreams.get(0).getProtocol());
-        assertEquals("http://", upstreams.get(1).getProtocol());
+        assertEquals("https://", upstreams.get(0).protocol());
+        assertEquals("http://", upstreams.get(1).protocol());
     }
 
     @Test
@@ -249,9 +260,5 @@ public final class IngressUpstreamPublisherTest {
                 .handle(handle)
                 .namespaceId("ns-id")
                 .build();
-    }
-
-    private static List<DivideUpstream> divideUpstreams(final String handle) {
-        return GsonUtils.getInstance().fromList(handle, DivideUpstream.class);
     }
 }

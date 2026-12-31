@@ -31,12 +31,15 @@ import io.kubernetes.client.openapi.ApiException;
 import io.kubernetes.client.openapi.models.V1Namespace;
 import io.kubernetes.client.util.generic.dynamic.DynamicKubernetesObject;
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.k8s.cache.GatewayRouteCache;
 import org.apache.shenyu.k8s.common.GatewayApiConstants;
 import org.apache.shenyu.k8s.common.GatewayApiOptions;
 import org.apache.shenyu.k8s.common.IngressConfiguration;
 import org.apache.shenyu.k8s.common.JsonFields;
 import org.apache.shenyu.k8s.common.ListenerSupport;
+import org.apache.shenyu.k8s.common.PublishedUpstream;
 import org.apache.shenyu.k8s.common.ShenyuMemoryConfig;
 import org.apache.shenyu.k8s.common.StatusMergePatch;
 import org.apache.shenyu.k8s.parser.HttpRouteParser;
@@ -46,6 +49,7 @@ import org.slf4j.LoggerFactory;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -398,7 +402,14 @@ public class HTTPRouteReconciler implements Reconciler {
 
     private void applyConfig(final ShenyuMemoryConfig config, final String namespace, final String routeName) {
         for (IngressConfiguration routeConfig : config.getRouteConfigList()) {
-            shenyuCacheRepository.saveOrUpdateSelectorData(routeConfig.getSelectorData());
+            SelectorData selectorData = routeConfig.getSelectorData();
+            if (Objects.nonNull(selectorData) && PluginEnum.DIVIDE.getName().equals(selectorData.getPluginName())) {
+                List<PublishedUpstream> upstreams = Objects.nonNull(routeConfig.getUpstreams())
+                        ? routeConfig.getUpstreams() : Collections.emptyList();
+                shenyuCacheRepository.saveOrUpdateSelectorData(selectorData, upstreams);
+            } else {
+                shenyuCacheRepository.saveOrUpdateSelectorData(selectorData);
+            }
             if (CollectionUtils.isNotEmpty(routeConfig.getRuleDataList())) {
                 shenyuCacheRepository.saveOrUpdateRuleData(routeConfig.getRuleDataList().get(0));
             }

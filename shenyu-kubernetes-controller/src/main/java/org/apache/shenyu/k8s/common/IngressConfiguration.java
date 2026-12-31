@@ -21,7 +21,10 @@ import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 
 public class IngressConfiguration {
 
@@ -35,6 +38,8 @@ public class IngressConfiguration {
 
     private final BackendTarget fallbackBackend;
 
+    private final List<PublishedUpstream> upstreams;
+
     /**
      * constructor.
      * @param selectorData selectorData
@@ -42,7 +47,22 @@ public class IngressConfiguration {
      * @param metaDataList metaData
      */
     public IngressConfiguration(final SelectorData selectorData, final List<RuleData> ruleDataList, final List<MetaData> metaDataList) {
-        this(selectorData, ruleDataList, metaDataList, null, null);
+        this(selectorData, ruleDataList, metaDataList, null, null, null);
+    }
+
+    /**
+     * Constructor carrying structured upstream entries decoupled from {@code SelectorData.handle}.
+     *
+     * @param selectorData selectorData
+     * @param ruleDataList ruleDataList
+     * @param metaDataList metaDataList
+     * @param upstreams structured upstream entries, may be null
+     */
+    public IngressConfiguration(final SelectorData selectorData,
+                                final List<RuleData> ruleDataList,
+                                final List<MetaData> metaDataList,
+                                final List<PublishedUpstream> upstreams) {
+        this(selectorData, ruleDataList, metaDataList, null, null, upstreams);
     }
 
     /**
@@ -59,11 +79,21 @@ public class IngressConfiguration {
                                 final List<MetaData> metaDataList,
                                 final BackendTarget primaryBackend,
                                 final BackendTarget fallbackBackend) {
+        this(selectorData, ruleDataList, metaDataList, primaryBackend, fallbackBackend, null);
+    }
+
+    private IngressConfiguration(final SelectorData selectorData,
+                                 final List<RuleData> ruleDataList,
+                                 final List<MetaData> metaDataList,
+                                 final BackendTarget primaryBackend,
+                                 final BackendTarget fallbackBackend,
+                                 final List<PublishedUpstream> upstreams) {
         this.selectorData = selectorData;
         this.ruleDataList = ruleDataList;
         this.metaDataList = metaDataList;
         this.primaryBackend = primaryBackend;
         this.fallbackBackend = fallbackBackend;
+        this.upstreams = Objects.isNull(upstreams) ? null : Collections.unmodifiableList(new ArrayList<>(upstreams));
     }
 
     /**
@@ -106,5 +136,14 @@ public class IngressConfiguration {
      */
     public BackendTarget getFallbackBackend() {
         return fallbackBackend;
+    }
+
+    /**
+     * Get the structured upstream entries decoupled from {@code SelectorData.handle}.
+     *
+     * @return immutable upstream list, or null when not attached
+     */
+    public List<PublishedUpstream> getUpstreams() {
+        return upstreams;
     }
 }

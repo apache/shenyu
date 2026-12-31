@@ -20,12 +20,10 @@ package org.apache.shenyu.k8s.reconciler;
 import io.kubernetes.client.openapi.models.V1Ingress;
 import org.apache.commons.collections4.MapUtils;
 import org.apache.shenyu.common.dto.SelectorData;
-import org.apache.shenyu.common.dto.convert.selector.DivideUpstream;
-import org.apache.shenyu.common.dto.convert.selector.WebSocketUpstream;
 import org.apache.shenyu.common.enums.PluginEnum;
-import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.k8s.cache.IngressSelectorCache;
 import org.apache.shenyu.k8s.common.IngressUtils;
+import org.apache.shenyu.k8s.common.PublishedUpstream;
 import org.apache.shenyu.k8s.repository.ShenyuCacheRepository;
 
 import java.util.ArrayList;
@@ -36,15 +34,11 @@ import java.util.Objects;
 import java.util.function.Predicate;
 
 /**
- * Publishes and refreshes Ingress selector upstream handles under the caller's Ingress lock.
+ * Publishes and refreshes Ingress selector upstreams under the caller's Ingress lock.
  */
 final class IngressUpstreamPublisher {
 
     private static final int DEFAULT_WEIGHT = 100;
-
-    private static final int DEFAULT_WARMUP = 0;
-
-    private static final String EMPTY_HANDLE = "[]";
 
     private static final String DEFAULT_HTTP_PROTOCOL = "http://";
 
@@ -78,11 +72,11 @@ final class IngressUpstreamPublisher {
         String namespace = Objects.requireNonNull(applied.getMetadata()).getNamespace();
         List<String> addresses = resolver.resolve(namespace, binding);
         if (addresses.isEmpty()) {
-            repository.saveSelectorWithoutUpstreams(ShenyuCacheRepository.copySelectorWithHandle(selector, EMPTY_HANDLE));
+            repository.saveSelectorWithoutUpstreams(selector);
             return;
         }
-        String handle = buildUpstreamHandle(addresses, selector.getPluginName(), applied);
-        repository.saveOrUpdateSelectorData(ShenyuCacheRepository.copySelectorWithHandle(selector, handle));
+        List<PublishedUpstream> upstreams = buildUpstreams(addresses, selector.getPluginName(), applied);
+        repository.saveOrUpdateSelectorData(selector, upstreams);
     }
 
     /**
@@ -119,36 +113,23 @@ final class IngressUpstreamPublisher {
         }
     }
 
-    private static String buildUpstreamHandle(final List<String> addresses,
-                                              final String pluginName,
-                                              final V1Ingress ingress) {
+    private static List<PublishedUpstream> buildUpstreams(final List<String> addresses,
+                                                          final String pluginName,
+                                                          final V1Ingress ingress) {
         if (PluginEnum.WEB_SOCKET.getName().equals(pluginName)) {
-            List<WebSocketUpstream> res = new ArrayList<>(addresses.size());
+            List<PublishedUpstream> res = new ArrayList<>(addresses.size());
             for (String address : addresses) {
-                res.add(WebSocketUpstream.builder()
-                        .upstreamUrl(address)
-                        .weight(DEFAULT_WEIGHT)
-                        .protocol(DEFAULT_WS_PROTOCOL)
-                        .warmup(DEFAULT_WARMUP)
-                        .status(true)
-                        .host("")
-                        .build());
+                res.add(PublishedUpstream.of(address, DEFAULT_WS_PROTOCOL, DEFAULT_WEIGHT));
             }
-            return GsonUtils.getInstance().toJson(res);
+            return res;
         }
         Map<String, String> annotations = Objects.isNull(ingress) || Objects.isNull(ingress.getMetadata())
                 ? Collections.emptyMap() : MapUtils.emptyIfNull(ingress.getMetadata().getAnnotations());
-        List<DivideUpstream> res = new ArrayList<>(addresses.size());
+        List<PublishedUpstream> res = new ArrayList<>(addresses.size());
         for (int i = 0; i < addresses.size(); i++) {
-            DivideUpstream upstream = new DivideUpstream();
-            upstream.setUpstreamUrl(addresses.get(i));
-            upstream.setWeight(DEFAULT_WEIGHT);
-            upstream.setProtocol(IngressUtils.getUpstreamProtocol(annotations, i, DEFAULT_HTTP_PROTOCOL));
-            upstream.setWarmup(DEFAULT_WARMUP);
-            upstream.setStatus(true);
-            upstream.setUpstreamHost("");
-            res.add(upstream);
+            String protocol = IngressUtils.getUpstreamProtocol(annotations, i, DEFAULT_HTTP_PROTOCOL);
+            res.add(PublishedUpstream.of(addresses.get(i), protocol, DEFAULT_WEIGHT));
         }
-        return GsonUtils.getInstance().toJson(res);
+        return res;
     }
 }

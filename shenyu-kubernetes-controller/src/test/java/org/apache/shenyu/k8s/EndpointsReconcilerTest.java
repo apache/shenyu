@@ -41,6 +41,7 @@ import org.apache.shenyu.k8s.cache.ServiceIngressCache;
 import org.apache.shenyu.k8s.common.BackendTarget;
 import org.apache.shenyu.k8s.common.IngressBackendPort;
 import org.apache.shenyu.k8s.common.IngressConstants;
+import org.apache.shenyu.k8s.common.PublishedUpstream;
 import org.apache.shenyu.k8s.common.ServiceIngressRelation;
 import org.apache.shenyu.k8s.reconciler.EndpointsReconciler;
 import org.apache.shenyu.k8s.repository.ShenyuCacheRepository;
@@ -51,14 +52,12 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.stream.Collectors;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.not;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -100,6 +99,7 @@ public final class EndpointsReconcilerTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     public void testUpdateWebSocketSelector() {
         String namespace = "endpoint-websocket-ns";
         String serviceName = "endpoint-websocket-service";
@@ -117,11 +117,12 @@ public final class EndpointsReconcilerTest {
 
         Assertions.assertEquals(new Result(false), result);
         ArgumentCaptor<SelectorData> selectorCaptor = ArgumentCaptor.forClass(SelectorData.class);
-        verify(shenyuCacheRepository).saveOrUpdateSelectorData(selectorCaptor.capture());
+        ArgumentCaptor<List<PublishedUpstream>> upstreamCaptor = ArgumentCaptor.forClass(List.class);
+        verify(shenyuCacheRepository).saveOrUpdateSelectorData(selectorCaptor.capture(), upstreamCaptor.capture());
         SelectorData updatedSelector = selectorCaptor.getValue();
         Assertions.assertEquals(PluginEnum.WEB_SOCKET.getName(), updatedSelector.getPluginName());
-        assertThat(updatedSelector.getHandle(), containsString("\"protocol\":\"ws://\""));
-        assertThat(updatedSelector.getHandle(), containsString("\"upstreamUrl\":\"127.0.0.1:8001\""));
+        Assertions.assertEquals("[]", updatedSelector.getHandle());
+        Assertions.assertEquals(List.of(PublishedUpstream.of("127.0.0.1:8001", "ws://", 100)), upstreamCaptor.getValue());
     }
 
     @Test
@@ -150,11 +151,11 @@ public final class EndpointsReconcilerTest {
         Result result = newReconciler().reconcile(new Request(namespace, serviceName));
 
         Assertions.assertEquals(new Result(false), result);
-        Map<String, String> handleBySelectorId = captureUpdatedHandles(2);
-        assertThat(handleBySelectorId.get(firstSelectorId), containsString("\"upstreamUrl\":\"127.0.0.1:8001\""));
-        assertThat(handleBySelectorId.get(firstSelectorId), not(containsString(":8002")));
-        assertThat(handleBySelectorId.get(secondSelectorId), containsString("\"upstreamUrl\":\"127.0.0.1:8002\""));
-        assertThat(handleBySelectorId.get(secondSelectorId), not(containsString(":8001")));
+        Map<String, List<PublishedUpstream>> upstreamsBySelectorId = captureUpdatedUpstreams(2);
+        assertHasUrl(upstreamsBySelectorId.get(firstSelectorId), "127.0.0.1:8001");
+        assertLacksPort(upstreamsBySelectorId.get(firstSelectorId), ":8002");
+        assertHasUrl(upstreamsBySelectorId.get(secondSelectorId), "127.0.0.1:8002");
+        assertLacksPort(upstreamsBySelectorId.get(secondSelectorId), ":8001");
     }
 
     @Test
@@ -176,8 +177,8 @@ public final class EndpointsReconcilerTest {
         Result result = newReconciler().reconcile(new Request(namespace, serviceName));
 
         Assertions.assertEquals(new Result(false), result);
-        Map<String, String> handleBySelectorId = captureUpdatedHandles(1);
-        assertThat(handleBySelectorId.get(selectorId), containsString("\"upstreamUrl\":\"127.0.0.1:8003\""));
+        Map<String, List<PublishedUpstream>> upstreamsBySelectorId = captureUpdatedUpstreams(1);
+        assertHasUrl(upstreamsBySelectorId.get(selectorId), "127.0.0.1:8003");
     }
 
     @Test
@@ -202,10 +203,12 @@ public final class EndpointsReconcilerTest {
         ArgumentCaptor<SelectorData> cleared = ArgumentCaptor.forClass(SelectorData.class);
         verify(shenyuCacheRepository).saveSelectorWithoutUpstreams(cleared.capture());
         Assertions.assertEquals("[]", cleared.getValue().getHandle());
-        verify(shenyuCacheRepository, times(0)).saveOrUpdateSelectorData(org.mockito.ArgumentMatchers.any());
+        verify(shenyuCacheRepository, times(0)).saveOrUpdateSelectorData(any());
+        verify(shenyuCacheRepository, times(0)).saveOrUpdateSelectorData(any(), any());
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     public void testUpdateDivideSelectorProtocol() {
         String namespace = "endpoint-divide-ns";
         String serviceName = "endpoint-divide-service";
@@ -225,14 +228,16 @@ public final class EndpointsReconcilerTest {
 
         Assertions.assertEquals(new Result(false), result);
         ArgumentCaptor<SelectorData> selectorCaptor = ArgumentCaptor.forClass(SelectorData.class);
-        verify(shenyuCacheRepository).saveOrUpdateSelectorData(selectorCaptor.capture());
+        ArgumentCaptor<List<PublishedUpstream>> upstreamCaptor = ArgumentCaptor.forClass(List.class);
+        verify(shenyuCacheRepository).saveOrUpdateSelectorData(selectorCaptor.capture(), upstreamCaptor.capture());
         SelectorData updatedSelector = selectorCaptor.getValue();
         Assertions.assertEquals(PluginEnum.DIVIDE.getName(), updatedSelector.getPluginName());
-        assertThat(updatedSelector.getHandle(), containsString("\"protocol\":\"https://\""));
-        assertThat(updatedSelector.getHandle(), containsString("\"upstreamUrl\":\"127.0.0.1:8443\""));
+        Assertions.assertEquals("[]", updatedSelector.getHandle());
+        Assertions.assertEquals(List.of(PublishedUpstream.of("127.0.0.1:8443", "https://", 100)), upstreamCaptor.getValue());
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     public void testDeletedEndpointsSwitchToFallbackOrClearWhenNoFallback() {
         String namespace = "endpoint-delete-ns";
         String primarySvc = "primary-svc";
@@ -257,9 +262,11 @@ public final class EndpointsReconcilerTest {
         Assertions.assertEquals(new Result(false), result);
         verify(endpointsIndexer, org.mockito.Mockito.atLeastOnce()).getByKey(namespace + "/" + primarySvc);
         ArgumentCaptor<SelectorData> saved = ArgumentCaptor.forClass(SelectorData.class);
-        verify(shenyuCacheRepository).saveOrUpdateSelectorData(saved.capture());
+        ArgumentCaptor<List<PublishedUpstream>> upstreamCaptor = ArgumentCaptor.forClass(List.class);
+        verify(shenyuCacheRepository).saveOrUpdateSelectorData(saved.capture(), upstreamCaptor.capture());
         Assertions.assertEquals("sel-with-fb", saved.getValue().getId());
-        assertThat(saved.getValue().getHandle(), containsString("127.0.0.1:9090"));
+        Assertions.assertEquals("[]", saved.getValue().getHandle());
+        assertHasUrl(upstreamCaptor.getValue(), "127.0.0.1:9090");
 
         ArgumentCaptor<SelectorData> cleared = ArgumentCaptor.forClass(SelectorData.class);
         verify(shenyuCacheRepository).saveSelectorWithoutUpstreams(cleared.capture());
@@ -268,6 +275,7 @@ public final class EndpointsReconcilerTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     public void testServiceEventAfterEndpointsArrivalPopulatesSelector() {
         String namespace = "endpoint-order-ns";
         String serviceName = "order-svc";
@@ -288,8 +296,10 @@ public final class EndpointsReconcilerTest {
         mockService(namespace, serviceName, new V1ServicePort().name("http").port(80).targetPort(new IntOrString(8080)).protocol("TCP"));
         newReconciler().reconcile(new Request(namespace, serviceName));
         ArgumentCaptor<SelectorData> saved = ArgumentCaptor.forClass(SelectorData.class);
-        verify(shenyuCacheRepository).saveOrUpdateSelectorData(saved.capture());
-        assertThat(saved.getValue().getHandle(), containsString("127.0.0.1:8080"));
+        ArgumentCaptor<List<PublishedUpstream>> upstreamCaptor = ArgumentCaptor.forClass(List.class);
+        verify(shenyuCacheRepository).saveOrUpdateSelectorData(saved.capture(), upstreamCaptor.capture());
+        Assertions.assertEquals("[]", saved.getValue().getHandle());
+        assertHasUrl(upstreamCaptor.getValue(), "127.0.0.1:8080");
     }
 
     @Test
@@ -315,11 +325,12 @@ public final class EndpointsReconcilerTest {
                 new V1ServicePort().name("alt").port(80).protocol("TCP"));
         newReconciler().reconcile(new Request(namespace, serviceName));
 
-        Map<String, String> handles = captureUpdatedHandles(2);
-        assertThat(handles.get(selectorId), containsString("127.0.0.1:9090"));
+        Map<String, List<PublishedUpstream>> upstreams = captureUpdatedUpstreams(2);
+        assertHasUrl(upstreams.get(selectorId), "127.0.0.1:9090");
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     public void testSingleIngressMultiServiceRefreshesOnlyAffectedSelector() {
         String namespace = "single-ing-multi-svc-ns";
         String ingressName = "shared-ingress";
@@ -345,10 +356,12 @@ public final class EndpointsReconcilerTest {
 
         Assertions.assertEquals(new Result(false), result);
         ArgumentCaptor<SelectorData> saved = ArgumentCaptor.forClass(SelectorData.class);
-        verify(shenyuCacheRepository, times(1)).saveOrUpdateSelectorData(saved.capture());
+        ArgumentCaptor<List<PublishedUpstream>> upstreamCaptor = ArgumentCaptor.forClass(List.class);
+        verify(shenyuCacheRepository, times(1)).saveOrUpdateSelectorData(saved.capture(), upstreamCaptor.capture());
         Assertions.assertEquals(selA, saved.getValue().getId());
-        assertThat(saved.getValue().getHandle(), containsString("127.0.0.1:8080"));
-        assertThat(saved.getValue().getHandle(), not(containsString(":9090")));
+        Assertions.assertEquals("[]", saved.getValue().getHandle());
+        assertHasUrl(upstreamCaptor.getValue(), "127.0.0.1:8080");
+        assertLacksPort(upstreamCaptor.getValue(), ":9090");
     }
 
     @Test
@@ -374,11 +387,11 @@ public final class EndpointsReconcilerTest {
         Result result = newReconciler().reconcile(new Request(namespace, serviceName));
 
         Assertions.assertEquals(new Result(false), result);
-        Map<String, String> handles = captureUpdatedHandles(2);
-        assertThat(handles.get(selFirst), containsString("127.0.0.1:8080"));
-        assertThat(handles.get(selFirst), not(containsString(":9090")));
-        assertThat(handles.get(selSecond), containsString("127.0.0.1:9090"));
-        assertThat(handles.get(selSecond), not(containsString(":8080")));
+        Map<String, List<PublishedUpstream>> upstreams = captureUpdatedUpstreams(2);
+        assertHasUrl(upstreams.get(selFirst), "127.0.0.1:8080");
+        assertLacksPort(upstreams.get(selFirst), ":9090");
+        assertHasUrl(upstreams.get(selSecond), "127.0.0.1:9090");
+        assertLacksPort(upstreams.get(selSecond), ":8080");
     }
 
     private EndpointsReconciler newReconciler() {
@@ -437,11 +450,30 @@ public final class EndpointsReconcilerTest {
         when(shenyuCacheRepository.findSelectorData(pluginName, selectorId)).thenReturn(selectorData);
     }
 
-    private Map<String, String> captureUpdatedHandles(final int expectedUpdates) {
+    @SuppressWarnings("unchecked")
+    private Map<String, List<PublishedUpstream>> captureUpdatedUpstreams(final int expectedUpdates) {
         ArgumentCaptor<SelectorData> selectorCaptor = ArgumentCaptor.forClass(SelectorData.class);
-        verify(shenyuCacheRepository, times(expectedUpdates)).saveOrUpdateSelectorData(selectorCaptor.capture());
-        return selectorCaptor.getAllValues().stream()
-                .collect(Collectors.toMap(SelectorData::getId, SelectorData::getHandle, (first, second) -> second));
+        ArgumentCaptor<List<PublishedUpstream>> upstreamCaptor = ArgumentCaptor.forClass(List.class);
+        verify(shenyuCacheRepository, times(expectedUpdates)).saveOrUpdateSelectorData(selectorCaptor.capture(), upstreamCaptor.capture());
+        Map<String, List<PublishedUpstream>> result = new LinkedHashMap<>();
+        for (int i = 0; i < selectorCaptor.getAllValues().size(); i++) {
+            SelectorData selector = selectorCaptor.getAllValues().get(i);
+            Assertions.assertEquals("[]", selector.getHandle());
+            result.put(selector.getId(), upstreamCaptor.getAllValues().get(i));
+        }
+        return result;
+    }
+
+    private static void assertHasUrl(final List<PublishedUpstream> upstreams, final String expectedUrl) {
+        Assertions.assertNotNull(upstreams);
+        Assertions.assertTrue(upstreams.stream().anyMatch(upstream -> expectedUrl.equals(upstream.url())),
+                "Expected upstream URL " + expectedUrl + " in " + upstreams);
+    }
+
+    private static void assertLacksPort(final List<PublishedUpstream> upstreams, final String unexpectedPort) {
+        Assertions.assertNotNull(upstreams);
+        Assertions.assertTrue(upstreams.stream().noneMatch(upstream -> upstream.url().contains(unexpectedPort)),
+                "Did not expect port " + unexpectedPort + " in " + upstreams);
     }
 
     private CoreV1EndpointPort endpointPort(final int port, final String name) {

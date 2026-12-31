@@ -40,6 +40,7 @@ import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.k8s.cache.GatewayRouteCache;
 import org.apache.shenyu.k8s.common.GatewayApiOptions;
 import org.apache.shenyu.k8s.common.IngressConfiguration;
+import org.apache.shenyu.k8s.common.PublishedUpstream;
 import org.apache.shenyu.k8s.common.ShenyuMemoryConfig;
 import org.apache.shenyu.k8s.parser.HttpRouteParser;
 import org.apache.shenyu.k8s.reconciler.HTTPRouteReconciler;
@@ -107,7 +108,7 @@ public final class HTTPRouteReconcilerTest {
 
         Result result = httpRouteReconciler.reconcile(new Request("mockedNamespace", "test-route"));
         Assertions.assertEquals(new Result(false), result);
-        verify(shenyuCacheRepository).saveOrUpdateSelectorData(any());
+        verify(shenyuCacheRepository).saveOrUpdateSelectorData(any(), any());
         verify(shenyuCacheRepository).saveOrUpdateRuleData(any());
         verify(apiClient).execute(any(okhttp3.Call.class));
     }
@@ -219,7 +220,7 @@ public final class HTTPRouteReconcilerTest {
 
         Result result = httpRouteReconciler.reconcile(new Request("mockedNamespace", "test-route"));
         Assertions.assertEquals(new Result(false), result);
-        verify(shenyuCacheRepository).saveOrUpdateSelectorData(any());
+        verify(shenyuCacheRepository).saveOrUpdateSelectorData(any(), any());
         verify(apiClient, never()).execute(any(okhttp3.Call.class));
     }
 
@@ -265,6 +266,7 @@ public final class HTTPRouteReconcilerTest {
         Result result = httpRouteReconciler.reconcile(new Request("mockedNamespace", "test-route"));
         Assertions.assertEquals(new Result(false), result);
         verify(shenyuCacheRepository, never()).saveOrUpdateSelectorData(any());
+        verify(shenyuCacheRepository, never()).saveOrUpdateSelectorData(any(), any());
     }
 
     /** A route attaches to a listener on a configured mapped port (for example 80 -> served 9195). */
@@ -303,7 +305,7 @@ public final class HTTPRouteReconcilerTest {
         Result result = httpRouteReconciler.reconcile(new Request("mockedNamespace", "test-route"));
 
         Assertions.assertEquals(new Result(false), result);
-        verify(shenyuCacheRepository).saveOrUpdateSelectorData(any());
+        verify(shenyuCacheRepository).saveOrUpdateSelectorData(any(), any());
         verify(shenyuCacheRepository).saveOrUpdateRuleData(any());
     }
 
@@ -413,7 +415,7 @@ public final class HTTPRouteReconcilerTest {
 
         Result result = httpRouteReconciler.reconcile(new Request("route-ns", "test-route"));
         Assertions.assertEquals(new Result(false), result);
-        verify(shenyuCacheRepository).saveOrUpdateSelectorData(any());
+        verify(shenyuCacheRepository).saveOrUpdateSelectorData(any(), any());
     }
 
     /**
@@ -453,6 +455,7 @@ public final class HTTPRouteReconcilerTest {
         Result result = httpRouteReconciler.reconcile(new Request("mockedNamespace", "test-route"));
         Assertions.assertEquals(new Result(false), result);
         verify(shenyuCacheRepository, never()).saveOrUpdateSelectorData(any());
+        verify(shenyuCacheRepository, never()).saveOrUpdateSelectorData(any(), any());
         JsonArray parents = ((JsonObject) bodyCaptor.getValue()).getAsJsonObject("status").getAsJsonArray("parents");
         JsonArray conditions = parents.get(0).getAsJsonObject().getAsJsonArray("conditions");
         boolean rejectedByListeners = false;
@@ -527,6 +530,7 @@ public final class HTTPRouteReconcilerTest {
         Result result = httpRouteReconciler.reconcile(new Request("mockedNamespace", "test-route"));
         Assertions.assertEquals(new Result(false), result);
         verify(shenyuCacheRepository, never()).saveOrUpdateSelectorData(any());
+        verify(shenyuCacheRepository, never()).saveOrUpdateSelectorData(any(), any());
         verify(shenyuCacheRepository).deleteSelectorWithRules("divide", "sel-1");
 
         JsonArray parents = ((JsonObject) bodyCaptor.getValue()).getAsJsonObject("status").getAsJsonArray("parents");
@@ -544,7 +548,7 @@ public final class HTTPRouteReconcilerTest {
 
         rule.remove(invalidTimeout ? "timeouts" : "filters");
         httpRouteReconciler.reconcile(new Request("mockedNamespace", "test-route"));
-        verify(shenyuCacheRepository).saveOrUpdateSelectorData(any());
+        verify(shenyuCacheRepository).saveOrUpdateSelectorData(any(), any());
         verify(shenyuCacheRepository).saveOrUpdateRuleData(any());
         cache.removeRouteSelectors("mockedNamespace", "test-route", "divide");
         cache.removeRouteGatewayBinding("mockedNamespace", "test-route");
@@ -628,7 +632,7 @@ public final class HTTPRouteReconcilerTest {
         fixture.reconcile();
         Assertions.assertEquals(Set.of("routes/test-route"), fixture.cache.getRoutesByListener("gateways", "shenyu-gateway", "http"));
         fixture.assertAccepted(0, "True", "Accepted");
-        verify(fixture.repository).saveOrUpdateSelectorData(any());
+        verify(fixture.repository).saveOrUpdateSelectorData(any(), any());
         verify(fixture.gatewayQueue).add(new Request("gateways", "shenyu-gateway"));
 
         clearInvocations(fixture.repository, fixture.gatewayQueue);
@@ -636,6 +640,7 @@ public final class HTTPRouteReconcilerTest {
         fixture.reconcile();
         verify(fixture.repository).deleteSelectorWithRules("divide", "selector-id");
         verify(fixture.repository, never()).saveOrUpdateSelectorData(any());
+        verify(fixture.repository, never()).saveOrUpdateSelectorData(any(), any());
         Assertions.assertNull(fixture.cache.getRouteSelectors("routes", "test-route", "divide"));
         Assertions.assertTrue(fixture.cache.getRoutesByListener("gateways", "shenyu-gateway", "http").isEmpty());
         fixture.assertAccepted(0, "False", "NotAllowedByListeners");
@@ -644,7 +649,7 @@ public final class HTTPRouteReconcilerTest {
         clearInvocations(fixture.repository, fixture.gatewayQueue);
         fixture.namespaceLabels(Map.of("team", "blue"));
         fixture.reconcile();
-        verify(fixture.repository).saveOrUpdateSelectorData(any());
+        verify(fixture.repository).saveOrUpdateSelectorData(any(), any());
         Assertions.assertEquals(Set.of("routes/test-route"), fixture.cache.getRoutesByListener("gateways", "shenyu-gateway", "http"));
         fixture.assertAccepted(0, "True", "Accepted");
 
@@ -663,11 +668,12 @@ public final class HTTPRouteReconcilerTest {
         fixture.route.getRaw().getAsJsonObject("metadata").add("labels", JsonParser.parseString("{\"team\":\"blue\"}"));
         fixture.reconcile();
         verify(fixture.repository, never()).saveOrUpdateSelectorData(any());
+        verify(fixture.repository, never()).saveOrUpdateSelectorData(any(), any());
         fixture.assertAccepted(0, "False", "NotAllowedByListeners");
         fixture.listener().getAsJsonObject("allowedRoutes").getAsJsonObject("namespaces").add("selector", new JsonObject());
         fixture.namespaceLabels(null);
         fixture.reconcile();
-        verify(fixture.repository).saveOrUpdateSelectorData(any());
+        verify(fixture.repository).saveOrUpdateSelectorData(any(), any());
         fixture.assertAccepted(0, "True", "Accepted");
     }
 
@@ -726,6 +732,66 @@ public final class HTTPRouteReconcilerTest {
         fixture.reconcile();
         fixture.assertAccepted(0, "False", "UnsupportedValue");
         verify(fixture.repository, never()).saveOrUpdateSelectorData(any());
+        verify(fixture.repository, never()).saveOrUpdateSelectorData(any(), any());
+    }
+
+    /** Reconciling one HTTPRoute must not publish or modify another route's selectors or upstreams. */
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testReconcilingOneRouteDoesNotAlterAnotherRouteUpstreams() throws Exception {
+        Indexer<V1Endpoints> endpointsIndexer = mock(Indexer.class);
+        when(endpointsIndexer.getByKey("mockedNamespace/svc-a")).thenReturn(new V1EndpointsBuilder()
+                .withKind("Endpoints")
+                .withNewMetadata().withNamespace("mockedNamespace").withName("svc-a").endMetadata()
+                .withSubsets(new V1EndpointSubsetBuilder().withAddresses(new V1EndpointAddress().ip("10.0.0.1")).build())
+                .build());
+        when(endpointsIndexer.getByKey("mockedNamespace/svc-b")).thenReturn(new V1EndpointsBuilder()
+                .withKind("Endpoints")
+                .withNewMetadata().withNamespace("mockedNamespace").withName("svc-b").endMetadata()
+                .withSubsets(new V1EndpointSubsetBuilder().withAddresses(new V1EndpointAddress().ip("10.0.0.2")).build())
+                .build());
+        HttpRouteParser parser = new HttpRouteParser(new Lister<>(endpointsIndexer),
+                new Lister<>(mock(Indexer.class)), new Lister<>(mock(Indexer.class)), new Lister<>(mock(Indexer.class)));
+
+        SharedIndexInformer<DynamicKubernetesObject> gatewayInformer = mock(SharedIndexInformer.class);
+        Indexer<DynamicKubernetesObject> gatewayIndexer = mock(Indexer.class);
+        when(gatewayIndexer.getByKey("mockedNamespace/shenyu-gateway"))
+                .thenReturn(buildGateway("mockedNamespace", "shenyu-gateway", "shenyu"));
+        when(gatewayInformer.getIndexer()).thenReturn(gatewayIndexer);
+
+        SharedIndexInformer<DynamicKubernetesObject> routeInformer = mock(SharedIndexInformer.class);
+        Indexer<DynamicKubernetesObject> routeIndexer = mock(Indexer.class);
+        DynamicKubernetesObject routeA = buildHTTPRoute("mockedNamespace", "route-a",
+                "mockedNamespace", "shenyu-gateway", "svc-a", 8080, "/a");
+        DynamicKubernetesObject routeB = buildHTTPRoute("mockedNamespace", "route-b",
+                "mockedNamespace", "shenyu-gateway", "svc-b", 9090, "/b");
+        when(routeIndexer.getByKey("mockedNamespace/route-a")).thenReturn(routeA);
+        when(routeIndexer.getByKey("mockedNamespace/route-b")).thenReturn(routeB);
+        when(routeInformer.getIndexer()).thenReturn(routeIndexer);
+
+        ShenyuCacheRepository repository = mock(ShenyuCacheRepository.class);
+        HTTPRouteReconciler reconciler = new HTTPRouteReconciler(routeInformer, gatewayInformer,
+                mockGatewayClassInformer(), mockNamespaceInformer(), parser, repository,
+                mockApiClientWithStatusPatch(), 9195, mock(RateLimitingQueue.class));
+
+        reconciler.reconcile(new Request("mockedNamespace", "route-a"));
+        reconciler.reconcile(new Request("mockedNamespace", "route-b"));
+        clearInvocations(repository);
+
+        when(endpointsIndexer.getByKey("mockedNamespace/svc-a")).thenReturn(new V1EndpointsBuilder()
+                .withKind("Endpoints")
+                .withNewMetadata().withNamespace("mockedNamespace").withName("svc-a").endMetadata()
+                .withSubsets(new V1EndpointSubsetBuilder().withAddresses(new V1EndpointAddress().ip("10.0.0.9")).build())
+                .build());
+        reconciler.reconcile(new Request("mockedNamespace", "route-a"));
+
+        ArgumentCaptor<SelectorData> selectorCaptor = ArgumentCaptor.forClass(SelectorData.class);
+        ArgumentCaptor<List<PublishedUpstream>> upstreamCaptor = ArgumentCaptor.forClass(List.class);
+        verify(repository, times(1)).saveOrUpdateSelectorData(selectorCaptor.capture(), upstreamCaptor.capture());
+        verify(repository, never()).saveOrUpdateSelectorData(any());
+        Assertions.assertEquals("[]", selectorCaptor.getValue().getHandle());
+        Assertions.assertTrue(selectorCaptor.getValue().getName().startsWith("route-a-"));
+        Assertions.assertEquals(List.of(PublishedUpstream.of("10.0.0.9:8080", "http://", 1)), upstreamCaptor.getValue());
     }
 
     private SharedIndexInformer<V1Namespace> mockNamespaceInformer() {

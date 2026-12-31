@@ -43,6 +43,7 @@ import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.k8s.cache.IngressCache;
 import org.apache.shenyu.k8s.cache.IngressSelectorCache;
 import org.apache.shenyu.k8s.cache.ServiceIngressCache;
+import org.apache.shenyu.k8s.common.PublishedUpstream;
 import org.apache.shenyu.k8s.common.ServiceIngressRelation;
 import org.apache.shenyu.k8s.parser.IngressParser;
 import org.apache.shenyu.k8s.reconciler.EndpointsReconciler;
@@ -54,14 +55,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.stream.Collectors;
 
-import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.containsString;
-import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.clearInvocations;
@@ -119,6 +117,11 @@ public final class IngressReconcilerMultiPortPathsTest {
             selectorStore.put(data.getId(), data);
             return null;
         }).when(shenyuCacheRepository).saveOrUpdateSelectorData(any());
+        doAnswer(inv -> {
+            SelectorData data = inv.getArgument(0);
+            selectorStore.put(data.getId(), data);
+            return null;
+        }).when(shenyuCacheRepository).saveOrUpdateSelectorData(any(), any());
         doAnswer(inv -> {
             SelectorData data = inv.getArgument(0);
             selectorStore.put(data.getId(), data);
@@ -203,6 +206,7 @@ public final class IngressReconcilerMultiPortPathsTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     public void testInitialApplyRegistersBindingsForIsolatedServiceAndPortRefresh() {
         V1IngressRule rule = new V1IngressRuleBuilder().withNewHttp().withPaths(
                         path("/first-api", FIRST_PORT),
@@ -233,14 +237,19 @@ public final class IngressReconcilerMultiPortPathsTest {
                 .reconcile(new Request(NAMESPACE, SERVICE_NAME));
 
         ArgumentCaptor<SelectorData> updated = ArgumentCaptor.forClass(SelectorData.class);
-        verify(shenyuCacheRepository, times(2)).saveOrUpdateSelectorData(updated.capture());
-        Map<String, String> handles = updated.getAllValues().stream()
-                .collect(Collectors.toMap(SelectorData::getId, SelectorData::getHandle));
-        Assertions.assertEquals(2, handles.size());
-        assertThat(handles.get(firstId), containsString("10.0.0.9:" + FIRST_PORT));
-        assertThat(handles.get(firstId), not(containsString(":" + SECOND_PORT)));
-        assertThat(handles.get(secondId), containsString("10.0.0.9:" + SECOND_PORT));
-        assertThat(handles.get(secondId), not(containsString(":" + FIRST_PORT)));
+        ArgumentCaptor<List<PublishedUpstream>> upstreamCaptor = ArgumentCaptor.forClass(List.class);
+        verify(shenyuCacheRepository, times(2)).saveOrUpdateSelectorData(updated.capture(), upstreamCaptor.capture());
+        Map<String, List<PublishedUpstream>> upstreamsBySelector = new LinkedHashMap<>();
+        for (int i = 0; i < updated.getAllValues().size(); i++) {
+            SelectorData selector = updated.getAllValues().get(i);
+            Assertions.assertEquals("[]", selector.getHandle());
+            upstreamsBySelector.put(selector.getId(), upstreamCaptor.getAllValues().get(i));
+        }
+        Assertions.assertEquals(2, upstreamsBySelector.size());
+        Assertions.assertTrue(upstreamsBySelector.get(firstId).stream().anyMatch(u -> ("10.0.0.9:" + FIRST_PORT).equals(u.url())));
+        Assertions.assertTrue(upstreamsBySelector.get(firstId).stream().noneMatch(u -> u.url().contains(":" + SECOND_PORT)));
+        Assertions.assertTrue(upstreamsBySelector.get(secondId).stream().anyMatch(u -> ("10.0.0.9:" + SECOND_PORT).equals(u.url())));
+        Assertions.assertTrue(upstreamsBySelector.get(secondId).stream().noneMatch(u -> u.url().contains(":" + FIRST_PORT)));
     }
 
     private static V1HTTPIngressPath path(final String path, final int port) {

@@ -42,6 +42,7 @@ import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.k8s.cache.IngressCache;
 import org.apache.shenyu.k8s.cache.IngressSelectorCache;
 import org.apache.shenyu.k8s.cache.ServiceIngressCache;
+import org.apache.shenyu.k8s.common.PublishedUpstream;
 import org.apache.shenyu.k8s.parser.IngressParser;
 import org.apache.shenyu.k8s.reconciler.IngressReconciler;
 import org.apache.shenyu.k8s.repository.ShenyuCacheRepository;
@@ -52,6 +53,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static org.mockito.Mockito.any;
@@ -142,7 +144,7 @@ public final class DivideIngressReconcilerTest {
     public void testReconcile() {
         Result result = ingressReconciler.reconcile(new Request("mockedNamespace", "mockedIngress"));
         Assertions.assertEquals(new Result(false), result);
-        verify(shenyuCacheRepository).saveOrUpdateSelectorData(any());
+        verify(shenyuCacheRepository).saveOrUpdateSelectorData(any(), any());
         verify(shenyuCacheRepository).saveOrUpdateRuleData(any());
     }
 
@@ -150,6 +152,7 @@ public final class DivideIngressReconcilerTest {
      * test reconcile with fewer protocols than endpoints.
      */
     @Test
+    @SuppressWarnings("unchecked")
     public void testReconcileWithFewerProtocolsThanEndpoints() {
         V1Ingress ingress = ingressInformer.getIndexer().getByKey("mockedNamespace/mockedIngress");
         Map<String, String> annotations = ingress.getMetadata().getAnnotations();
@@ -159,9 +162,11 @@ public final class DivideIngressReconcilerTest {
                 new V1EndpointAddress().ip("127.0.0.1"), new V1EndpointAddress().ip("127.0.0.2")));
         ingressReconciler.reconcile(new Request("mockedNamespace", "mockedIngress"));
         ArgumentCaptor<SelectorData> selectorCaptor = ArgumentCaptor.forClass(SelectorData.class);
-        verify(shenyuCacheRepository).saveOrUpdateSelectorData(selectorCaptor.capture());
-        Assertions.assertTrue(selectorCaptor.getValue().getHandle().contains("https://"));
-        Assertions.assertTrue(selectorCaptor.getValue().getHandle().contains("http://"));
+        ArgumentCaptor<List<PublishedUpstream>> upstreamCaptor = ArgumentCaptor.forClass(List.class);
+        verify(shenyuCacheRepository).saveOrUpdateSelectorData(selectorCaptor.capture(), upstreamCaptor.capture());
+        Assertions.assertEquals("[]", selectorCaptor.getValue().getHandle());
+        Assertions.assertTrue(upstreamCaptor.getValue().stream().anyMatch(u -> "https://".equals(u.protocol())));
+        Assertions.assertTrue(upstreamCaptor.getValue().stream().anyMatch(u -> "http://".equals(u.protocol())));
     }
 
     /**

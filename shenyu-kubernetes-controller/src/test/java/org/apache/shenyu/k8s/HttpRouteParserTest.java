@@ -42,12 +42,12 @@ import org.apache.shenyu.common.dto.convert.rule.RedirectHandle;
 import org.apache.shenyu.common.dto.convert.rule.RequestHandle;
 import org.apache.shenyu.common.dto.convert.rule.impl.DivideRuleHandle;
 import org.apache.shenyu.common.dto.SelectorData;
-import org.apache.shenyu.common.dto.convert.selector.DivideUpstream;
 import org.apache.shenyu.common.enums.OperatorEnum;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.ParamTypeEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.k8s.common.IngressConfiguration;
+import org.apache.shenyu.k8s.common.PublishedUpstream;
 import org.apache.shenyu.k8s.common.ShenyuMemoryConfig;
 import org.apache.shenyu.k8s.parser.HttpRouteParser;
 import org.junit.jupiter.api.Assertions;
@@ -495,18 +495,18 @@ public final class HttpRouteParserTest {
 
         List<SelectorData> selectors = extractSelectors(config);
         Assertions.assertEquals(1, selectors.size());
+        Assertions.assertEquals("[]", selectors.get(0).getHandle());
 
-        List<DivideUpstream> upstreams = GsonUtils.getInstance()
-                .fromList(selectors.get(0).getHandle(), DivideUpstream.class);
+        List<PublishedUpstream> upstreams = extractUpstreams(config);
         // Each backendRef fans out to the 2 addresses of the mocked Endpoints. The common
         // scale factor is 2 (lifts the weight-1 backend's per-endpoint share to 1), so the
         // per-endpoint weights are 9 and 1 and the backend totals keep the declared 9:1
         // ratio (18:2) regardless of replica counts.
         Assertions.assertEquals(4, upstreams.size());
-        Assertions.assertEquals(9, upstreams.get(0).getWeight());
-        Assertions.assertEquals(9, upstreams.get(1).getWeight());
-        Assertions.assertEquals(1, upstreams.get(2).getWeight());
-        Assertions.assertEquals(1, upstreams.get(3).getWeight());
+        Assertions.assertEquals(9, upstreams.get(0).weight());
+        Assertions.assertEquals(9, upstreams.get(1).weight());
+        Assertions.assertEquals(1, upstreams.get(2).weight());
+        Assertions.assertEquals(1, upstreams.get(3).weight());
     }
 
     /** A Service's share must not change as either backend scales. */
@@ -516,7 +516,7 @@ public final class HttpRouteParserTest {
         "4295, 1, 2, 999900"})
     public void testBackendWeightsAcrossReplicaCounts(final int firstCount, final int secondCount,
                                                       final int firstWeight, final int secondWeight) {
-        List<DivideUpstream> upstreams = weightedUpstreams(firstCount, secondCount, firstWeight, secondWeight, 0);
+        List<PublishedUpstream> upstreams = weightedUpstreams(firstCount, secondCount, firstWeight, secondWeight, 0);
         long firstTotal = backendWeight(upstreams, "10.0.", firstWeight == 0 ? 0 : firstCount, 0);
         long secondTotal = backendWeight(upstreams, "10.1.", secondCount, 0);
         Assertions.assertEquals(firstTotal * secondWeight, secondTotal * firstWeight);
@@ -526,7 +526,7 @@ public final class HttpRouteParserTest {
     @ParameterizedTest
     @ValueSource(ints = {2147, 2148})
     public void testBackendWeightAtAndBeyondScaleLimit(final int count) {
-        List<DivideUpstream> upstreams = weightedUpstreams(count, 1, 1, 1_000_000, 0);
+        List<PublishedUpstream> upstreams = weightedUpstreams(count, 1, 1, 1_000_000, 0);
         Assertions.assertEquals(count, backendWeight(upstreams, "10.0.", count, 0));
         Assertions.assertEquals(2_147_000_000L, backendWeight(upstreams, "10.1.", 1, 0));
     }
@@ -535,17 +535,17 @@ public final class HttpRouteParserTest {
     @ParameterizedTest
     @CsvSource({"1, 1000000, 1", "2, 999999, 1", "2, 1000000, 0"})
     public void testLargeInvalidShareKeepsBackendProportions(final int weight, final int missingWeight, final int maxSpread) {
-        List<DivideUpstream> upstreams = weightedUpstreams(47, 53, weight, weight, missingWeight);
+        List<PublishedUpstream> upstreams = weightedUpstreams(47, 53, weight, weight, missingWeight);
         long firstTotal = backendWeight(upstreams, "10.0.", 47, maxSpread);
         long secondTotal = backendWeight(upstreams, "10.1.", 53, maxSpread);
-        List<DivideUpstream> failed = upstreams.stream().filter(u -> "127.0.0.1:1".equals(u.getUpstreamUrl())).toList();
+        List<PublishedUpstream> failed = upstreams.stream().filter(u -> "127.0.0.1:1".equals(u.url())).toList();
         Assertions.assertEquals(1, failed.size());
         Assertions.assertEquals(firstTotal, secondTotal);
-        Assertions.assertEquals(firstTotal * missingWeight, (long) failed.get(0).getWeight() * weight);
+        Assertions.assertEquals(firstTotal * missingWeight, (long) failed.get(0).weight() * weight);
     }
 
-    private List<DivideUpstream> weightedUpstreams(final int firstCount, final int secondCount,
-                                                  final int firstWeight, final int secondWeight, final int missingWeight) {
+    private List<PublishedUpstream> weightedUpstreams(final int firstCount, final int secondCount,
+                                                      final int firstWeight, final int secondWeight, final int missingWeight) {
         DynamicKubernetesObject route = buildHTTPRoute(NAMESPACE, "test-route", NAMESPACE, "shenyu-gateway",
                 SERVICE_NAME, SERVICE_PORT, "/test", "Exact", null, null);
         JsonArray refs = route.getRaw().getAsJsonObject("spec")
@@ -569,7 +569,8 @@ public final class HttpRouteParserTest {
         HttpRouteParser parser = sliceParser(slices, NAMESPACE, mockEndpointsLister(), mockServiceLister());
         ShenyuMemoryConfig config = parser.parse(route, List.of());
         Assertions.assertEquals(missingWeight == 0, config.isAllBackendsResolved());
-        List<DivideUpstream> upstreams = GsonUtils.getInstance().fromList(extractSelectors(config).get(0).getHandle(), DivideUpstream.class);
+        Assertions.assertEquals("[]", extractSelectors(config).get(0).getHandle());
+        List<PublishedUpstream> upstreams = extractUpstreams(config);
         Assertions.assertEquals((firstWeight == 0 ? 0 : firstCount) + secondCount + (missingWeight == 0 ? 0 : 1), upstreams.size());
         return upstreams;
     }
@@ -584,9 +585,9 @@ public final class HttpRouteParserTest {
         }
     }
 
-    private long backendWeight(final List<DivideUpstream> upstreams, final String prefix, final int expectedCount, final int maxSpread) {
-        IntSummaryStatistics weights = upstreams.stream().filter(u -> u.getUpstreamUrl().startsWith(prefix))
-                .mapToInt(DivideUpstream::getWeight).summaryStatistics();
+    private long backendWeight(final List<PublishedUpstream> upstreams, final String prefix, final int expectedCount, final int maxSpread) {
+        IntSummaryStatistics weights = upstreams.stream().filter(u -> u.url().startsWith(prefix))
+                .mapToInt(PublishedUpstream::weight).summaryStatistics();
         Assertions.assertEquals(expectedCount, weights.getCount());
         if (expectedCount > 0) {
             Assertions.assertTrue(weights.getMin() > 0);
@@ -653,19 +654,19 @@ public final class HttpRouteParserTest {
         Assertions.assertFalse(config.isAllBackendsResolved());
         List<SelectorData> selectors = extractSelectors(config);
         Assertions.assertEquals(1, selectors.size(), "mixed rule must still program its selector");
-        List<DivideUpstream> upstreams = GsonUtils.getInstance()
-                .fromList(selectors.get(0).getHandle(), DivideUpstream.class);
+        Assertions.assertEquals("[]", selectors.get(0).getHandle());
+        List<PublishedUpstream> upstreams = extractUpstreams(config);
         Assertions.assertEquals(3, upstreams.size());
 
-        List<DivideUpstream> valid = upstreams.stream()
-                .filter(u -> !"127.0.0.1:1".equals(u.getUpstreamUrl())).toList();
-        List<DivideUpstream> failTargets = upstreams.stream()
-                .filter(u -> "127.0.0.1:1".equals(u.getUpstreamUrl())).toList();
+        List<PublishedUpstream> valid = upstreams.stream()
+                .filter(u -> !"127.0.0.1:1".equals(u.url())).toList();
+        List<PublishedUpstream> failTargets = upstreams.stream()
+                .filter(u -> "127.0.0.1:1".equals(u.url())).toList();
         Assertions.assertEquals(2, valid.size(), "valid backends must stay routable");
         Assertions.assertEquals(1, failTargets.size(), "the invalid share must map to one fail target");
 
-        int validWeight = valid.stream().mapToInt(DivideUpstream::getWeight).sum();
-        Assertions.assertEquals(validWeight, failTargets.get(0).getWeight(),
+        int validWeight = valid.stream().mapToInt(PublishedUpstream::weight).sum();
+        Assertions.assertEquals(validWeight, failTargets.get(0).weight(),
                 "equal weights (1:1) must split traffic 50/50 between valid and fail target");
     }
 
@@ -687,10 +688,10 @@ public final class HttpRouteParserTest {
         ShenyuMemoryConfig config = parser.parse(httpRoute, List.of());
 
         Assertions.assertFalse(config.isAllBackendsResolved());
-        List<DivideUpstream> upstreams = GsonUtils.getInstance()
-                .fromList(extractSelectors(config).get(0).getHandle(), DivideUpstream.class);
+        Assertions.assertEquals("[]", extractSelectors(config).get(0).getHandle());
+        List<PublishedUpstream> upstreams = extractUpstreams(config);
         Assertions.assertEquals(1, upstreams.size());
-        Assertions.assertEquals("127.0.0.1:1", upstreams.get(0).getUpstreamUrl());
+        Assertions.assertEquals("127.0.0.1:1", upstreams.get(0).url());
     }
 
     /** A multi-port Service is resolved through its spec: the backendRef port selects spec.ports[], whose numeric targetPort is the pod port. */
@@ -726,10 +727,10 @@ public final class HttpRouteParserTest {
         ShenyuMemoryConfig config = parser.parse(httpRoute, List.of());
 
         Assertions.assertTrue(config.isAllBackendsResolved());
-        List<DivideUpstream> upstreams = GsonUtils.getInstance()
-                .fromList(extractSelectors(config).get(0).getHandle(), DivideUpstream.class);
+        Assertions.assertEquals("[]", extractSelectors(config).get(0).getHandle());
+        List<PublishedUpstream> upstreams = extractUpstreams(config);
         Assertions.assertEquals(1, upstreams.size());
-        Assertions.assertEquals("10.0.0.1:8080", upstreams.get(0).getUpstreamUrl(),
+        Assertions.assertEquals("10.0.0.1:8080", upstreams.get(0).url(),
                 "service port 80 must map to its targetPort 8080");
     }
 
@@ -959,10 +960,10 @@ public final class HttpRouteParserTest {
         ShenyuMemoryConfig config = parser.parse(httpRoute, List.of());
 
         Assertions.assertTrue(config.isAllBackendsResolved());
-        List<DivideUpstream> upstreams = GsonUtils.getInstance()
-                .fromList(extractSelectors(config).get(0).getHandle(), DivideUpstream.class);
+        Assertions.assertEquals("[]", extractSelectors(config).get(0).getHandle());
+        List<PublishedUpstream> upstreams = extractUpstreams(config);
         Assertions.assertEquals(1, upstreams.size());
-        Assertions.assertEquals("10.0.0.5:8080", upstreams.get(0).getUpstreamUrl());
+        Assertions.assertEquals("10.0.0.5:8080", upstreams.get(0).url());
     }
 
     /** Kubernetes names an endpoint port after the Service port, not after the pod port that the named targetPort refers to. */
@@ -1034,10 +1035,29 @@ public final class HttpRouteParserTest {
         ShenyuMemoryConfig config = parser.parse(httpRoute, List.of());
 
         Assertions.assertTrue(config.isAllBackendsResolved());
-        List<DivideUpstream> upstreams = GsonUtils.getInstance()
-                .fromList(extractSelectors(config).get(0).getHandle(), DivideUpstream.class);
+        Assertions.assertEquals("[]", extractSelectors(config).get(0).getHandle());
+        List<PublishedUpstream> upstreams = extractUpstreams(config);
         Assertions.assertEquals(List.of("10.0.0.2:8081", "10.0.0.3:8081"),
-                upstreams.stream().map(DivideUpstream::getUpstreamUrl).toList());
+                upstreams.stream().map(PublishedUpstream::url).toList());
+    }
+
+    /** An endpoint that two slices of one Service list at the same time, as happens while slices are updated, is resolved once. */
+    @Test
+    public void testEndpointSliceDuplicateEndpointAcrossSlicesIsResolvedOnce() {
+        V1EndpointSlice first = buildEndpointSlice("test-service-a", SERVICE_NAME, "web", 8081,
+                List.of("10.0.0.2", "10.0.0.3"), Boolean.TRUE);
+        V1EndpointSlice second = buildEndpointSlice("test-service-b", SERVICE_NAME, "web", 8081,
+                List.of("10.0.0.2"), Boolean.TRUE);
+        HttpRouteParser parser = sliceParser(List.of(first, second), NAMESPACE, new Lister<>(mock(Indexer.class)),
+                serviceListerWithTargetPort("web", 80, "web"));
+
+        DynamicKubernetesObject httpRoute = buildHTTPRoute(NAMESPACE, "test-route", NAMESPACE, "shenyu-gateway",
+                SERVICE_NAME, 80, "/api", "PathPrefix", null, null);
+        ShenyuMemoryConfig config = parser.parse(httpRoute, List.of());
+
+        Assertions.assertTrue(config.isAllBackendsResolved());
+        Assertions.assertEquals(List.of(PublishedUpstream.of("10.0.0.2:8081", "http://", 1),
+                PublishedUpstream.of("10.0.0.3:8081", "http://", 1)), extractUpstreams(config));
     }
 
     /** Existing slices are authoritative: an unready slice does not fall back to a stale ready Endpoints object. */
@@ -1055,10 +1075,10 @@ public final class HttpRouteParserTest {
 
         Assertions.assertFalse(config.isAllBackendsResolved());
         Assertions.assertEquals("BackendNotFound", config.getUnresolvedReason());
-        List<DivideUpstream> upstreams = GsonUtils.getInstance()
-                .fromList(extractSelectors(config).get(0).getHandle(), DivideUpstream.class);
-        Assertions.assertTrue(upstreams.stream().noneMatch(upstream -> "10.0.0.1:8080".equals(upstream.getUpstreamUrl())
-                || upstream.getUpstreamUrl().startsWith("10.0.0.1:")));
+        Assertions.assertEquals("[]", extractSelectors(config).get(0).getHandle());
+        List<PublishedUpstream> upstreams = extractUpstreams(config);
+        Assertions.assertTrue(upstreams.stream().noneMatch(upstream -> "10.0.0.1:8080".equals(upstream.url())
+                || upstream.url().startsWith("10.0.0.1:")));
     }
 
     /** A named targetPort absent from the slice ports reports BackendNotFound. */
@@ -1089,9 +1109,9 @@ public final class HttpRouteParserTest {
         ShenyuMemoryConfig config = parser.parse(httpRoute, List.of());
 
         Assertions.assertTrue(config.isAllBackendsResolved());
-        List<DivideUpstream> upstreams = GsonUtils.getInstance()
-                .fromList(extractSelectors(config).get(0).getHandle(), DivideUpstream.class);
-        Assertions.assertTrue(upstreams.stream().anyMatch(upstream -> upstream.getUpstreamUrl().startsWith("10.0.0.1:")));
+        Assertions.assertEquals("[]", extractSelectors(config).get(0).getHandle());
+        List<PublishedUpstream> upstreams = extractUpstreams(config);
+        Assertions.assertTrue(upstreams.stream().anyMatch(upstream -> upstream.url().startsWith("10.0.0.1:")));
     }
 
     /** IPv6 EndpointSlice addresses are bracketed in the upstream host:port authority. */
@@ -1107,10 +1127,10 @@ public final class HttpRouteParserTest {
         ShenyuMemoryConfig config = parser.parse(httpRoute, List.of());
 
         Assertions.assertTrue(config.isAllBackendsResolved());
-        List<DivideUpstream> upstreams = GsonUtils.getInstance()
-                .fromList(extractSelectors(config).get(0).getHandle(), DivideUpstream.class);
+        Assertions.assertEquals("[]", extractSelectors(config).get(0).getHandle());
+        List<PublishedUpstream> upstreams = extractUpstreams(config);
         Assertions.assertEquals(List.of("[2001:db8::1]:8080", "[2001:db8::2]:8080"),
-                upstreams.stream().map(DivideUpstream::getUpstreamUrl).toList());
+                upstreams.stream().map(PublishedUpstream::url).toList());
     }
 
     /** Slices with an addressType other than IPv4/IPv6 are skipped and reported as unresolved instead of emitted as raw hosts. */
@@ -1127,10 +1147,10 @@ public final class HttpRouteParserTest {
 
         Assertions.assertFalse(config.isAllBackendsResolved());
         Assertions.assertEquals("BackendNotFound", config.getUnresolvedReason());
-        List<DivideUpstream> upstreams = GsonUtils.getInstance()
-                .fromList(extractSelectors(config).get(0).getHandle(), DivideUpstream.class);
-        Assertions.assertTrue(upstreams.stream().noneMatch(upstream -> upstream.getUpstreamUrl().startsWith("backend.example.com")
-                || upstream.getUpstreamUrl().startsWith("10.0.0.1:")));
+        Assertions.assertEquals("[]", extractSelectors(config).get(0).getHandle());
+        List<PublishedUpstream> upstreams = extractUpstreams(config);
+        Assertions.assertTrue(upstreams.stream().noneMatch(upstream -> upstream.url().startsWith("backend.example.com")
+                || upstream.url().startsWith("10.0.0.1:")));
     }
 
     /** IPv6 addresses from the legacy Endpoints fallback are bracketed too. */
@@ -1152,10 +1172,10 @@ public final class HttpRouteParserTest {
         ShenyuMemoryConfig config = parser.parse(httpRoute, List.of());
 
         Assertions.assertTrue(config.isAllBackendsResolved());
-        List<DivideUpstream> upstreams = GsonUtils.getInstance()
-                .fromList(extractSelectors(config).get(0).getHandle(), DivideUpstream.class);
+        Assertions.assertEquals("[]", extractSelectors(config).get(0).getHandle());
+        List<PublishedUpstream> upstreams = extractUpstreams(config);
         Assertions.assertEquals(List.of("[2001:db8::5]:80"),
-                upstreams.stream().map(DivideUpstream::getUpstreamUrl).toList());
+                upstreams.stream().map(PublishedUpstream::url).toList());
     }
 
     private HttpRouteParser sliceParser(final List<V1EndpointSlice> slices, final String namespace,
@@ -1170,8 +1190,12 @@ public final class HttpRouteParserTest {
                 SERVICE_NAME, 80, "/api", "PathPrefix", null, null);
         ShenyuMemoryConfig config = parser.parse(httpRoute, List.of());
         Assertions.assertTrue(config.isAllBackendsResolved(), String.valueOf(config.getUnresolvedReason()));
-        return GsonUtils.getInstance().fromList(extractSelectors(config).get(0).getHandle(), DivideUpstream.class)
-                .stream().map(DivideUpstream::getUpstreamUrl).toList();
+        Assertions.assertEquals("[]", extractSelectors(config).get(0).getHandle());
+        return extractUpstreams(config).stream().map(PublishedUpstream::url).toList();
+    }
+
+    private List<PublishedUpstream> extractUpstreams(final ShenyuMemoryConfig config) {
+        return config.getRouteConfigList().get(0).getUpstreams();
     }
 
     private Lister<V1Service> serviceListerWithTargetPort(final String portName, final int servicePort, final String targetPortName) {

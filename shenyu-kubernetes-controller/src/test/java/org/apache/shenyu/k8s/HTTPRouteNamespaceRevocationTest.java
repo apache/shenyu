@@ -79,7 +79,7 @@ public final class HTTPRouteNamespaceRevocationTest {
 
         ArgumentCaptor<SelectorData> selectors = ArgumentCaptor.forClass(SelectorData.class);
         ArgumentCaptor<RuleData> rules = ArgumentCaptor.forClass(RuleData.class);
-        verify(fixture.repository, times(2)).saveOrUpdateSelectorData(selectors.capture());
+        verify(fixture.repository, times(2)).saveOrUpdateSelectorData(selectors.capture(), any());
         verify(fixture.repository, times(2)).saveOrUpdateRuleData(rules.capture());
         SelectorData selectedHost = selectorForHost(selectors.getAllValues(), "selected.example.com");
         SelectorData allHost = selectorForHost(selectors.getAllValues(), "all.example.com");
@@ -100,7 +100,7 @@ public final class HTTPRouteNamespaceRevocationTest {
         verify(fixture.repository, never()).deleteSelectorWithRules("divide", allHost.getId());
         ArgumentCaptor<SelectorData> survivingSelector = ArgumentCaptor.forClass(SelectorData.class);
         ArgumentCaptor<RuleData> survivingRule = ArgumentCaptor.forClass(RuleData.class);
-        verify(fixture.repository).saveOrUpdateSelectorData(survivingSelector.capture());
+        verify(fixture.repository).saveOrUpdateSelectorData(survivingSelector.capture(), any());
         verify(fixture.repository).saveOrUpdateRuleData(survivingRule.capture());
         Assertions.assertEquals(allHost.getId(), survivingSelector.getValue().getId());
         Assertions.assertEquals(allHost.getId(), survivingRule.getValue().getSelectorId());
@@ -139,7 +139,7 @@ public final class HTTPRouteNamespaceRevocationTest {
                     : "Exists".equals(operator) ? Map.of() : Map.of("team", "blue");
             fixture.namespaceLabels(permitted);
             fixture.reconcile();
-            verify(fixture.repository).saveOrUpdateSelectorData(any());
+            verify(fixture.repository).saveOrUpdateSelectorData(any(), any());
             verify(fixture.repository).saveOrUpdateRuleData(any());
             fixture.assertAccepted(0, "True", "Accepted");
             final String selectorId = fixture.cache.getRouteSelectors("routes", "test-route", "divide").get(0);
@@ -149,6 +149,7 @@ public final class HTTPRouteNamespaceRevocationTest {
             fixture.reconcile();
             verify(fixture.repository).deleteSelectorWithRules("divide", selectorId);
             verify(fixture.repository, never()).saveOrUpdateSelectorData(any());
+            verify(fixture.repository, never()).saveOrUpdateSelectorData(any(), any());
             verify(fixture.repository, never()).saveOrUpdateRuleData(any());
             Assertions.assertNull(fixture.cache.getGatewaysForRoute("routes", "test-route"), operator);
             fixture.assertAccepted(0, "False", "NotAllowedByListeners");
@@ -162,6 +163,7 @@ public final class HTTPRouteNamespaceRevocationTest {
         fixture.namespaceLabels(Map.of("team", "red"));
         fixture.reconcile();
         verify(fixture.repository, never()).saveOrUpdateSelectorData(any());
+        verify(fixture.repository, never()).saveOrUpdateSelectorData(any(), any());
         verify(fixture.repository, never()).saveOrUpdateRuleData(any());
         Assertions.assertNull(fixture.cache.getGatewaysForRoute("routes", "test-route"));
         fixture.assertAccepted(0, "False", "NotAllowedByListeners");
