@@ -148,6 +148,10 @@ public final class LabelNames {
     public static final String GATEWAY_STREAMS_ACTIVE = "shenyu_gateway_streams_active";
 
     /** AI Proxy sessions finishing on superseded configuration. */
+    public static final String WEBSOCKET_SESSIONS_RETIRING = "shenyu_websocket_sessions_retiring";
+
+    public static final String WEBSOCKET_RETIREMENT_GRACE_REMAINING_SECONDS = "shenyu_websocket_retirement_grace_remaining_seconds";
+
     public static final String AI_PROXY_STREAMS_RETIRING = "shenyu_ai_proxy_streams_retiring";
 
     /** Shortest remaining grace across all retiring AI Proxy sessions. */

@@ -30,10 +30,13 @@ import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.websocket.WebSocketPlugin;
 import org.apache.shenyu.plugin.websocket.context.WebSocketShenyuContextDecorator;
 import org.apache.shenyu.plugin.websocket.handler.WebSocketPluginDataHandler;
+import org.apache.shenyu.plugin.websocket.handler.WebSocketSessionRetirement;
 import org.apache.shenyu.plugin.websocket.handler.WebSocketUpstreamDataHandler;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.convert.DurationStyle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.reactive.socket.client.ReactorNettyWebSocketClient;
@@ -54,13 +57,28 @@ import java.util.function.Supplier;
 public class WebSocketPluginConfiguration {
 
     /**
+     * Bind the gateway-local retirement limits when explicitly enabled.
+     * @param grace initial grace period
+     * @param maxSessions capacity including handshakes
+     * @return policy shared with the sync handlers
+     */
+    @Bean
+    @ConditionalOnProperty(name = "shenyu.plugins.websocket.session-retirement.enabled", havingValue = "true")
+    public WebSocketSessionRetirement webSocketSessionRetirement(
+            @Value("${shenyu.plugins.websocket.session-retirement.grace:30s}") final String grace,
+            @Value("${shenyu.plugins.websocket.session-retirement.max-sessions:1024}") final int maxSessions) {
+        return new WebSocketSessionRetirement(DurationStyle.detectAndParse(grace), maxSessions);
+    }
+
+    /**
      * Websocket plugin data handler.
      *
+     * @param retirement optional session registry
      * @return the plugin data handler
      */
     @Bean
-    public PluginDataHandler websocketPluginDataHandler() {
-        return new WebSocketPluginDataHandler();
+    public PluginDataHandler websocketPluginDataHandler(final ObjectProvider<WebSocketSessionRetirement> retirement) {
+        return new WebSocketPluginDataHandler(retirement.getIfAvailable());
     }
 
     /**
@@ -68,11 +86,13 @@ public class WebSocketPluginConfiguration {
      *
      * @param webSocketClient the web socket client
      * @param webSocketService the web socket service
+     * @param retirement optional session registry
      * @return the web socket plugin
      */
     @Bean
-    public WebSocketPlugin webSocketPlugin(final WebSocketClient webSocketClient, final WebSocketService webSocketService) {
-        return new WebSocketPlugin(webSocketClient, webSocketService);
+    public WebSocketPlugin webSocketPlugin(final WebSocketClient webSocketClient, final WebSocketService webSocketService,
+                                           final ObjectProvider<WebSocketSessionRetirement> retirement) {
+        return new WebSocketPlugin(webSocketClient, webSocketService, retirement.getIfAvailable());
     }
 
     /**
@@ -137,11 +157,12 @@ public class WebSocketPluginConfiguration {
     /**
      * websocket discovery upstream data handler.
      *
+     * @param retirement optional session registry
      * @return the websocket upstream data handler
      */
     @Bean
-    public DiscoveryUpstreamDataHandler webSocketUpstreamDataHandler() {
-        return new WebSocketUpstreamDataHandler();
+    public DiscoveryUpstreamDataHandler webSocketUpstreamDataHandler(final ObjectProvider<WebSocketSessionRetirement> retirement) {
+        return new WebSocketUpstreamDataHandler(retirement.getIfAvailable());
     }
 
     /**

@@ -30,6 +30,7 @@ import org.springframework.util.ObjectUtils;
 import java.sql.Timestamp;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
@@ -37,6 +38,16 @@ import java.util.stream.Collectors;
  * upstreamList data change.
  */
 public class WebSocketUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHandler<Upstream> {
+
+    private final WebSocketSessionRetirement retirement;
+
+    public WebSocketUpstreamDataHandler() {
+        this(null);
+    }
+
+    public WebSocketUpstreamDataHandler(final WebSocketSessionRetirement retirement) {
+        this.retirement = retirement;
+    }
 
     @Override
     public String pluginName() {
@@ -73,6 +84,9 @@ public class WebSocketUpstreamDataHandler extends AbstractDiscoveryUpstreamDataH
     @Override
     protected void submitUpstreamData(final String selectorId, final List<Upstream> upstreamList) {
         UpstreamCacheManager.getInstance().submitDiscovery(selectorId, upstreamList);
+        if (Objects.nonNull(retirement)) {
+            retirement.upstreamsChanged(selectorId, upstreamList);
+        }
         UpstreamCircuitBreaker.getInstance().evictRemoved(selectorId, upstreamList);
     }
 
@@ -84,6 +98,9 @@ public class WebSocketUpstreamDataHandler extends AbstractDiscoveryUpstreamDataH
     @Override
     protected void removeUpstreamData(final String selectorId) {
         UpstreamCacheManager.getInstance().removeByKey(selectorId);
+        if (Objects.nonNull(retirement)) {
+            retirement.upstreamsChanged(selectorId, Collections.emptyList());
+        }
         UpstreamCircuitBreaker.getInstance().evictRemoved(selectorId, Collections.emptyList());
     }
 }
