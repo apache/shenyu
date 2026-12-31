@@ -44,6 +44,7 @@ import org.apache.shenyu.admin.service.publish.InstanceInfoReportEventPublisher;
 import org.apache.shenyu.admin.utils.CommonUpstreamUtils;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.AdminConstants;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.constant.InstanceTypeConstants;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
@@ -535,9 +536,58 @@ public abstract class AbstractShenyuClientRegisterServiceImpl extends FallbackSh
     }
 
     @Override
+    public String offline(final String selectorName, final List<URIRegisterDTO> uriList, final String namespaceId) {
+        // outside the transaction: it waits for a running retry of the selector, which takes the selector row lock
+        cancelPendingRegistration(selectorName, uriList, namespaceId);
+        return offlineWithoutFallback(selectorName, uriList, namespaceId);
+    }
+
+    @Override
     public String offlineWithoutFallback(final String selectorName, final List<URIRegisterDTO> uriList,
                                          final String namespaceId) {
-        return offline(selectorName, uriList, namespaceId);
+        return executeRegistrationTransaction(() -> offlineInTransaction(selectorName, uriList, namespaceId));
+    }
+
+    private String offlineInTransaction(final String selectorName, final List<URIRegisterDTO> uriList,
+                                        final String namespaceId) {
+        String pluginName = PluginNameAdapter.rpcTypeAdapter(rpcType());
+        SelectorService selectorService = getSelectorService();
+        SelectorDO selectorDO = selectorService.findByNameAndPluginNameAndNamespaceIdForUpdate(selectorName, pluginName, namespaceId);
+        if (Objects.isNull(selectorDO)) {
+            return Constants.SUCCESS;
+        }
+        assertLegacyUriWrite(selectorDO.getId(), uriList);
+        List<URIRegisterDTO> validUriList = uriList.stream()
+                .filter(dto -> Objects.nonNull(dto.getPort()) && StringUtils.isNotBlank(dto.getHost()))
+                .collect(Collectors.toList());
+        if (CollectionUtils.isEmpty(validUriList)) {
+            return Constants.SUCCESS;
+        }
+        removeOfflineUpstreamsFromSelectorHandle(selectorDO, selectorName, pluginName, namespaceId, validUriList);
+        for (URIRegisterDTO offlineUrl : validUriList) {
+            String url = CommonUpstreamUtils.buildDefaultDiscoveryUpstreamDTO(offlineUrl.getHost(), offlineUrl.getPort(),
+                    offlineUrl.getProtocol(), offlineUrl.getNamespaceId()).getUrl();
+            removeDiscoveryUpstream(selectorDO.getId(), url);
+        }
+        DiscoverySyncData discoverySyncData = fetch(selectorDO.getId(), selectorDO.getSelectorName(), pluginName, selectorDO.getNamespaceId());
+        getEventPublisher().publishEvent(new DataChangedEvent(ConfigGroupEnum.DISCOVER_UPSTREAM, DataEventTypeEnum.UPDATE, Collections.singletonList(discoverySyncData)));
+        return Constants.SUCCESS;
+    }
+
+    /**
+     * Remove the offline members from the selector handle. Protocols whose selector handle does not keep
+     * upstreams keep this default no-op; the discovery upstream rows are still removed by offlineInTransaction.
+     *
+     * @param selectorDO the selector being updated
+     * @param selectorName the selector name
+     * @param pluginName the plugin name
+     * @param namespaceId the namespace id
+     * @param offlineList the valid offline addresses
+     */
+    protected void removeOfflineUpstreamsFromSelectorHandle(final SelectorDO selectorDO, final String selectorName,
+                                                            final String pluginName, final String namespaceId,
+                                                            final List<URIRegisterDTO> offlineList) {
+        // Protocols without upstreams in the selector handle keep the default no-op.
     }
 
     /**

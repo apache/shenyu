@@ -88,13 +88,11 @@ public class URIRegisterExecutorSubscriber implements ExecutorTypeSubscriber<URI
             if (CollectionUtils.isNotEmpty(heartbeat)) {
                 service.heartbeat(selectorName, heartbeat, namespaceId);
             }
-            List<URIRegisterDTO> offline = groupByEventType.get(EventType.OFFLINE);
-            if (CollectionUtils.isNotEmpty(offline)) {
-                service.offline(selectorName, offline, namespaceId);
-            }
-            List<URIRegisterDTO> deleted = groupByEventType.get(EventType.DELETED);
-            if (CollectionUtils.isNotEmpty(deleted)) {
-                service.offline(selectorName, deleted, namespaceId);
+            for (EventType offlineEvent : List.of(EventType.OFFLINE, EventType.DELETED)) {
+                List<URIRegisterDTO> offline = groupByEventType.get(offlineEvent);
+                if (CollectionUtils.isNotEmpty(offline)) {
+                    service.offline(selectorName, offline, namespaceId);
+                }
             }
             List<URIRegisterDTO> draining = groupByEventType.get(EventType.DRAINING);
             if (CollectionUtils.isNotEmpty(draining)) {
