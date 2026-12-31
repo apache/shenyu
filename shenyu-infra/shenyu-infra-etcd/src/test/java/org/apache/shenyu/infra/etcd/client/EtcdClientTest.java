@@ -21,13 +21,16 @@ import io.etcd.jetcd.Client;
 import io.etcd.jetcd.ClientBuilder;
 import io.etcd.jetcd.KV;
 import io.etcd.jetcd.Lease;
+import io.etcd.jetcd.Watch;
 import io.etcd.jetcd.kv.PutResponse;
 import io.etcd.jetcd.lease.LeaseGrantResponse;
 import io.etcd.jetcd.lease.LeaseKeepAliveResponse;
+import io.etcd.jetcd.options.WatchOption;
 import io.grpc.stub.StreamObserver;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
 import java.util.ArrayList;
@@ -41,10 +44,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -55,6 +60,26 @@ import org.mockito.quality.Strictness;
 @MockitoSettings(strictness = Strictness.LENIENT)
 @ExtendWith(MockitoExtension.class)
 public class EtcdClientTest {
+
+    @Test
+    public void watchKeyChangesRequestsPreviousValuesForPrefix() throws ExecutionException, InterruptedException {
+        try (MockedStatic<Client> clientMockedStatic = mockStatic(Client.class)) {
+            Client client = mockEtcd(clientMockedStatic);
+            Watch watch = mock(Watch.class);
+            when(client.getWatchClient()).thenReturn(watch);
+            Watch.Listener listener = mock(Watch.Listener.class);
+            EtcdClient etcd = EtcdClient.builder().client(client).ttl(60L).timeout(3000L).build();
+            try {
+                etcd.watchKeyChanges("/orders/", listener);
+                ArgumentCaptor<WatchOption> options = ArgumentCaptor.forClass(WatchOption.class);
+                verify(watch).watch(any(), options.capture(), eq(listener));
+                Assertions.assertTrue(options.getValue().isPrefix());
+                Assertions.assertTrue(options.getValue().isPrevKV());
+            } finally {
+                etcd.close();
+            }
+        }
+    }
 
     @Test
     public void etcdClientTest() {

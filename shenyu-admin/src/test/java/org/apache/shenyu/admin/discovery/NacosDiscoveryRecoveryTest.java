@@ -131,6 +131,7 @@ class NacosDiscoveryRecoveryTest {
         });
         lenient().doAnswer(invocation -> events.add(invocation.getArgument(0))).when(publisher).publishEvent(any(DataChangedEvent.class));
         processor = new DefaultDiscoveryProcessor(upstreamMapper);
+        processor.start();
         processor.setApplicationEventPublisher(publisher);
         discovery = DiscoveryDO.builder().id("discovery-id").discoveryType("nacos")
                 .pluginName("divide").namespaceId(NAMESPACE).serverList("127.0.0.1:8848").props("{}").build();

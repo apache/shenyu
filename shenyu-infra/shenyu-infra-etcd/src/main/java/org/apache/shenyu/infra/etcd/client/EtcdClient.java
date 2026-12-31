@@ -369,14 +369,15 @@ public class EtcdClient {
     }
 
     /**
-     * watchKeyChanges.
+     * Watches changes under a key prefix for the etcd instance registry.
+     * Requests previous key-values when available on all events, including PUTs, increasing watch response size.
      *
      * @param key      key
      * @param listener listener
      * @return {@link Watch.Watcher}
      */
     public Watch.Watcher watchKeyChanges(final String key, final Watch.Listener listener) {
-        WatchOption option = WatchOption.newBuilder().isPrefix(true).build();
+        WatchOption option = WatchOption.newBuilder().isPrefix(true).withPrevKV(true).build();
 
         return client.getWatchClient().watch(bytesOf(key), option, listener);
     }

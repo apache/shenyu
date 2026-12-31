@@ -19,7 +19,9 @@ package org.apache.shenyu.admin.discovery;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.discovery.listener.DataChangedEventListener;
+import org.apache.shenyu.admin.discovery.listener.DiscoveryDataChangedEvent;
 import org.apache.shenyu.admin.discovery.parse.CustomDiscoveryUpstreamParser;
+import org.apache.shenyu.admin.exception.ShenyuAdminException;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.DiscoveryUpstreamMapper;
 import org.apache.shenyu.admin.model.dto.DiscoveryHandlerDTO;
@@ -41,6 +43,7 @@ import org.apache.shenyu.common.utils.UUIDUtils;
 import org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository;
 import org.apache.shenyu.registry.api.config.RegisterConfig;
 import org.apache.shenyu.registry.api.entity.InstanceEntity;
+import org.apache.shenyu.registry.api.event.ChangedEventListener;
 import org.apache.shenyu.registry.core.ShenyuInstanceRegisterRepositoryFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -58,6 +61,8 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.stream.Collectors;
 
 public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, ApplicationEventPublisherAware {
@@ -71,6 +76,18 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
     private final Map<String, Set<String>> dataChangedEventListenerCache;
 
     private final Map<String, DataChangedEventListener> dataChangedEventListenerMap = new ConcurrentHashMap<>();
+
+    /**
+     * The demotion of the owner of the watches is serialized against the callbacks that are
+     * still running, so that a callback of a retired term cannot write the database.
+     */
+    private final ReadWriteLock lifecycle = new ReentrantReadWriteLock();
+
+    /**
+     * Whether this processor owns the watches of its discoveries. A processor that does not
+     * own them must not register a watch nor deliver an event.
+     */
+    private volatile boolean active;
 
     private ApplicationEventPublisher eventPublisher;
 
@@ -95,14 +112,74 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
      */
     public AbstractDiscoveryProcessor(final DiscoveryUpstreamMapper discoveryUpstreamMapper,
                                       final RegistrationFencingGuard registrationFencingGuard) {
+        this(discoveryUpstreamMapper, registrationFencingGuard, true);
+    }
+
+    /**
+     * Create a discovery processor with the shared selector write guard.
+     *
+     * @param discoveryUpstreamMapper discovery upstream mapper
+     * @param registrationFencingGuard selector write guard
+     * @param active whether the processor owns its watches from the beginning
+     */
+    protected AbstractDiscoveryProcessor(final DiscoveryUpstreamMapper discoveryUpstreamMapper,
+                                          final RegistrationFencingGuard registrationFencingGuard,
+                                          final boolean active) {
         this.discoveryUpstreamMapper = discoveryUpstreamMapper;
         this.registrationFencingGuard = registrationFencingGuard;
+        this.active = active;
         this.discoveryServiceCache = new ConcurrentHashMap<>();
         this.dataChangedEventListenerCache = new ConcurrentHashMap<>();
     }
 
+    /**
+     * Acquire ownership once per standalone start or master term.
+     *
+     * @return whether this owner needs to restore its bindings
+     */
+    public synchronized boolean start() {
+        if (active) {
+            return false;
+        }
+        active = true;
+        return true;
+    }
+
+    /**
+     * Stop accepting new registrations and retire the current watches.
+     */
+    public void stop() {
+        final Set<ShenyuInstanceRegisterRepository> repositories;
+        synchronized (this) {
+            lifecycle.writeLock().lock();
+            try {
+                active = false;
+                repositories = new HashSet<>(discoveryServiceCache.values());
+                discoveryServiceCache.clear();
+                dataChangedEventListenerCache.clear();
+                dataChangedEventListenerMap.clear();
+            } finally {
+                lifecycle.writeLock().unlock();
+            }
+        }
+        // A client may wait for its dispatcher to finish a callback as part of close.
+        closeRepositories(repositories);
+    }
+
+    /**
+     * Whether this processor currently owns the watches of its discoveries.
+     *
+     * @return whether the processor is active
+     */
+    protected boolean isActive() {
+        return active;
+    }
+
     @Override
-    public void createDiscovery(final DiscoveryDO discoveryDO) {
+    public synchronized void createDiscovery(final DiscoveryDO discoveryDO) {
+        if (!active) {
+            return;
+        }
         if (discoveryServiceCache.containsKey(discoveryDO.getId())) {
             LOG.info("shenyu DiscoveryProcessor {} discovery has been init", discoveryDO.getId());
             return;
@@ -141,14 +218,7 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
         }
     }
 
-    /**
-     * Retire all local registrations without deleting persisted selectors.
-     */
-    protected void closeRepositories() {
-        final Set<ShenyuInstanceRegisterRepository> repositories = new HashSet<>(discoveryServiceCache.values());
-        discoveryServiceCache.clear();
-        dataChangedEventListenerCache.clear();
-        dataChangedEventListenerMap.clear();
+    private void closeRepositories(final Set<ShenyuInstanceRegisterRepository> repositories) {
         for (ShenyuInstanceRegisterRepository repository : repositories) {
             try {
                 repository.close();
@@ -183,8 +253,13 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
      * @param discoveryDO discoveryDO
      */
     @Override
-    public void removeDiscovery(final DiscoveryDO discoveryDO) {
-        ShenyuInstanceRegisterRepository shenyuDiscoveryService = discoveryServiceCache.remove(discoveryDO.getId());
+    public synchronized void removeDiscovery(final DiscoveryDO discoveryDO) {
+        final String discoveryId = discoveryDO.getId();
+        final Set<String> keys = dataChangedEventListenerCache.remove(discoveryId);
+        if (Objects.nonNull(keys)) {
+            keys.forEach(key -> removeChangedEventListener(discoveryId, key));
+        }
+        ShenyuInstanceRegisterRepository shenyuDiscoveryService = discoveryServiceCache.remove(discoveryId);
         if (Objects.isNull(shenyuDiscoveryService)) {
             return;
         }
@@ -200,22 +275,21 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
      * @param proxySelectorDTO proxySelectorDTO
      */
     @Override
-    public void removeProxySelector(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {
-        ShenyuInstanceRegisterRepository shenyuDiscoveryService = discoveryServiceCache.get(discoveryHandlerDTO.getDiscoveryId());
-        String key = buildProxySelectorKey(discoveryHandlerDTO.getListenerNode());
-        Optional.ofNullable(dataChangedEventListenerCache.get(discoveryHandlerDTO.getDiscoveryId())).ifPresent(cacheKey -> {
+    public synchronized void removeProxySelector(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {
+        final String discoveryId = discoveryHandlerDTO.getDiscoveryId();
+        final String key = buildProxySelectorKey(discoveryHandlerDTO.getListenerNode());
+        removeChangedEventListener(discoveryId, key);
+        Optional.ofNullable(dataChangedEventListenerCache.get(discoveryId)).ifPresent(cacheKey -> {
             cacheKey.remove(key);
             if (cacheKey.isEmpty()) {
-                // converge the map instead of leaving an empty tombstone set behind forever
-                dataChangedEventListenerCache.remove(discoveryHandlerDTO.getDiscoveryId());
+                dataChangedEventListenerCache.remove(discoveryId);
             }
-            // removeDiscovery drops the service entry but leaves the listener-cache key behind;
-            // with the service already closed there is nothing to unwatch, but the delete event must still fire
-            Optional.ofNullable(shenyuDiscoveryService).ifPresent(service -> service.unWatchInstances(key));
-            DataChangedEvent dataChangedEvent = new DataChangedEvent(ConfigGroupEnum.PROXY_SELECTOR, DataEventTypeEnum.DELETE,
-                    Collections.singletonList(DiscoveryTransfer.INSTANCE.mapToData(proxySelectorDTO)));
-            eventPublisher.publishEvent(dataChangedEvent);
+            Optional.ofNullable(discoveryServiceCache.get(discoveryId)).ifPresent(service -> service.unWatchInstances(key));
         });
+        // Other nodes still need the delete even if this processor no longer holds the watch.
+        DataChangedEvent dataChangedEvent = new DataChangedEvent(ConfigGroupEnum.PROXY_SELECTOR, DataEventTypeEnum.DELETE,
+                Collections.singletonList(DiscoveryTransfer.INSTANCE.mapToData(proxySelectorDTO)));
+        eventPublisher.publishEvent(dataChangedEvent);
     }
 
     @Override
@@ -244,19 +318,15 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
 
     @Override
     public void fetchAll(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {
-        if (Objects.nonNull(registrationFencingGuard)) {
-            registrationFencingGuard.assertSelectorWriteAllowed(proxySelectorDTO.getId());
-        }
-        refreshUpstreams(discoveryHandlerDTO, proxySelectorDTO);
+        whileActive(() -> {
+            if (Objects.nonNull(registrationFencingGuard)) {
+                registrationFencingGuard.assertSelectorWriteAllowed(proxySelectorDTO.getId());
+            }
+            refreshUpstreamsInternal(discoveryHandlerDTO, proxySelectorDTO);
+        });
     }
 
-    /**
-     * Read and reconcile a selector after checking its write guard.
-     *
-     * @param discoveryHandlerDTO discovery binding
-     * @param proxySelectorDTO selector
-     */
-    protected void refreshUpstreams(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {
+    private void refreshUpstreamsInternal(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {
         String discoveryId = discoveryHandlerDTO.getDiscoveryId();
         if (discoveryServiceCache.containsKey(discoveryId)) {
             ShenyuInstanceRegisterRepository shenyuDiscoveryService = discoveryServiceCache.get(discoveryId);
@@ -327,6 +397,114 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
         discoverySyncData.setNamespaceId(proxySelectorDTO.getNamespaceId());
         DataChangedEvent dataChangedEvent = new DataChangedEvent(ConfigGroupEnum.DISCOVER_UPSTREAM, DataEventTypeEnum.UPDATE, Collections.singletonList(discoverySyncData));
         eventPublisher.publishEvent(dataChangedEvent);
+    }
+
+    @Override
+    public synchronized void createProxySelector(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {
+        if (!active) {
+            return;
+        }
+        if (subscribeSelector(discoveryHandlerDTO, proxySelectorDTO)) {
+            publishProxySelectorCreated(proxySelectorDTO);
+        }
+    }
+
+    /**
+     * Subscribe a selector to the registry and bind its callback.
+     *
+     * <p>The callback is registered before the watch is started, because a registry may
+     * deliver the instances it already knows synchronously inside the watch call. If the
+     * watch fails, the registration is rolled back, so that a failed subscription leaves
+     * no callback behind.</p>
+     *
+     * @param discoveryHandlerDTO discovery binding
+     * @param proxySelectorDTO selector
+     * @return whether a new subscription was started
+     */
+    protected synchronized boolean subscribeSelector(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {
+        final ShenyuInstanceRegisterRepository repository = getShenyuDiscoveryService(discoveryHandlerDTO.getDiscoveryId());
+        final String key = buildProxySelectorKey(discoveryHandlerDTO.getListenerNode());
+        if (Objects.isNull(repository)) {
+            throw new ShenyuAdminException(String.format("before start ProxySelector you need init DiscoveryId=%s", discoveryHandlerDTO.getDiscoveryId()));
+        }
+        final Set<String> cacheKey = getCacheKey(discoveryHandlerDTO.getDiscoveryId());
+        if (cacheKey.contains(key)) {
+            LOG.info("shenyu discovery has watcher key = {}", key);
+            addDiscoverySyncDataListener(discoveryHandlerDTO, proxySelectorDTO);
+            return false;
+        }
+        LOG.info("shenyu discovery id {} watch key = {}", discoveryHandlerDTO.getId(), key);
+        final DataChangedEventListener listener = getDiscoveryDataChangedEventListener(discoveryHandlerDTO, proxySelectorDTO);
+        final String discoveryId = discoveryHandlerDTO.getDiscoveryId();
+        addChangedEventListener(discoveryId, key, listener);
+        try {
+            repository.watchInstances(key, (selectKey, value, event) ->
+                    onEvent(discoveryId, key, listener, new DiscoveryDataChangedEvent(selectKey, value, toDiscoveryEvent(event))));
+        } catch (RuntimeException ex) {
+            removeChangedEventListener(discoveryId, key);
+            throw ex;
+        }
+        cacheKey.add(key);
+        return true;
+    }
+
+    /**
+     * Publish the creation of a selector that started a new subscription.
+     *
+     * @param proxySelectorDTO selector
+     */
+    protected void publishProxySelectorCreated(final ProxySelectorDTO proxySelectorDTO) {
+        DataChangedEvent dataChangedEvent = new DataChangedEvent(ConfigGroupEnum.PROXY_SELECTOR, DataEventTypeEnum.CREATE,
+                Collections.singletonList(DiscoveryTransfer.INSTANCE.mapToData(proxySelectorDTO)));
+        publishEvent(dataChangedEvent);
+    }
+
+    /**
+     * Deliver an event of the registry to the selector that owns it.
+     *
+     * <p>The callback of a retired subscription is dropped, so that a registry that
+     * still calls the callback of a demoted term cannot change the configuration.</p>
+     *
+     * @param discoveryId discovery id
+     * @param key watched service key
+     * @param listener the callback of the subscription
+     * @param event the event of the registry
+     */
+    private void onEvent(final String discoveryId, final String key, final DataChangedEventListener listener,
+                         final DiscoveryDataChangedEvent event) {
+        whileActive(() -> {
+            if (getChangedEventListener(discoveryId, key) == listener) {
+                listener.onChange(event);
+            }
+        });
+    }
+
+    /**
+     * Run an action while this processor owns its watches.
+     *
+     * <p>The demotion of the owner waits for the running actions, so that a callback of
+     * a retired term cannot write the database after the demotion.</p>
+     *
+     * @param action the action to run
+     */
+    protected void whileActive(final Runnable action) {
+        lifecycle.readLock().lock();
+        try {
+            if (active) {
+                action.run();
+            }
+        } finally {
+            lifecycle.readLock().unlock();
+        }
+    }
+
+    private DiscoveryDataChangedEvent.Event toDiscoveryEvent(final ChangedEventListener.Event event) {
+        return switch (event) {
+            case ADDED -> DiscoveryDataChangedEvent.Event.ADDED;
+            case UPDATED -> DiscoveryDataChangedEvent.Event.UPDATED;
+            case DELETED -> DiscoveryDataChangedEvent.Event.DELETED;
+            default -> DiscoveryDataChangedEvent.Event.IGNORED;
+        };
     }
 
     /**

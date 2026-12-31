@@ -118,7 +118,12 @@ public class DiscoveryServiceImpl implements DiscoveryService {
 
     private final TransactionTemplate retryTransaction;
 
-    private volatile long eurekaTerm;
+    /**
+     * The term of the owner of the subscriptions of the persisted discoveries. A term
+     * that is not the current one must not restore nor change anything, so that the
+     * work of a demoted Admin cannot outlive its term.
+     */
+    private volatile long discoveryTerm;
 
     private final DiscoverySyncRetryer syncRetryer;
 
@@ -548,34 +553,70 @@ public class DiscoveryServiceImpl implements DiscoveryService {
 
     @Override
     public void startEurekaDiscovery(final boolean async) {
-        if (!discoveryProcessorHolder.getEurekaProcessor().start()) {
-            return;
-        }
-        long term = eurekaTerm;
-        syncRetryer.recover(() -> restoreEureka(term), async);
+        startDiscoveryRecovery(async);
     }
 
-    private void restoreEureka(final long term) {
-        if (term != eurekaTerm) {
+    /**
+     * Restore the subscriptions of the persisted discoveries.
+     *
+     * <p>An Admin that restarts keeps its discoveries in the database, but the watches
+     * of the registry are gone with the previous process. Without them the gateways
+     * keep the address that the registry no longer serves, and they never learn about
+     * the instances that come and go. The recovery restores the watches of every
+     * discovery of a registry that this Admin owns, so that the changes of the
+     * instances reach the gateways again.</p>
+     *
+     * <p>The recovery runs outside the transaction of the caller, because it writes the
+     * upstreams of the recovered selectors itself, and it retries a discovery that
+     * cannot be reached yet through the same retry policy as a failed
+     * synchronization.</p>
+     *
+     * @param async run off the cluster election thread
+     */
+    private void startDiscoveryRecovery(final boolean async) {
+        // The Eureka processor and the processor of the other registry modes own their
+        // watches separately, so each of them has to be started on its own.
+        final boolean eurekaStarted = discoveryProcessorHolder.getEurekaProcessor().start();
+        final boolean defaultStarted = discoveryProcessorHolder.getDefaultProcessor().start();
+        if (!eurekaStarted && !defaultStarted) {
+            return;
+        }
+        long term = discoveryTerm;
+        syncRetryer.recover(() -> restoreDiscoveries(term), async);
+    }
+
+    private void restoreDiscoveries(final long term) {
+        if (term != discoveryTerm) {
             return;
         }
         int configured = 0;
         for (DiscoveryDO discovery : discoveryMapper.selectAll()) {
-            if (term != eurekaTerm) {
+            if (term != discoveryTerm) {
                 return;
             }
-            if (DiscoveryMode.EUREKA.name().equalsIgnoreCase(discovery.getDiscoveryType())) {
-                configured++;
-                syncRetryer.syncNow(discovery.getId());
+            if (!DiscoveryProcessorHolder.isRestorable(discovery.getDiscoveryType())) {
+                continue;
             }
+            configured++;
+            syncRetryer.syncNow(discovery.getId());
         }
-        LOG.info("Eureka recovery: configured discoveries={}, active watches={}", configured, discoveryProcessorHolder.getEurekaProcessor().watchCount());
+        LOG.info("Discovery recovery: configured discoveries={}, active watches={}",
+                configured,
+                discoveryProcessorHolder.getEurekaProcessor().watchCount() + discoveryProcessorHolder.getDefaultProcessor().watchCount());
     }
 
     @Override
     public void stopEurekaDiscovery() {
-        eurekaTerm++;
+        stopDiscoveryRecovery();
+    }
+
+    /**
+     * Relinquish the subscriptions of the persisted discoveries.
+     */
+    private void stopDiscoveryRecovery() {
+        discoveryTerm++;
         discoveryProcessorHolder.getEurekaProcessor().stop();
+        discoveryProcessorHolder.getDefaultProcessor().stop();
     }
 
     private void syncData(final List<DiscoveryDO> discoveryDOS) {
@@ -624,9 +665,8 @@ public class DiscoveryServiceImpl implements DiscoveryService {
             return false;
         }
         try {
-            if (!createRegistryClient(discoveryProcessor, discoveryDO)) {
-                return true;
-            }
+            discoveryProcessor.createDiscovery(discoveryDO);
+            discoveryProcessor.setRecoveryListener(discoveryId, () -> syncRetryer.retryNow(discoveryId));
             forEachSelector(discoveryDO, discoveryProcessor::createProxySelector);
         } finally {
             lock.unlock();
@@ -635,21 +675,6 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         forEachSelector(discoveryDO, (discoveryHandlerDTO, proxySelectorDTO) ->
                 retryTransaction.executeWithoutResult(status -> discoveryProcessor.fetchAll(discoveryHandlerDTO, proxySelectorDTO)));
         return true;
-    }
-
-    private boolean createRegistryClient(final DiscoveryProcessor discoveryProcessor, final DiscoveryDO discoveryDO) {
-        try {
-            discoveryProcessor.createDiscovery(discoveryDO);
-            discoveryProcessor.setRecoveryListener(discoveryDO.getId(), () -> syncRetryer.retryNow(discoveryDO.getId()));
-            return true;
-        } catch (ShenyuException e) {
-            if (DiscoveryMode.EUREKA.name().equalsIgnoreCase(discoveryDO.getDiscoveryType())) {
-                // The non-singleton Eureka client was closed on initialization failure.
-                throw e;
-            }
-            LOG.error("shenyu discovery {} cannot create its registry client, stop retrying", discoveryDO.getId(), e);
-            return false;
-        }
     }
 
     @Override

@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 public class CustomDiscoveryUpstreamParserTest {
 
@@ -42,7 +43,7 @@ public class CustomDiscoveryUpstreamParserTest {
 
     @Test
     void testParseValue() {
-        final String jsonString = "{\"protocol\":\"tcp\",\"url\":\"127.0.0.1:8188\",\"status\":1,\"weight\":1}";
+        final String jsonString = "{\"protocol\":\"tcp\",\"url\":\"127.0.0.1:8188\",\"host\":\"other\",\"port\":8081,\"status\":1,\"weight\":1}";
         final List<DiscoveryUpstreamData> expectDiscoveryUpstreamData = new ArrayList<>();
         DiscoveryUpstreamData discoveryUpstreamData = new DiscoveryUpstreamData();
         discoveryUpstreamData.setUrl("127.0.0.1:8188");
@@ -53,5 +54,17 @@ public class CustomDiscoveryUpstreamParserTest {
         List<DiscoveryUpstreamData> actualDiscoveryUpstreamData = customDiscoveryUpstreamParser.parseValue(jsonString);
         assertEquals(expectDiscoveryUpstreamData, actualDiscoveryUpstreamData);
 
+    }
+
+    @Test
+    void testMappedUrlTakesPrecedenceOverInstanceAddress() {
+        CustomDiscoveryUpstreamParser parser = new CustomDiscoveryUpstreamParser(Map.of("address", "url"));
+        assertEquals("custom:8188", parser.parseValue("{\"address\":\"custom:8188\",\"host\":\"other\",\"port\":8081}").get(0).getUrl());
+    }
+
+    @Test
+    void testInvalidInstanceAddressIsNotDerived() {
+        assertNull(customDiscoveryUpstreamParser.parseValue("{\"host\":\"localhost\",\"port\":\"invalid\"}").get(0).getUrl());
+        assertNull(customDiscoveryUpstreamParser.parseValue("{\"host\":null,\"port\":8081}").get(0).getUrl());
     }
 }
