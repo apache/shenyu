@@ -17,11 +17,20 @@
 
 package org.apache.shenyu.admin.discovery;
 
+import org.apache.shenyu.admin.mapper.DiscoveryHandlerMapper;
+import org.apache.shenyu.admin.mapper.DiscoveryMapper;
+import org.apache.shenyu.admin.mapper.DiscoveryRelMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryUpstreamMapper;
+import org.apache.shenyu.admin.mapper.PluginMapper;
+import org.apache.shenyu.admin.mapper.ProxySelectorMapper;
+import org.apache.shenyu.admin.mapper.SelectorMapper;
 import org.apache.shenyu.admin.model.dto.DiscoveryHandlerDTO;
 import org.apache.shenyu.admin.model.dto.ProxySelectorDTO;
 import org.apache.shenyu.admin.model.entity.DiscoveryDO;
+import org.apache.shenyu.admin.model.entity.DiscoveryHandlerDO;
+import org.apache.shenyu.admin.model.entity.SelectorDO;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
+import org.apache.shenyu.admin.service.impl.DiscoveryServiceImpl;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository;
 import org.apache.shenyu.registry.api.entity.InstanceEntity;
@@ -32,8 +41,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -43,11 +54,15 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -80,6 +95,7 @@ class PersistedDiscoverySubscriptionLifecycleTest {
     void setUp() {
         processor = new DefaultDiscoveryProcessor(upstreamMapper, mock(RegistrationFencingGuard.class));
         processor.setApplicationEventPublisher(eventPublisher);
+        processor.start();
     }
 
     @AfterEach
@@ -196,9 +212,56 @@ class PersistedDiscoverySubscriptionLifecycleTest {
         processor.start();
         processor.createDiscovery(discovery());
         processor.createProxySelector(handler(SERVICE), selector("sel-1"));
+        clearInvocations(upstreamMapper, eventPublisher);
 
         retired.getValue().onEvent(SERVICE, "{\"url\":\"127.0.0.1:8082\",\"weight\":50,\"status\":0}", ChangedEventListener.Event.ADDED);
-        verify(upstreamMapper, never()).insert(any());
+        verifyNoInteractions(upstreamMapper);
+        verifyNoInteractions(eventPublisher);
+    }
+
+    /**
+     * A callback from the retired term returns without waiting for the registry client to close.
+     */
+    @Test
+    void theFirstTermCallbackDoesNotWaitForCloseOrPublish() throws Exception {
+        ShenyuInstanceRegisterRepository repository = mock(ShenyuInstanceRegisterRepository.class);
+        CountDownLatch closeStarted = new CountDownLatch(1);
+        CountDownLatch closeMayFinish = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            closeStarted.countDown();
+            assertTrue(closeMayFinish.await(5, TimeUnit.SECONDS));
+            return null;
+        }).when(repository).close();
+        repositoryLoader.stubRepositories("nacos", repository);
+        processor.createDiscovery(discovery());
+        processor.createProxySelector(handler(SERVICE), selector("sel-1"));
+        ArgumentCaptor<ChangedEventListener> firstTerm = ArgumentCaptor.forClass(ChangedEventListener.class);
+        verify(repository).watchInstances(eq(SERVICE), firstTerm.capture());
+
+        firstTerm.getValue().onEvent(SERVICE, "{\"url\":\"127.0.0.1:8082\",\"weight\":50,\"status\":0}", ChangedEventListener.Event.ADDED);
+        verify(upstreamMapper).insert(any());
+        verify(eventPublisher, atLeastOnce()).publishEvent(any());
+        clearInvocations(upstreamMapper, eventPublisher);
+
+        verifyConcurrentOperationsDuringClose(firstTerm.getValue(), closeStarted, closeMayFinish);
+        verifyNoInteractions(upstreamMapper);
+        verifyNoInteractions(eventPublisher);
+    }
+
+    private void verifyConcurrentOperationsDuringClose(final ChangedEventListener callback, final CountDownLatch closeStarted,
+                                                        final CountDownLatch closeMayFinish) throws Exception {
+        final CompletableFuture<Void> demotion = CompletableFuture.runAsync(processor::stop);
+        try {
+            assertTrue(closeStarted.await(5, TimeUnit.SECONDS));
+            assertFalse(processor.isActive());
+            CompletableFuture.runAsync(() -> callback.onEvent(SERVICE, "{\"url\":\"127.0.0.1:8083\",\"weight\":50,\"status\":0}",
+                    ChangedEventListener.Event.ADDED)).get(2, TimeUnit.SECONDS);
+            CompletableFuture.runAsync(() -> processor.createProxySelector(handler(SERVICE), selector("sel-2"))).get(2, TimeUnit.SECONDS);
+            assertFalse(demotion.isDone());
+        } finally {
+            closeMayFinish.countDown();
+            demotion.get(5, TimeUnit.SECONDS);
+        }
     }
 
     /**
@@ -238,24 +301,30 @@ class PersistedDiscoverySubscriptionLifecycleTest {
         CountDownLatch callbackMayFinish = new CountDownLatch(1);
         AtomicBoolean callbackFinished = new AtomicBoolean();
         doAnswerOnInsert(callbackStarted, callbackMayFinish, callbackFinished);
+        doAnswer(invocation -> {
+            assertTrue(callbackFinished.get(), "registry close must wait for the running callback");
+            return null;
+        }).when(repository).close();
 
-        Thread callback = new Thread(() -> current.getValue()
+        final CompletableFuture<Void> callback = CompletableFuture.runAsync(() -> current.getValue()
                 .onEvent(SERVICE, "{\"url\":\"127.0.0.1:8082\",\"weight\":50,\"status\":0}", ChangedEventListener.Event.ADDED));
-        callback.start();
         assertTrue(callbackStarted.await(5, TimeUnit.SECONDS));
-        final CountDownLatch demotionFinished = new CountDownLatch(1);
-        Thread demotion = new Thread(() -> {
+        final CountDownLatch demotionStarted = new CountDownLatch(1);
+        final CompletableFuture<Void> demotion = CompletableFuture.runAsync(() -> {
+            demotionStarted.countDown();
             processor.stop();
-            demotionFinished.countDown();
         });
-        demotion.start();
-
-        assertFalse(demotionFinished.await(300, TimeUnit.MILLISECONDS),
-                "the demotion must wait for the callback that is running");
-        callbackMayFinish.countDown();
-        assertTrue(demotionFinished.await(5, TimeUnit.SECONDS));
-        callback.join(5000);
-        assertTrue(callbackFinished.get());
+        try {
+            assertTrue(demotionStarted.await(5, TimeUnit.SECONDS));
+            assertFalse(demotion.isDone());
+            verify(repository, never()).close();
+        } finally {
+            callbackMayFinish.countDown();
+            callback.get(5, TimeUnit.SECONDS);
+            demotion.get(5, TimeUnit.SECONDS);
+        }
+        verify(repository).close();
+        assertFalse(processor.isActive());
     }
 
     /**
@@ -274,6 +343,61 @@ class PersistedDiscoverySubscriptionLifecycleTest {
         assertEquals(0, processor.watchCount());
     }
 
+    @Test
+    void namespaceSyncOnStandbyDoesNotInitializeOrSubscribe() {
+        RegistrationFencingGuard guard = mock(RegistrationFencingGuard.class);
+        processor = new DefaultDiscoveryProcessor(upstreamMapper, guard);
+        processor.setApplicationEventPublisher(eventPublisher);
+        ShenyuInstanceRegisterRepository repository = mock(ShenyuInstanceRegisterRepository.class);
+        repositoryLoader.stubRepositories("nacos", repository);
+
+        DiscoveryServiceImpl service = discoveryService();
+        try {
+            service.syncDataByNamespaceId("payments");
+            verifyNoInteractions(repository, upstreamMapper, eventPublisher, guard);
+            assertFalse(processor.isActive());
+        } finally {
+            service.close();
+        }
+    }
+
+    @Test
+    void stopEurekaDiscoveryClosesTheDefaultProcessorAndRejectsLaterSync() {
+        ShenyuInstanceRegisterRepository repository = mock(ShenyuInstanceRegisterRepository.class);
+        repositoryLoader.stubRepositories("nacos", repository);
+        DiscoveryServiceImpl service = discoveryService();
+        try {
+            processor.stop();
+            service.startEurekaDiscovery(false);
+            assertTrue(processor.isActive());
+            service.syncDataByNamespaceId("payments");
+            verify(repository).watchInstances(eq(SERVICE), any());
+
+            service.stopEurekaDiscovery();
+            verify(repository).close();
+            assertFalse(processor.isActive());
+            clearInvocations(repository);
+            service.syncDataByNamespaceId("payments");
+            verifyNoInteractions(repository);
+        } finally {
+            service.close();
+        }
+    }
+
+    private DiscoveryServiceImpl discoveryService() {
+        DiscoveryMapper discoveries = mock(DiscoveryMapper.class);
+        when(discoveries.selectAllByNamespaceId("payments")).thenReturn(List.of(discovery()));
+        SelectorMapper selectors = mock(SelectorMapper.class);
+        when(selectors.selectByDiscoveryId(DISCOVERY_ID)).thenReturn(List.of(
+                SelectorDO.builder().id("sel-1").selectorName(SERVICE).namespaceId("payments").build()));
+        DiscoveryHandlerMapper handlers = mock(DiscoveryHandlerMapper.class);
+        when(handlers.selectBySelectorId("sel-1")).thenReturn(DiscoveryHandlerDO.builder()
+                .id("handler-1").discoveryId(DISCOVERY_ID).listenerNode(SERVICE).handler("{}").build());
+        DiscoveryProcessorHolder holder = new DiscoveryProcessorHolder(processor, mock(DiscoveryProcessor.class), mock(APDiscoveryProcessor.class));
+        return new DiscoveryServiceImpl(discoveries, mock(ProxySelectorMapper.class), mock(DiscoveryRelMapper.class), handlers, selectors,
+                holder, mock(RegistrationFencingGuard.class), mock(PlatformTransactionManager.class), mock(PluginMapper.class), upstreamMapper);
+    }
+
     /**
      * The demotion releases the registry client and the callbacks.
      */
@@ -288,18 +412,15 @@ class PersistedDiscoverySubscriptionLifecycleTest {
         processor.stop();
 
         verify(repository).close();
+        assertFalse(processor.isActive());
         assertEquals(0, processor.watchCount());
     }
 
     private void doAnswerOnInsert(final CountDownLatch callbackStarted, final CountDownLatch callbackMayFinish,
                                    final AtomicBoolean callbackFinished) {
-        org.mockito.Mockito.doAnswer(invocation -> {
+        doAnswer(invocation -> {
             callbackStarted.countDown();
-            try {
-                callbackMayFinish.await(5, TimeUnit.SECONDS);
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-            }
+            assertTrue(callbackMayFinish.await(5, TimeUnit.SECONDS));
             callbackFinished.set(true);
             return 1;
         }).when(upstreamMapper).insert(any());

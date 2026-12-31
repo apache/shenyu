@@ -25,6 +25,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.slf4j.Logger;
@@ -75,7 +76,27 @@ public class CustomDiscoveryUpstreamParser implements JsonDeserializer<Discovery
                 afterJson.add(key, elementEntry.getValue());
             }
         }
-        return GsonUtils.getInstance().fromJson(afterJson, DiscoveryUpstreamData.class);
+        DiscoveryUpstreamData upstream = GsonUtils.getInstance().fromJson(afterJson, DiscoveryUpstreamData.class);
+        if (StringUtils.isBlank(upstream.getUrl())) {
+            // InstanceEntity payloads carry host and port instead of an explicit upstream URL.
+            setInstanceAddress(upstream, asJsonObject);
+        }
+        return upstream;
+    }
+
+    private void setInstanceAddress(final DiscoveryUpstreamData upstream, final JsonObject instance) {
+        JsonElement host = instance.get("host");
+        JsonElement port = instance.get("port");
+        if (Objects.isNull(host) || !host.isJsonPrimitive() || !host.getAsJsonPrimitive().isString() || StringUtils.isBlank(host.getAsString())) {
+            return;
+        }
+        if (Objects.isNull(port) || !port.isJsonPrimitive()) {
+            return;
+        }
+        int portNumber = NumberUtils.toInt(port.getAsString());
+        if (portNumber > 0) {
+            upstream.setUrl(host.getAsString() + ":" + portNumber);
+        }
     }
 
     @Override
@@ -85,15 +106,7 @@ public class CustomDiscoveryUpstreamParser implements JsonDeserializer<Discovery
         }
         GsonBuilder gsonBuilder = new GsonBuilder().registerTypeAdapter(DiscoveryUpstreamData.class, this);
         Gson gson = gsonBuilder.create();
-        final DiscoveryUpstreamData upstream = gson.fromJson(jsonString, DiscoveryUpstreamData.class);
-        if (Objects.nonNull(upstream) && StringUtils.isBlank(upstream.getUrl())) {
-            // A registry that stores the instance itself has no url in its value.
-            final JsonObject instance = GsonUtils.getInstance().fromJson(jsonString, JsonObject.class);
-            if (Objects.nonNull(instance) && instance.has("host") && instance.has("port")) {
-                upstream.setUrl(instance.get("host").getAsString() + ":" + instance.get("port").getAsInt());
-            }
-        }
-        return Collections.singletonList(upstream);
+        return Collections.singletonList(gson.fromJson(jsonString, DiscoveryUpstreamData.class));
     }
 
 }

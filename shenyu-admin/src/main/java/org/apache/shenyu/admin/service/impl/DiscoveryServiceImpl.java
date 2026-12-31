@@ -665,9 +665,8 @@ public class DiscoveryServiceImpl implements DiscoveryService {
             return false;
         }
         try {
-            if (!createRegistryClient(discoveryProcessor, discoveryDO)) {
-                return true;
-            }
+            discoveryProcessor.createDiscovery(discoveryDO);
+            discoveryProcessor.setRecoveryListener(discoveryId, () -> syncRetryer.retryNow(discoveryId));
             forEachSelector(discoveryDO, discoveryProcessor::createProxySelector);
         } finally {
             lock.unlock();
@@ -676,21 +675,6 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         forEachSelector(discoveryDO, (discoveryHandlerDTO, proxySelectorDTO) ->
                 retryTransaction.executeWithoutResult(status -> discoveryProcessor.fetchAll(discoveryHandlerDTO, proxySelectorDTO)));
         return true;
-    }
-
-    private boolean createRegistryClient(final DiscoveryProcessor discoveryProcessor, final DiscoveryDO discoveryDO) {
-        try {
-            discoveryProcessor.createDiscovery(discoveryDO);
-            discoveryProcessor.setRecoveryListener(discoveryDO.getId(), () -> syncRetryer.retryNow(discoveryDO.getId()));
-            return true;
-        } catch (ShenyuException e) {
-            if (DiscoveryMode.EUREKA.name().equalsIgnoreCase(discoveryDO.getDiscoveryType())) {
-                // The non-singleton Eureka client was closed on initialization failure.
-                throw e;
-            }
-            LOG.error("shenyu discovery {} cannot create its registry client, stop retrying", discoveryDO.getId(), e);
-            return false;
-        }
     }
 
     @Override

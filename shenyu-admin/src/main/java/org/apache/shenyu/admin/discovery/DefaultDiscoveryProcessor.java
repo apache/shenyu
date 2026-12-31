@@ -31,7 +31,7 @@ public class DefaultDiscoveryProcessor extends AbstractDiscoveryProcessor {
      * @param discoveryUpstreamMapper discoveryUpstreamMapper
      */
     public DefaultDiscoveryProcessor(final DiscoveryUpstreamMapper discoveryUpstreamMapper) {
-        super(discoveryUpstreamMapper);
+        this(discoveryUpstreamMapper, null);
     }
 
     /**
@@ -42,7 +42,7 @@ public class DefaultDiscoveryProcessor extends AbstractDiscoveryProcessor {
      */
     public DefaultDiscoveryProcessor(final DiscoveryUpstreamMapper discoveryUpstreamMapper,
                                      final RegistrationFencingGuard registrationFencingGuard) {
-        super(discoveryUpstreamMapper, registrationFencingGuard);
+        super(discoveryUpstreamMapper, registrationFencingGuard, false);
     }
 
 }

@@ -148,14 +148,22 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
     /**
      * Stop accepting new registrations and retire the current watches.
      */
-    public synchronized void stop() {
-        active = false;
-        lifecycle.writeLock().lock();
-        try {
-            closeRepositories();
-        } finally {
-            lifecycle.writeLock().unlock();
+    public void stop() {
+        final Set<ShenyuInstanceRegisterRepository> repositories;
+        synchronized (this) {
+            lifecycle.writeLock().lock();
+            try {
+                active = false;
+                repositories = new HashSet<>(discoveryServiceCache.values());
+                discoveryServiceCache.clear();
+                dataChangedEventListenerCache.clear();
+                dataChangedEventListenerMap.clear();
+            } finally {
+                lifecycle.writeLock().unlock();
+            }
         }
+        // A client may wait for its dispatcher to finish a callback as part of close.
+        closeRepositories(repositories);
     }
 
     /**
@@ -210,14 +218,7 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
         }
     }
 
-    /**
-     * Retire all local registrations without deleting persisted selectors.
-     */
-    protected void closeRepositories() {
-        final Set<ShenyuInstanceRegisterRepository> repositories = new HashSet<>(discoveryServiceCache.values());
-        discoveryServiceCache.clear();
-        dataChangedEventListenerCache.clear();
-        dataChangedEventListenerMap.clear();
+    private void closeRepositories(final Set<ShenyuInstanceRegisterRepository> repositories) {
         for (ShenyuInstanceRegisterRepository repository : repositories) {
             try {
                 repository.close();
@@ -253,8 +254,12 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
      */
     @Override
     public synchronized void removeDiscovery(final DiscoveryDO discoveryDO) {
-        getCacheKey(discoveryDO.getId()).forEach(key -> removeChangedEventListener(discoveryDO.getId(), key));
-        ShenyuInstanceRegisterRepository shenyuDiscoveryService = discoveryServiceCache.remove(discoveryDO.getId());
+        final String discoveryId = discoveryDO.getId();
+        final Set<String> keys = dataChangedEventListenerCache.remove(discoveryId);
+        if (Objects.nonNull(keys)) {
+            keys.forEach(key -> removeChangedEventListener(discoveryId, key));
+        }
+        ShenyuInstanceRegisterRepository shenyuDiscoveryService = discoveryServiceCache.remove(discoveryId);
         if (Objects.isNull(shenyuDiscoveryService)) {
             return;
         }
@@ -271,22 +276,20 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
      */
     @Override
     public synchronized void removeProxySelector(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {
-        removeChangedEventListener(discoveryHandlerDTO.getDiscoveryId(), buildProxySelectorKey(discoveryHandlerDTO.getListenerNode()));
-        ShenyuInstanceRegisterRepository shenyuDiscoveryService = discoveryServiceCache.get(discoveryHandlerDTO.getDiscoveryId());
-        String key = buildProxySelectorKey(discoveryHandlerDTO.getListenerNode());
-        Optional.ofNullable(dataChangedEventListenerCache.get(discoveryHandlerDTO.getDiscoveryId())).ifPresent(cacheKey -> {
+        final String discoveryId = discoveryHandlerDTO.getDiscoveryId();
+        final String key = buildProxySelectorKey(discoveryHandlerDTO.getListenerNode());
+        removeChangedEventListener(discoveryId, key);
+        Optional.ofNullable(dataChangedEventListenerCache.get(discoveryId)).ifPresent(cacheKey -> {
             cacheKey.remove(key);
             if (cacheKey.isEmpty()) {
-                // converge the map instead of leaving an empty tombstone set behind forever
-                dataChangedEventListenerCache.remove(discoveryHandlerDTO.getDiscoveryId());
+                dataChangedEventListenerCache.remove(discoveryId);
             }
-            // removeDiscovery drops the service entry but leaves the listener-cache key behind;
-            // with the service already closed there is nothing to unwatch, but the delete event must still fire
-            Optional.ofNullable(shenyuDiscoveryService).ifPresent(service -> service.unWatchInstances(key));
-            DataChangedEvent dataChangedEvent = new DataChangedEvent(ConfigGroupEnum.PROXY_SELECTOR, DataEventTypeEnum.DELETE,
-                    Collections.singletonList(DiscoveryTransfer.INSTANCE.mapToData(proxySelectorDTO)));
-            eventPublisher.publishEvent(dataChangedEvent);
+            Optional.ofNullable(discoveryServiceCache.get(discoveryId)).ifPresent(service -> service.unWatchInstances(key));
         });
+        // Other nodes still need the delete even if this processor no longer holds the watch.
+        DataChangedEvent dataChangedEvent = new DataChangedEvent(ConfigGroupEnum.PROXY_SELECTOR, DataEventTypeEnum.DELETE,
+                Collections.singletonList(DiscoveryTransfer.INSTANCE.mapToData(proxySelectorDTO)));
+        eventPublisher.publishEvent(dataChangedEvent);
     }
 
     @Override
@@ -315,20 +318,12 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
 
     @Override
     public void fetchAll(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {
-        if (Objects.nonNull(registrationFencingGuard)) {
-            registrationFencingGuard.assertSelectorWriteAllowed(proxySelectorDTO.getId());
-        }
-        refreshUpstreams(discoveryHandlerDTO, proxySelectorDTO);
-    }
-
-    /**
-     * Read and reconcile a selector after checking its write guard.
-     *
-     * @param discoveryHandlerDTO discovery binding
-     * @param proxySelectorDTO selector
-     */
-    protected void refreshUpstreams(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {
-        whileActive(() -> refreshUpstreamsInternal(discoveryHandlerDTO, proxySelectorDTO));
+        whileActive(() -> {
+            if (Objects.nonNull(registrationFencingGuard)) {
+                registrationFencingGuard.assertSelectorWriteAllowed(proxySelectorDTO.getId());
+            }
+            refreshUpstreamsInternal(discoveryHandlerDTO, proxySelectorDTO);
+        });
     }
 
     private void refreshUpstreamsInternal(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {

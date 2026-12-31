@@ -20,6 +20,7 @@ package org.apache.shenyu.registry.etcd;
 import com.google.common.collect.ArrayListMultimap;
 import com.google.common.collect.Multimap;
 import io.etcd.jetcd.Client;
+import io.etcd.jetcd.KeyValue;
 import io.etcd.jetcd.Watch;
 import io.etcd.jetcd.watch.WatchEvent;
 import org.apache.shenyu.common.constant.Constants;
@@ -120,9 +121,10 @@ public class EtcdInstanceRegisterRepository implements ShenyuInstanceRegisterRep
                             LOGGER.info("watch key {} updated, value is {}", watchKey, value);
                             continue;
                         case DELETE:
-                            // A delete tombstone has the key but not the instance payload.
-                            if (Objects.nonNull(event.getPrevKV())) {
-                                value = event.getPrevKV().getValue().toString(UTF_8);
+                            // jetcd wraps an omitted prev_kv as a KeyValue with an empty key.
+                            KeyValue previous = event.getPrevKV();
+                            if (Objects.nonNull(previous) && !previous.getKey().isEmpty()) {
+                                value = previous.getValue().toString(UTF_8);
                             }
                             listener.onEvent(path, value, ChangedEventListener.Event.DELETED);
                             LOGGER.info("watch key {} deleted, key is {}", watchKey, path);

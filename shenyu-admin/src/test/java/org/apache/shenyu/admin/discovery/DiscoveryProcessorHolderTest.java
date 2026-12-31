@@ -25,7 +25,9 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @ExtendWith(MockitoExtension.class)
 public class DiscoveryProcessorHolderTest {
@@ -60,5 +62,16 @@ public class DiscoveryProcessorHolderTest {
 
         // Testing unsupported modes
         assertThrows(NotImplementedException.class, () -> processorHolder.chooseProcessor("UNKNOWN_MODE"));
+    }
+
+    @Test
+    void restoresOnlySupportedRegistryModes() {
+        assertTrue(DiscoveryProcessorHolder.isRestorable("eureka"));
+        assertTrue(DiscoveryProcessorHolder.isRestorable("NACOS"));
+        assertTrue(DiscoveryProcessorHolder.isRestorable("zookeeper"));
+        assertTrue(DiscoveryProcessorHolder.isRestorable("etcd"));
+        assertFalse(DiscoveryProcessorHolder.isRestorable("local"));
+        assertFalse(DiscoveryProcessorHolder.isRestorable(null));
+        assertFalse(DiscoveryProcessorHolder.isRestorable("UNKNOWN_MODE"));
     }
 }

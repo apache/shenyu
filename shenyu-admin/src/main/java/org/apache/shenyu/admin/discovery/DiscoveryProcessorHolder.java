@@ -64,7 +64,10 @@ public class DiscoveryProcessorHolder {
      * @return whether the mode can be restored after a restart
      */
     public static boolean isRestorable(final String mode) {
-        return !DiscoveryMode.LOCAL.name().equalsIgnoreCase(mode);
+        return DiscoveryMode.EUREKA.name().equalsIgnoreCase(mode)
+                || DiscoveryMode.NACOS.name().equalsIgnoreCase(mode)
+                || DiscoveryMode.ZOOKEEPER.name().equalsIgnoreCase(mode)
+                || DiscoveryMode.ETCD.name().equalsIgnoreCase(mode);
     }
 
     /**

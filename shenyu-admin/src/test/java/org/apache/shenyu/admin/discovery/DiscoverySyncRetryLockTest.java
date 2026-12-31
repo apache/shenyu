@@ -33,6 +33,8 @@ import org.apache.shenyu.common.exception.ShenyuException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.stubbing.Answer;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -92,7 +94,7 @@ class DiscoverySyncRetryLockTest {
         DiscoveryHandlerMapper handlerMapper = mock(DiscoveryHandlerMapper.class);
         when(handlerMapper.selectBySelectorId("selector-id")).thenReturn(DiscoveryHandlerDO.builder().id("handler-id").discoveryId("discovery-id").build());
         DiscoveryProcessorHolder holder = mock(DiscoveryProcessorHolder.class);
-        when(holder.chooseProcessor("etcd")).thenReturn(processor);
+        when(holder.chooseProcessor(any())).thenReturn(processor);
         service = new DiscoveryServiceImpl(discoveryMapper, mock(ProxySelectorMapper.class), mock(DiscoveryRelMapper.class),
                 handlerMapper, selectorMapper, holder, mock(RegistrationFencingGuard.class), mock(PlatformTransactionManager.class),
                 mock(PluginMapper.class), mock(DiscoveryUpstreamMapper.class));
@@ -105,14 +107,22 @@ class DiscoverySyncRetryLockTest {
         service.close();
     }
 
-    @Test
-    void testRegistryClientIsNotCreatedRepeatedly() {
-        doThrow(new ShenyuException("etcd is down")).when(processor).createDiscovery(discovery);
+    @ParameterizedTest
+    @ValueSource(strings = {"nacos", "zookeeper", "etcd"})
+    void testRegistryClientInitializationRecoversAfterFailedRetry(final String registry) {
+        discovery.setDiscoveryType(registry);
+        doThrow(new ShenyuException("registry is down")).doThrow(new ShenyuException("registry is still down"))
+                .doNothing().when(processor).createDiscovery(discovery);
         failSynchronization();
-        retryer.retry();
         retryer.retry();
         verify(processor, times(2)).createDiscovery(discovery);
         verify(processor, never()).createProxySelector(any(), any());
+
+        retryer.retry();
+        retryer.retry();
+        verify(processor, times(3)).createDiscovery(discovery);
+        verify(processor).createProxySelector(any(), any());
+        verify(processor).fetchAll(any(), any());
     }
 
     @Test

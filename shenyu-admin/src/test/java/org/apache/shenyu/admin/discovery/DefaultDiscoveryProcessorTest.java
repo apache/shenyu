@@ -29,6 +29,7 @@ import org.apache.shenyu.admin.model.entity.DiscoveryDO;
 import org.apache.shenyu.admin.model.entity.DiscoveryUpstreamDO;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
+import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.infra.zookeeper.client.ZookeeperClient;
@@ -52,6 +53,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.lang.reflect.Field;
 import java.net.URI;
@@ -69,7 +71,6 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -105,6 +106,7 @@ public class DefaultDiscoveryProcessorTest {
 
     @BeforeEach
     public void testCreateDiscovery() {
+        defaultDiscoveryProcessor.start();
         defaultDiscoveryProcessor.setApplicationEventPublisher(eventPublisher);
         DiscoveryDO discoveryDO = new DiscoveryDO();
         final String id = "id";
@@ -492,28 +494,30 @@ public class DefaultDiscoveryProcessorTest {
     @Test
     @SuppressWarnings("unchecked")
     public void testRemoveProxySelectorAfterDiscoveryRemoved() throws NoSuchFieldException, IllegalAccessException {
-        defaultDiscoveryProcessor.setApplicationEventPublisher(eventPublisher);
-        // simulate removeDiscovery: it drops only the discoveryServiceCache entry and leaves the
-        // listener-cache key registered by createProxySelector behind
-        final Field serviceCacheField = defaultDiscoveryProcessor.getClass().getSuperclass().getDeclaredField("discoveryServiceCache");
-        serviceCacheField.setAccessible(true);
-        Map<String, ShenyuInstanceRegisterRepository> serviceCache = (Map<String, ShenyuInstanceRegisterRepository>) serviceCacheField.get(defaultDiscoveryProcessor);
-        serviceCache.remove("id");
-        final Field listenerCacheField = defaultDiscoveryProcessor.getClass().getSuperclass().getDeclaredField("dataChangedEventListenerCache");
-        listenerCacheField.setAccessible(true);
-        Map<String, Set<String>> listenerCache = (Map<String, Set<String>>) listenerCacheField.get(defaultDiscoveryProcessor);
-        listenerCache.put("id", new HashSet<>(Collections.singleton("/shenyu/discovery")));
-
-        doNothing().when(eventPublisher).publishEvent(any(DataChangedEvent.class));
+        final String node = "/shenyu/discovery";
         DiscoveryHandlerDTO discoveryHandlerDTO = new DiscoveryHandlerDTO();
         discoveryHandlerDTO.setDiscoveryId("id");
-        discoveryHandlerDTO.setListenerNode("/shenyu/discovery");
-        defaultDiscoveryProcessor.removeProxySelector(discoveryHandlerDTO, new ProxySelectorDTO());
-        verify(eventPublisher).publishEvent(any(DataChangedEvent.class));
-        // the emptied set must not linger as a tombstone entry
+        discoveryHandlerDTO.setListenerNode(node);
+        discoveryHandlerDTO.setHandler("{}");
+        final ProxySelectorDTO selector = new ProxySelectorDTO();
+        defaultDiscoveryProcessor.createProxySelector(discoveryHandlerDTO, selector);
+        clearInvocations(eventPublisher);
+
+        DiscoveryDO discoveryDO = new DiscoveryDO();
+        discoveryDO.setId("id");
+        defaultDiscoveryProcessor.removeDiscovery(discoveryDO);
+
+        final Field listenerCacheField = AbstractDiscoveryProcessor.class.getDeclaredField("dataChangedEventListenerCache");
+        listenerCacheField.setAccessible(true);
+        Map<String, Set<String>> listenerCache = (Map<String, Set<String>>) listenerCacheField.get(defaultDiscoveryProcessor);
         assertTrue(listenerCache.isEmpty());
-        // and re-registering the selector must get a usable set again instead of an NPE
-        assertFalse(defaultDiscoveryProcessor.getCacheKey("id").contains("/shenyu/discovery"));
+        assertEquals(0, defaultDiscoveryProcessor.watchCount());
+        defaultDiscoveryProcessor.removeProxySelector(discoveryHandlerDTO, selector);
+        final ArgumentCaptor<DataChangedEvent> event = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher).publishEvent(event.capture());
+        assertEquals(DataEventTypeEnum.DELETE, ReflectionTestUtils.getField(event.getValue(), "eventType"));
+        verify(shenyuDiscoveryService, never()).unWatchInstances(node);
+        assertTrue(listenerCache.isEmpty());
     }
 
 }
