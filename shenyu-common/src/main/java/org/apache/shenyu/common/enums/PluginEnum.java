@@ -121,7 +121,14 @@ public enum PluginEnum {
     REWRITE(90, 0, "rewrite"),
 
     /**
-     * Internal post-rewrite WAF check plugin enum.
+     * Post rewrite WAF plugin enum.
+     * Re-checks the rewritten URI against the WAF rules after {@link #REWRITE}, and reuses the WAF
+     * plugin's data, selectors and rules.
+     * It is not configured or persisted separately and only executes when a rewritten raw path is
+     * available.
+     * The code is only the default order; at runtime it follows the current sort of
+     * {@link #REWRITE} through {@code ShenyuPlugin#sortAfter()}, and runs before
+     * {@link #REQUEST} through {@code ShenyuPlugin#sortBefore()}.
      */
     POST_REWRITE_WAF(REWRITE.code + 1, 0, "postRewriteWaf"),
 
@@ -139,7 +146,28 @@ public enum PluginEnum {
      * Redirect plugin enum.
      */
     REDIRECT(110, 0, "redirect"),
-    
+
+    /**
+     * Post redirect WAF plugin enum.
+     * Re-checks the root-path redirect target against the WAF rules after {@link #REDIRECT}, and
+     * reuses the WAF plugin's data, selectors and rules.
+     * It is not configured or persisted separately and only executes when the redirect plugin
+     * stashed a root-path redirect handle.
+     * The code is only the default order; at runtime it follows the current sort of
+     * {@link #REDIRECT} through {@code ShenyuPlugin#sortAfter()}, and runs before
+     * {@link #REDIRECT_DISPATCHER} through {@code ShenyuPlugin#sortBefore()}.
+     */
+    POST_REDIRECT_WAF(REDIRECT.code + 1, 0, "postRedirectWaf"),
+
+    /**
+     * Redirect dispatcher plugin enum.
+     * Handles redirect URIs starting with {@code /} after {@link #REDIRECT}, consuming the
+     * matched redirect handle that redirect stored temporarily in the exchange.
+     * It is not configured or persisted separately and only runs after redirect through
+     * {@code ShenyuPlugin#sortAfter()}; the code is only its default order.
+     */
+    REDIRECT_DISPATCHER(POST_REDIRECT_WAF.code + 1, 0, "redirectDispatcher"),
+
     /**
      * Request plugin enum.
      */

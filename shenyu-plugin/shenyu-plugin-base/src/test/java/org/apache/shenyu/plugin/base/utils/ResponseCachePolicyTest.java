@@ -223,7 +223,7 @@ class ResponseCachePolicyTest {
     }
 
     private static Stream<String> wafPluginNames() {
-        return Stream.of(PluginEnum.WAF.getName(), PluginEnum.POST_REWRITE_WAF.getName());
+        return Stream.of(PluginEnum.WAF.getName(), PluginEnum.POST_REWRITE_WAF.getName(), PluginEnum.POST_REDIRECT_WAF.getName());
     }
 
     private static void cachePlugin(final String pluginName, final String role) {

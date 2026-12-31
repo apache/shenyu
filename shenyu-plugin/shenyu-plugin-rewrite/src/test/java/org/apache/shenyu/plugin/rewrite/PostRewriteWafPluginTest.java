@@ -149,6 +149,16 @@ public final class PostRewriteWafPluginTest {
     }
 
     @Test
+    public void testSetOrderUpdatesOrder() {
+        int resolvedOrder = PluginEnum.REWRITE.getCode() + 60;
+
+        int previous = postRewriteWafPlugin.setOrder(resolvedOrder);
+
+        assertEquals(PluginEnum.POST_REWRITE_WAF.getCode(), previous);
+        assertEquals(resolvedOrder, postRewriteWafPlugin.getOrder());
+    }
+
+    @Test
     public void testSortAnchors() {
         assertEquals(Set.of(PluginEnum.REWRITE.getName()), postRewriteWafPlugin.sortAfter());
         assertEquals(Set.of(PluginEnum.REQUEST.getName(), PluginEnum.HYSTRIX.getName(), PluginEnum.SENTINEL.getName(),
