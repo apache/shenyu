@@ -110,8 +110,12 @@ public class ShenyuLoaderService implements DisposableBean {
             if (Objects.isNull(uploadedJarResource)) {
                 ExtPluginLoadResult loadResult = ShenyuExtPathPluginJarLoader.loadExtendPlugins(shenyuConfig.getExtPlugin().getPath(), this::unloadPlugins);
                 for (PluginJarParser.PluginJar extPath : loadResult.getPluginJars()) {
-                    LOG.info("shenyu extPlugin find new {} to load", extPath.getAbsolutePath());
-                    singleton.replacePluginClassLoader(extPath, this::loadAndActivatePlugins, this::unloadPlugins);
+                    try {
+                        LOG.info("shenyu extPlugin find new {} to load", extPath.getAbsolutePath());
+                        singleton.replacePluginClassLoader(extPath, this::loadAndActivatePlugins, this::unloadPlugins);
+                    } catch (RuntimeException ex) {
+                        LOG.error("shenyu extPlugin load failed for {}", extPath.getAbsolutePath(), ex);
+                    }
                 }
             } else {
                 PluginJarParser.PluginJar pluginJar = PluginJarParser.parseJar(Base64.getDecoder().decode(uploadedJarResource.getPluginJar()));

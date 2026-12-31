@@ -119,6 +119,41 @@ class ShenyuExtensionLifecycleTest {
         }
     }
 
+    @Test
+    void continuesLoadingLaterExtPluginsAfterActivationFailure() throws IOException {
+        GenericApplicationContext context = new GenericApplicationContext();
+        context.refresh();
+        SpringBeanUtils.getInstance().setApplicationContext(context);
+        ShenyuConfig config = new ShenyuConfig();
+        config.getExtPlugin().setEnabled(false);
+        config.getExtPlugin().setPath(directory.toString());
+        ShenyuWebHandler webHandler = new ShenyuWebHandler(List.of(), null, config);
+        CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(List.of(), config.getSelectorMatchCache(), config.getRuleMatchCache());
+        ShenyuLoaderService service = new ShenyuLoaderService(webHandler, subscriber, config);
+        ShenyuPluginClassLoaderHolder holder = ShenyuPluginClassLoaderHolder.getSingleton();
+        Path replacedJar = directory.resolve("a-plugin.jar");
+        Path healthyJar = directory.resolve("b-healthy.jar");
+        try {
+            writeJar(replacedJar, "1.0", List.of("Existing"), false);
+            service.loadExtOrUploadPlugins(null);
+
+            writeJar(replacedJar, "2.0", List.of("Existing"), true);
+            writeJar(healthyJar, "1.0", List.of("Healthy"), false);
+
+            service.loadExtOrUploadPlugins(null);
+
+            assertTrue(holder.hasPluginClassLoader(replacedJar.toString(), "1.0"));
+            assertFalse(holder.hasPluginClassLoader(replacedJar.toString(), "2.0"));
+            assertTrue(webHandler.getPlugins().stream().anyMatch(plugin -> "Existing".equals(plugin.named())));
+            assertTrue(webHandler.getPlugins().stream().anyMatch(plugin -> "Healthy".equals(plugin.named())));
+            assertTrue(holder.hasPluginClassLoader(healthyJar.toString(), "1.0"));
+        } finally {
+            holder.removePluginClassLoader(replacedJar.toString());
+            holder.removePluginClassLoader(healthyJar.toString());
+            context.close();
+        }
+    }
+
     private void writeJar(final Path path, final String version, final List<String> names, final boolean failActivation) throws IOException {
         try (OutputStream output = Files.newOutputStream(path); JarOutputStream jar = new JarOutputStream(output)) {
             jar.putNextEntry(new JarEntry("META-INF/maven/org.apache.shenyu/plugin/pom.properties"));
