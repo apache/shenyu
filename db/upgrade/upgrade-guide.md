@@ -4,6 +4,31 @@
 
 ## To Shenyu Users
 
+### Upgrading a 2.7.2 database to 2.7.3
+
+Whether you installed 2.7.2 directly or upgraded from 2.7.1, follow these steps.
+
+1. Stop all Admin writers and back up the database.
+2. Run the complete `2.7.2-upgrade-2.7.3-<dialect>.sql` script once. Use the H2
+   script for persistent H2 databases. For Oracle, use a client such as SQL*Plus
+   that executes PL/SQL blocks terminated by a slash on its own line.
+3. After the script succeeds, start the updated Admin. Upgrade all bootstrap
+   instances before or together with Admin so they can read the `logged` field.
+
+The 2.7.2 release schema already includes `selector.logged`, `rule.logged`,
+`dashboard_user.token_version` and the instance identity constraint. The
+migration preserves these columns, their values and the constraint when present.
+Databases upgraded from 2.7.1 receive the missing changes in the same script.
+
+### Plugin sortAfter/sortBefore anchors in 2.7.3
+
+The `2.7.2-upgrade-2.7.3-<dialect>.sql` scripts add nullable `sort_after` and
+`sort_before` VARCHAR(1024) columns to `plugin` and `namespace_plugin_rel`,
+storing JSON arrays of target plugin names. Existing rows receive NULL and keep
+their current `sort` values. A plugin with anchors must use `sort = 0`; a plugin
+with a non-zero `sort` must not configure anchors. Run the migration before
+deploying the updated Admin.
+
 ### Agent Gateway OpenAPI import provenance in 2.7.3
 
 The `2.7.2-upgrade-2.7.3-<dialect>.sql` scripts add the Admin-only
@@ -45,10 +70,9 @@ directly; an existing persistent H2 database requires
 Stop Admin writers and back up `mock_request_record` before applying the
 `2.7.2-upgrade-2.7.3-<dialect>.sql` migration. It changes `header` from
 `VARCHAR(1024)` to TEXT (MySQL/OceanBase/PostgreSQL/openGauss) or CLOB (Oracle),
-preserving existing rows and header contents. Oracle copies the value to a CLOB
-column before replacing the old column because a direct VARCHAR2-to-CLOB type
-change is not supported. Run the complete version migration once, then deploy
-the updated Admin.
+preserving existing rows and header contents. On Oracle, the script keeps
+existing CLOB headers and migrates VARCHAR2 headers by copying their values to
+a new CLOB column before replacing the old column.
 
 The `2.7.2-upgrade-2.7.3-h2.sql` migration includes the persistent-H2 change
 (fresh H2 databases create CLOB directly). The header-specific statement is:
@@ -66,17 +90,14 @@ filters compare the whole value, including content beyond the first 4,000 charac
 
 ### `loged` column renamed to `logged` in 2.7.3
 
-Running the `2.7.2-upgrade-2.7.3-<dialect>.sql` script is mandatory for every
-existing deployment: it renames the misspelled `loged` column to `logged` on
-both the `selector` and `rule` tables, and the new Admin expects `logged`.
-Upgrade order matters — the field is part of the Admin-to-bootstrap sync
-contract. Upgrade all bootstrap instances before, or together with, Admin:
-an Admin emitting `logged` is not understood by older bootstraps. Stop Admin
-instances before running the script, then restart them after it completes.
-Fresh installations create the renamed columns directly.
-The MySQL script uses `ALTER TABLE ... RENAME COLUMN`, which requires
-MySQL 8.0 or later; on MySQL 5.7 apply the same rename with the equivalent
-`ALTER TABLE ... CHANGE COLUMN loged logged ...` syntax instead.
+The script renames `loged` to `logged` wherever the old spelling remains in
+`selector` or `rule`. Tables that already use `logged` keep their existing values.
+
+The MySQL rename uses `ALTER TABLE ... RENAME COLUMN` on MySQL 8.0 or later.
+On MySQL 5.7 use the equivalent `ALTER TABLE ... CHANGE COLUMN loged logged ...`
+syntax for tables that still have `loged`.
+
+- 2.7.2-upgrade-2.7.3-h2.sql
 
 - 2.7.2-upgrade-2.7.3-mysql.sql
 

@@ -29,20 +29,23 @@ import org.apache.shenyu.web.handler.ShenyuWebHandler;
 import org.apache.shenyu.web.loader.ShenyuExtPathPluginJarLoader.ExtPluginLoadResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.DisposableBean;
 
 import java.io.File;
 import java.util.Base64;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
 /**
  * The type Shenyu loader service.
  */
-public class ShenyuLoaderService {
+public class ShenyuLoaderService implements DisposableBean {
 
     private static final Logger LOG = LoggerFactory.getLogger(ShenyuLoaderService.class);
 
@@ -51,6 +54,12 @@ public class ShenyuLoaderService {
     private final CommonPluginDataSubscriber subscriber;
 
     private final ShenyuConfig shenyuConfig;
+
+    private final AtomicBoolean destroyed = new AtomicBoolean();
+
+    private ScheduledThreadPoolExecutor executor;
+
+    private ScheduledFuture<?> scheduledTask;
 
     /**
      * Instantiates a new Shenyu loader service.
@@ -68,8 +77,22 @@ public class ShenyuLoaderService {
             File extPluginPathDir = ShenyuPluginPathBuilder.getPluginFile(shenyuConfig.getExtPlugin().getPath());
             LOG.info("shenyu extPlugin path: {}", extPluginPathDir.getAbsolutePath());
 
-            ScheduledThreadPoolExecutor executor = new ScheduledThreadPoolExecutor(config.getThreads(), ShenyuThreadFactory.create("plugin-ext-loader", true));
-            executor.scheduleAtFixedRate(() -> loadExtOrUploadPlugins(null), config.getScheduleDelay(), config.getScheduleTime(), TimeUnit.SECONDS);
+            executor = new ScheduledThreadPoolExecutor(config.getThreads(), ShenyuThreadFactory.create("plugin-ext-loader", true));
+            executor.setRemoveOnCancelPolicy(true);
+            scheduledTask = executor.scheduleAtFixedRate(() -> loadExtOrUploadPlugins(null), config.getScheduleDelay(), config.getScheduleTime(), TimeUnit.SECONDS);
+        }
+    }
+
+    @Override
+    public void destroy() {
+        if (!destroyed.compareAndSet(false, true)) {
+            return;
+        }
+        if (Objects.nonNull(scheduledTask)) {
+            scheduledTask.cancel(true);
+        }
+        if (Objects.nonNull(executor)) {
+            executor.shutdownNow();
         }
     }
 
@@ -79,6 +102,9 @@ public class ShenyuLoaderService {
      * @param uploadedJarResource uploadedJarResource is null load ext-lib,not null load admin upload jar
      */
     public void loadExtOrUploadPlugins(final PluginData uploadedJarResource) {
+        if (destroyed.get()) {
+            return;
+        }
         try {
             ShenyuPluginClassLoaderHolder singleton = ShenyuPluginClassLoaderHolder.getSingleton();
             if (Objects.isNull(uploadedJarResource)) {

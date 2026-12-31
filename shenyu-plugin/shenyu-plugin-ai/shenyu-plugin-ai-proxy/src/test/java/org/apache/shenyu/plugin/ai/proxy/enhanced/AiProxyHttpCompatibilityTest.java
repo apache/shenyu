@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.netty.handler.codec.http.HttpHeaders;
 import org.apache.shenyu.common.config.ShenyuConfig.RuleMatchCache;
 import org.apache.shenyu.common.config.ShenyuConfig.SelectorMatchCache;
 import org.apache.shenyu.common.constant.Constants;
@@ -292,6 +293,46 @@ class AiProxyHttpCompatibilityTest {
                         .proxyApiKey("proxy-" + account).build());
             }
         }
+    }
+
+    @Test
+    void bearerProxyKeyUsesMappedCredentialUntilRevoked() throws Exception {
+        List<HttpHeaders> received = new CopyOnWriteArrayList<>();
+        DisposableServer server = HttpServer.create().host("127.0.0.1").port(0).handle((request, response) -> {
+            received.add(request.requestHeaders().copy());
+            return response.header("Content-Type", "application/json").sendString(Mono.just(CHAT_REPLY));
+        }).bindNow(TIMEOUT);
+        SelectorData selector = selector();
+        ProxyApiKeyData mapping = ProxyApiKeyData.builder().selectorId(selector.getId())
+                .proxyApiKey("proxy-key").realApiKey("provider-key").enabled(true).build();
+        AiProxyApiKeyCache cache = AiProxyApiKeyCache.getInstance();
+        try {
+            AiProxyPluginHandler handler = new AiProxyPluginHandler();
+            selector.setHandle(MAPPER.writeValueAsString(Map.of("provider", "OpenAI", "baseUrl", "http://127.0.0.1:" + server.port(),
+                    "model", "model", "protocol", OpenAiChat.NAME, "proxyEnabled", "true", "proxyBearerEnabled", true)));
+            handler.handlerSelector(selector);
+            AiProxyPlugin plugin = plugin(handler);
+            cache.cache(mapping);
+            MockServerWebExchange accepted = bearerExchange();
+            StepVerifier.create(plugin.doExecute(accepted, mock(ShenyuPluginChain.class), selector, new RuleData())).expectComplete().verify(TIMEOUT);
+            assertEquals(200, accepted.getResponse().getStatusCode().value());
+            assertEquals(List.of("Bearer provider-key"), received.get(0).getAll("Authorization"));
+            assertNull(received.get(0).get(Constants.X_API_KEY));
+
+            cache.cache(ProxyApiKeyData.builder().selectorId(selector.getId()).proxyApiKey(mapping.getProxyApiKey()).enabled(false).build());
+            MockServerWebExchange revoked = bearerExchange();
+            StepVerifier.create(plugin.doExecute(revoked, mock(ShenyuPluginChain.class), selector, new RuleData())).expectComplete().verify(TIMEOUT);
+            assertEquals(401, revoked.getResponse().getStatusCode().value());
+            assertEquals(1, received.size());
+        } finally {
+            cache.remove(mapping);
+            server.disposeNow(TIMEOUT);
+        }
+    }
+
+    private MockServerWebExchange bearerExchange() {
+        return MockServerWebExchange.from(MockServerHttpRequest.post("/v1/chat/completions").header("Authorization", "Bearer proxy-key")
+                .body("{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":false}"));
     }
 
     @ParameterizedTest

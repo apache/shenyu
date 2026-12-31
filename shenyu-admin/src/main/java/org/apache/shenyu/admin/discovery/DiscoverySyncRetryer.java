@@ -25,7 +25,10 @@ import org.slf4j.LoggerFactory;
 import org.springframework.core.NestedRuntimeException;
 
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -57,6 +60,8 @@ public class DiscoverySyncRetryer {
      */
     private final Map<String, Integer> pendingDiscoveries = new ConcurrentHashMap<>();
 
+    private final Set<String> immediateDiscoveries = ConcurrentHashMap.newKeySet();
+
     private final AtomicBoolean scheduled = new AtomicBoolean();
 
     private final Synchronizer synchronizer;
@@ -72,7 +77,7 @@ public class DiscoverySyncRetryer {
      */
     public DiscoverySyncRetryer(final Synchronizer synchronizer) {
         this.synchronizer = synchronizer;
-        // the thread is only started by the first failed synchronization, and nothing is scheduled after close
+        // Start the worker lazily and discard any queued recovery after close.
         this.executor = new ScheduledThreadPoolExecutor(1, ShenyuThreadFactory.create("discovery-sync-retry", true),
                 new ThreadPoolExecutor.DiscardPolicy());
     }
@@ -88,6 +93,75 @@ public class DiscoverySyncRetryer {
     }
 
     /**
+     * Run the startup scan again if the database is temporarily unavailable.
+     *
+     * @param recovery startup synchronization
+     * @param async use the discovery worker to keep the election thread available
+     */
+    public void recover(final Runnable recovery, final boolean async) {
+        if (async) {
+            executor.execute(() -> recover(recovery, 0));
+        } else {
+            recover(recovery, 0);
+        }
+    }
+
+    private void recover(final Runnable recovery, final int attempt) {
+        try {
+            recovery.run();
+        } catch (NestedRuntimeException ex) {
+            if (attempt < MAX_ATTEMPTS) {
+                LOG.warn("Cannot read persisted discoveries, retrying startup scan", ex);
+                executor.schedule(() -> recover(recovery, attempt + 1), INITIAL_DELAY_SECONDS, TimeUnit.SECONDS);
+            } else {
+                LOG.error("Discovery startup scan exhausted its retries", ex);
+            }
+        } catch (RuntimeException ex) {
+            LOG.error("Discovery startup scan failed", ex);
+        }
+    }
+
+    /**
+     * Try the same synchronization used for retries immediately.
+     *
+     * @param discoveryId discovery to synchronize
+     */
+    public void syncNow(final String discoveryId) {
+        if (!synchronize(discoveryId)) {
+            retryLater(Collections.singleton(discoveryId));
+        }
+    }
+
+    /**
+     * Apply the same retry policy to a registration failure during a batch sync.
+     *
+     * @param discoveryId failed discovery
+     * @param failure client or watch registration failure
+     */
+    public void retryIfTransient(final String discoveryId, final RuntimeException failure) {
+        if (shouldRetry(discoveryId, failure)) {
+            retryLater(Collections.singleton(discoveryId));
+        }
+    }
+
+    /**
+     * Retry a pending discovery immediately.
+     *
+     * @param discoveryId discovery id
+     */
+    public void retryNow(final String discoveryId) {
+        Integer failedAttempts = pendingDiscoveries.remove(discoveryId);
+        if (Objects.nonNull(failedAttempts)) {
+            immediateDiscoveries.add(discoveryId);
+            executor.execute(() -> {
+                if (immediateDiscoveries.remove(discoveryId) && !synchronize(discoveryId)) {
+                    keepPending(discoveryId, failedAttempts + 1);
+                }
+            });
+        }
+    }
+
+    /**
      * Synchronize the pending discoveries, and keep those that have to be tried again.
      *
      * <p>The delay doubles as long as discoveries are pending.
@@ -95,6 +169,9 @@ public class DiscoverySyncRetryer {
     void retry() {
         try {
             Map.copyOf(pendingDiscoveries).forEach((discoveryId, failedAttempts) -> {
+                if (immediateDiscoveries.contains(discoveryId)) {
+                    return;
+                }
                 // keep the new count of a synchronization that failed since this round started
                 pendingDiscoveries.remove(discoveryId, failedAttempts);
                 if (!synchronize(discoveryId)) {
@@ -118,17 +195,22 @@ public class DiscoverySyncRetryer {
     private boolean synchronize(final String discoveryId) {
         try {
             return synchronizer.trySync(discoveryId);
-        } catch (ShenyuAdminException e) {
-            LOG.error("shenyu discovery {} is not configured correctly, stop retrying", discoveryId, e);
-            return true;
-        } catch (ShenyuException | NestedRuntimeException e) {
-            // the registry, or the database, is not available
-            LOG.warn("shenyu discovery {} cannot be synchronized yet: {}", discoveryId, e.getMessage());
-            return false;
         } catch (RuntimeException e) {
-            LOG.error("shenyu discovery {} cannot be synchronized, stop retrying", discoveryId, e);
+            return !shouldRetry(discoveryId, e);
+        }
+    }
+
+    private boolean shouldRetry(final String discoveryId, final RuntimeException failure) {
+        if (failure instanceof ShenyuAdminException) {
+            LOG.error("shenyu discovery {} is not configured correctly, stop retrying", discoveryId, failure);
+            return false;
+        }
+        if (failure instanceof ShenyuException || failure instanceof NestedRuntimeException) {
+            LOG.warn("shenyu discovery {} cannot be synchronized yet: {}", discoveryId, failure.getMessage());
             return true;
         }
+        LOG.error("shenyu discovery {} cannot be synchronized, stop retrying", discoveryId, failure);
+        return false;
     }
 
     private void keepPending(final String discoveryId, final int failedAttempts) {

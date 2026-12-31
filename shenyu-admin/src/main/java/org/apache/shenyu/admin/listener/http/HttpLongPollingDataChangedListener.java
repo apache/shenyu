@@ -721,12 +721,12 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
         /**
          * The Async timeout future.
          */
-        private ScheduledFuture<?> asyncTimeoutFuture;
+        private volatile ScheduledFuture<?> asyncTimeoutFuture;
 
         /**
          * The Heartbeat future.
          */
-        private ScheduledFuture<?> heartbeatFuture;
+        private volatile ScheduledFuture<?> heartbeatFuture;
 
         /**
          * Completed flag to prevent duplicate execution or responses.
@@ -776,7 +776,6 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
 
         @Override
         public void run() {
-            // Fast-path lock-free check; thread-safety is guaranteed by atomic CAS in sendResponse.
             if (isCompleted.get()) {
                 return;
             }
@@ -799,6 +798,8 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
                     sendResponse(groupsAtTimeout);
                     log.debug("LongPollingClient {} ", GsonUtils.getInstance().toJson(groupsAtTimeout));
                 }, timeoutTime, TimeUnit.MILLISECONDS);
+                // The liveness executor can run before scheduleWithFixedDelay returns.
+                namespaceClients.add(this);
                 if (shouldReportInstance(port)) {
                     long interval = Objects.nonNull(httpSyncProperties) && httpSyncProperties.getHeartbeatInterval() > 0
                             ? httpSyncProperties.getHeartbeatInterval() : DEFAULT_HEARTBEAT_INTERVAL_MS;
@@ -809,9 +810,13 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
                             interval,
                             TimeUnit.MILLISECONDS);
                 }
-                namespaceClients.add(this);
             } catch (Exception ex) {
                 log.error("add long polling client error", ex);
+            } finally {
+                // A servlet callback may have cleaned up before the queue entry or either future was visible.
+                if (isCompleted.get()) {
+                    cleanUp();
+                }
             }
         }
 
@@ -868,6 +873,7 @@ public class HttpLongPollingDataChangedListener extends AbstractDataChangedListe
 
         @Override
         public void onComplete(final AsyncEvent event) {
+            isCompleted.set(true);
             cleanUp();
         }
 

@@ -20,6 +20,7 @@ package org.apache.shenyu.admin.service.impl;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.util.concurrent.Striped;
+import com.google.gson.JsonParseException;
 import jakarta.annotation.PreDestroy;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -126,6 +127,8 @@ public class DiscoveryServiceImpl implements DiscoveryService {
     private final DiscoveryUpstreamMapper discoveryUpstreamMapper;
 
     private final TransactionTemplate retryTransaction;
+
+    private volatile long eurekaTerm;
 
     private final DiscoverySyncRetryer syncRetryer;
 
@@ -407,17 +410,8 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         Timestamp currentTime = new Timestamp(System.currentTimeMillis());
         // a dashboard client that read a masked props and submits it back must not
         // overwrite the stored credential with the placeholder
-        final String restoredProps = DiscoveryPropsMasker.restore(discoveryDTO.getProps(),
-                Objects.isNull(existing) ? null : existing.getProps());
-        // a placeholder whose key the stored props never carried has no value to restore;
-        // without this rejection the placeholder would be persisted as the real credential
-        if (Objects.isNull(restoredProps)
-                && DiscoveryPropsMasker.hasUnrestorablePlaceholder(discoveryDTO.getProps(),
-                        Objects.isNull(existing) ? null : existing.getProps())) {
-            throw new DiscoveryCredentialPlaceholderException();
-        }
-        if (Objects.nonNull(restoredProps)) {
-            discoveryDTO.setProps(restoredProps);
+        if (Objects.nonNull(existing)) {
+            discoveryDTO.setProps(DiscoveryPropsMasker.restoreOrReject(discoveryDTO.getProps(), existing.getProps()));
         }
         DiscoveryDO discoveryDO = DiscoveryDO.builder()
                 .id(discoveryDTO.getId())
@@ -527,14 +521,33 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         lock.lock();
         try {
             DiscoveryProcessor discoveryProcessor = discoveryProcessorHolder.chooseProcessor(d.getDiscoveryType());
-            discoveryProcessor.createDiscovery(d);
+            try {
+                discoveryProcessor.createDiscovery(d);
+            } catch (RuntimeException ex) {
+                handleRegistrationFailure(d, ex);
+                return;
+            }
+            discoveryProcessor.setRecoveryListener(d.getId(), () -> syncRetryer.retryNow(d.getId()));
             forEachSelector(d, (discoveryHandlerDTO, proxySelectorDTO) -> {
-                discoveryProcessor.createProxySelector(discoveryHandlerDTO, proxySelectorDTO);
+                try {
+                    discoveryProcessor.createProxySelector(discoveryHandlerDTO, proxySelectorDTO);
+                } catch (ShenyuException | JsonParseException ex) {
+                    handleRegistrationFailure(d, ex);
+                    return;
+                }
                 discoveryProcessor.fetchAll(discoveryHandlerDTO, proxySelectorDTO);
             });
         } finally {
             lock.unlock();
         }
+    }
+
+    private void handleRegistrationFailure(final DiscoveryDO discovery, final RuntimeException failure) {
+        if (!DiscoveryMode.EUREKA.name().equalsIgnoreCase(discovery.getDiscoveryType())) {
+            throw failure;
+        }
+        // A failed Eureka registration must not roll back other discoveries in the caller's transaction.
+        syncRetryer.retryIfTransient(discovery.getId(), failure);
     }
 
     private void forEachSelector(final DiscoveryDO d, final BiConsumer<DiscoveryHandlerDTO, ProxySelectorDTO> action) {
@@ -552,6 +565,38 @@ public class DiscoveryServiceImpl implements DiscoveryService {
             DiscoveryHandlerDO discoveryHandlerDO = discoveryHandlerMapper.selectBySelectorId(selectorDO.getId());
             action.accept(DiscoveryTransfer.INSTANCE.mapToDTO(discoveryHandlerDO), proxySelectorDTO);
         }
+    }
+
+    @Override
+    public void startEurekaDiscovery(final boolean async) {
+        if (!discoveryProcessorHolder.getEurekaProcessor().start()) {
+            return;
+        }
+        long term = eurekaTerm;
+        syncRetryer.recover(() -> restoreEureka(term), async);
+    }
+
+    private void restoreEureka(final long term) {
+        if (term != eurekaTerm) {
+            return;
+        }
+        int configured = 0;
+        for (DiscoveryDO discovery : discoveryMapper.selectAll()) {
+            if (term != eurekaTerm) {
+                return;
+            }
+            if (DiscoveryMode.EUREKA.name().equalsIgnoreCase(discovery.getDiscoveryType())) {
+                configured++;
+                syncRetryer.syncNow(discovery.getId());
+            }
+        }
+        LOG.info("Eureka recovery: configured discoveries={}, active watches={}", configured, discoveryProcessorHolder.getEurekaProcessor().watchCount());
+    }
+
+    @Override
+    public void stopEurekaDiscovery() {
+        eurekaTerm++;
+        discoveryProcessorHolder.getEurekaProcessor().stop();
     }
 
     private void syncData(final List<DiscoveryDO> discoveryDOS) {
@@ -616,9 +661,13 @@ public class DiscoveryServiceImpl implements DiscoveryService {
     private boolean createRegistryClient(final DiscoveryProcessor discoveryProcessor, final DiscoveryDO discoveryDO) {
         try {
             discoveryProcessor.createDiscovery(discoveryDO);
+            discoveryProcessor.setRecoveryListener(discoveryDO.getId(), () -> syncRetryer.retryNow(discoveryDO.getId()));
             return true;
         } catch (ShenyuException e) {
-            // a failed attempt can leave a registry client open, so it is not repeated
+            if (DiscoveryMode.EUREKA.name().equalsIgnoreCase(discoveryDO.getDiscoveryType())) {
+                // The non-singleton Eureka client was closed on initialization failure.
+                throw e;
+            }
             LOG.error("shenyu discovery {} cannot create its registry client, stop retrying", discoveryDO.getId(), e);
             return false;
         }

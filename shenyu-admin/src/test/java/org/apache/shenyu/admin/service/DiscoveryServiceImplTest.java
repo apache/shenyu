@@ -18,6 +18,7 @@
 package org.apache.shenyu.admin.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import org.apache.shenyu.admin.discovery.APDiscoveryProcessor;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessor;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessorHolder;
 import org.apache.shenyu.admin.exception.ValidFailException;
@@ -776,7 +777,7 @@ public final class DiscoveryServiceImplTest {
     public void testImportDataReadsTheNameAndTypeThatTheExportWrites() {
         // discovery.json is written from the view, whose name and type fields are named differently from the DTO's
         DiscoveryProcessorHolder realHolder = new DiscoveryProcessorHolder(mock(DiscoveryProcessor.class), mock(DiscoveryProcessor.class),
-                mock(DiscoveryProcessor.class));
+                mock(APDiscoveryProcessor.class));
         DiscoveryServiceImpl importer = new DiscoveryServiceImpl(discoveryMapper, proxySelectorMapper, discoveryRelMapper,
                 discoveryHandlerMapper, selectorMapper, realHolder, registrationFencingGuard, transactionManager, pluginMapper, discoveryUpstreamMapper,
                 mock(NamespacePermissionResolver.class));
@@ -1185,6 +1186,18 @@ public final class DiscoveryServiceImplTest {
                 () -> discoveryService.createOrUpdate(dto));
         verify(discoveryMapper, never()).updateSelective(any());
         verifyNoInteractions(discoveryProcessor);
+    }
+
+    @Test
+    public void testUpdateRejectsAPlaceholderNextToARestoredCredential() {
+        DiscoveryDO existing = DiscoveryDO.builder().id("d1").discoveryType("nacos").props("{\"password\":\"secret\"}").build();
+        when(discoveryMapper.selectById("d1")).thenReturn(existing);
+        DiscoveryDTO dto = new DiscoveryDTO();
+        dto.setId("d1");
+        dto.setProps("{\"password\":\"******\",\"token\":\"******\"}");
+        assertThrows(org.apache.shenyu.admin.exception.DiscoveryCredentialPlaceholderException.class,
+                () -> discoveryService.createOrUpdate(dto));
+        verify(discoveryMapper, never()).updateSelective(any());
     }
 
     @Test

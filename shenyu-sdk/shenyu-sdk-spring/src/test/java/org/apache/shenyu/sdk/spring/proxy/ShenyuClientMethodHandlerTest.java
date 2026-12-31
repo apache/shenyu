@@ -41,6 +41,8 @@ import org.springframework.web.client.HttpClientErrorException;
  */
 public class ShenyuClientMethodHandlerTest extends AbstractProxyTest {
 
+    private static final char BYTE_ORDER_MARK = 0xFEFF;
+
     @Test
     @DisabledForJreRange(min = JRE.JAVA_16)
     public void handlerTest() throws IOException, IllegalAccessException {
@@ -79,6 +81,35 @@ public class ShenyuClientMethodHandlerTest extends AbstractProxyTest {
         final ShenyuResponse response = response(500, "server error");
         final ShenyuClientMethodHandler handler = newHandler();
         assertSame(response, ReflectionTestUtils.invokeMethod(handler, "handlerResponse", response, ShenyuResponse.class));
+    }
+
+    @Test
+    public void handlerResponseReturnsABodyThatIsNotAJsonStringAsItIs() {
+        for (String body : Arrays.asList("<p>hello</p>", "{\"id\":1}", " [1, 2]\n", "42 apples", "\"hi\" there", "\"not closed", BYTE_ORDER_MARK + "<p>hello</p>")) {
+            assertEquals(body, handlerResponse(200, body, String.class));
+        }
+    }
+
+    @Test
+    public void handlerResponseDecodesAJsonString() {
+        for (String body : Arrays.asList("\"hi\"", " \"hi\"\n", "'hi'", "/*c*/\"hi\"", BYTE_ORDER_MARK + "\"hi\"")) {
+            assertEquals("hi", handlerResponse(200, body, String.class), body);
+        }
+        assertEquals("", handlerResponse(200, "\"\"", String.class));
+    }
+
+    @Test
+    public void handlerResponseReturnsNullForJsonNull() {
+        for (String body : Arrays.asList("null", " null\n", "/*c*/null", BYTE_ORDER_MARK + "null")) {
+            assertNull(handlerResponse(200, body, String.class), body);
+        }
+    }
+
+    @Test
+    public void handlerResponseKeepsTheTextOfJsonNumbersAndBooleans() {
+        assertEquals("42", handlerResponse(200, "42\n", String.class));
+        assertEquals("1.10", handlerResponse(200, "/*c*/1.10", String.class));
+        assertEquals("true", handlerResponse(200, " true", String.class));
     }
 
     @Test

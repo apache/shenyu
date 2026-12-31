@@ -22,6 +22,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpProgress;
 
 import java.io.ByteArrayOutputStream;
+import java.math.BigDecimal;
 import java.net.HttpURLConnection;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
@@ -40,6 +41,8 @@ final class ProgressBody implements HttpResponse.BodySubscriber<byte[]> {
 
     private static final int MAX_EVENTS = 128;
 
+    private final int responseBytes;
+
     private final String id;
 
     private final AgentMcpProgress progress;
@@ -54,7 +57,7 @@ final class ProgressBody implements HttpResponse.BodySubscriber<byte[]> {
 
     private byte[] terminal;
 
-    private double previous = Double.NEGATIVE_INFINITY;
+    private BigDecimal previous;
 
     private int bytes;
 
@@ -67,10 +70,20 @@ final class ProgressBody implements HttpResponse.BodySubscriber<byte[]> {
     private boolean firstFrame = true;
 
     ProgressBody(final HttpResponse.ResponseInfo info, final String id, final AgentMcpProgress progress) {
+        this(info, id, progress, MAX_STREAM_BYTES);
+    }
+
+    ProgressBody(final HttpResponse.ResponseInfo info, final String id, final AgentMcpProgress progress, final int responseBytes) {
+        this.responseBytes = responseBytes;
         this.id = id;
         this.progress = progress;
-        String type = info.headers().firstValue("Content-Type").orElse("").split(";", 2)[0].trim();
-        supported = info.statusCode() == HttpURLConnection.HTTP_OK && "text/event-stream".equalsIgnoreCase(type);
+        boolean eventStream;
+        try {
+            eventStream = "text/event-stream".equals(RemoteMcpHttpSupport.parseMediaType(info.headers().allValues("Content-Type")));
+        } catch (IllegalArgumentException ignored) {
+            eventStream = false;
+        }
+        supported = info.statusCode() == HttpURLConnection.HTTP_OK && eventStream;
     }
 
     @Override
@@ -103,7 +116,10 @@ final class ProgressBody implements HttpResponse.BodySubscriber<byte[]> {
     }
 
     private void accept(final byte value) {
-        if (++bytes > MAX_STREAM_BYTES || frame.size() >= MAX_FRAME_BYTES) {
+        if (++bytes > responseBytes) {
+            throw new IllegalArgumentException("Response byte limit");
+        }
+        if (bytes > MAX_STREAM_BYTES || frame.size() >= MAX_FRAME_BYTES) {
             throw new IllegalArgumentException("Upstream progress byte limit");
         }
         if (carriageReturn && value == '\n') {
@@ -152,13 +168,13 @@ final class ProgressBody implements HttpResponse.BodySubscriber<byte[]> {
     private void emit(final JsonNode params) {
         JsonNode amount = params.path("progress");
         JsonNode total = params.get("total");
-        if (!id.equals(params.path("progressToken").textValue()) || !finite(amount) || amount.doubleValue() <= previous) {
+        if (!id.equals(params.path("progressToken").textValue()) || !finite(amount) || Objects.nonNull(previous) && amount.decimalValue().compareTo(previous) <= 0) {
             throw new IllegalArgumentException("Invalid upstream progress");
         }
         if (Objects.nonNull(total) && !finite(total)) {
             throw new IllegalArgumentException("Invalid upstream progress total");
         }
-        previous = amount.doubleValue();
+        previous = amount.decimalValue();
         progress.publish(amount, total);
     }
 

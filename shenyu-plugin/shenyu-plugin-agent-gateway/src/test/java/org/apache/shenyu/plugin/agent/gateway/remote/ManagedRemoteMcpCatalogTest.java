@@ -162,6 +162,24 @@ class ManagedRemoteMcpCatalogTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void passesServerBudgetsToBindingWithoutChangingCredentialIdentity(final boolean nativeProfile) throws Exception {
+        RemoteServiceCredentialResolver resolver = target -> {
+            assertEquals(16384, target.requestBytes());
+            assertEquals(32768, target.responseBytes());
+            return new RemoteServerBinding.Credential(new RemoteServerBinding.Config(target.name(), target.endpoint(),
+                    target.credentialRef(), target.credentialVersion()), "service-secret");
+        };
+        try (ProfileServer server = new ProfileServer(); ManagedRemoteMcpCatalog catalog = server.catalog(resolver, false)) {
+            ProtocolProfile profile = nativeProfile ? ProtocolProfile.NATIVE_2026_07_28 : ProtocolProfile.LEGACY_2025_06_18;
+            var config = JSON.readTree(server.config(profile));
+            ((ObjectNode) config.at("/aggregation/servers/0")).put("remoteRequestBytes", 16384).put("remoteResponseBytes", 32768);
+            catalog.reload(config.toString()).block(WAIT);
+            assertTrue(server.methods().contains("tools/list"));
+        }
+    }
+
     @Test
     void mixedCatalogDiscoversResourcesOnlyForLegacyTargets() throws Exception {
         try (ProfileServer server = new ProfileServer(); ManagedRemoteMcpCatalog catalog = server.catalog()) {
@@ -737,7 +755,7 @@ class ManagedRemoteMcpCatalogTest {
         }
     }
 
-    /** In-process upstream, replacing only the JDK client's network exchange for each new binding. */
+    /** In-process upstream, replacing only the selected client's network exchange for each new binding. */
     private static final class ProfileServer implements AutoCloseable {
 
         private static final URI ENDPOINT = URI.create("https://192.0.2.10:443/mcp");
@@ -758,7 +776,7 @@ class ManagedRemoteMcpCatalogTest {
             // Closing the mocked legacy transport must not move the next binding off the thread owning the HTTP mocks.
             var immediate = Schedulers.immediate();
             schedulers.when(Schedulers::boundedElastic).thenReturn(immediate);
-            legacy.when(() -> ApacheRemoteMcpTransport.create(any(), ArgumentMatchers.isNull())).thenAnswer(invocation -> {
+            legacy.when(() -> ApacheRemoteMcpTransport.create(any(), ArgumentMatchers.isNull(), ArgumentMatchers.anyInt())).thenAnswer(invocation -> {
                 ApacheRemoteMcpTransport client = mock();
                 when(client.execute(any(), any(), ArgumentMatchers.anyLong())).thenAnswer(call -> exchange(call.getArgument(1)));
                 return client;
@@ -838,7 +856,10 @@ class ManagedRemoteMcpCatalogTest {
                 envelope.set("result", result(wire));
                 bytes = JSON.writeValueAsBytes(envelope);
             }
-            var subscriber = handler.apply(mock());
+            final HttpResponse.ResponseInfo info = mock();
+            // A real HttpClient always supplies headers; the budget-aware subscriber reads them.
+            when(info.headers()).thenReturn(java.net.http.HttpHeaders.of(Map.of(), (key, value) -> true));
+            var subscriber = handler.apply(info);
             Flux.just(List.of(ByteBuffer.wrap(bytes))).as(JdkFlowAdapter::publisherToFlowPublisher).subscribe(subscriber);
             final HttpResponse<T> response = mock();
             when(response.statusCode()).thenReturn(status);

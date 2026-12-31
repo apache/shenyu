@@ -23,6 +23,7 @@ import org.apache.shenyu.admin.model.vo.PluginVO;
 import org.apache.shenyu.common.dto.PluginData;
 
 import java.util.Base64;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -42,6 +43,17 @@ public enum PluginTransfer {
      * @return the plugin data
      */
     public PluginData mapToData(final PluginDO pluginDO) {
+        return mapToData(pluginDO, null);
+    }
+
+    /**
+     * Map to data plugin data with resolved effective sorts.
+     *
+     * @param pluginDO        the plugin do
+     * @param effectiveSorts  resolved effective sorts keyed by plugin name
+     * @return the plugin data
+     */
+    public PluginData mapToData(final PluginDO pluginDO, final Map<String, Integer> effectiveSorts) {
         return Optional.ofNullable(pluginDO)
                 .map(element -> PluginData.builder()
                         .id(element.getId())
@@ -49,7 +61,9 @@ public enum PluginTransfer {
                         .config(element.getConfig())
                         .role(element.getRole())
                         .enabled(element.getEnabled())
-                        .sort(element.getSort())
+                        .sort(effectiveSort(element.getName(), element.getSort(), effectiveSorts))
+                        .sortAfter(element.getSortAfter())
+                        .sortBefore(element.getSortBefore())
                         .pluginJar(Optional.ofNullable(element.getPluginJar()).map(Base64.getEncoder()::encodeToString).orElse(""))
                         .build())
                 .orElse(null);
@@ -70,6 +84,8 @@ public enum PluginTransfer {
                         .role(element.getRole())
                         .enabled(element.getEnabled())
                         .sort(element.getSort())
+                        .sortAfter(element.getSortAfter())
+                        .sortBefore(element.getSortBefore())
                         .pluginJar(element.getFile())
                         .build())
                 .orElse(null);
@@ -82,6 +98,17 @@ public enum PluginTransfer {
      * @return the plugin data
      */
     public PluginData mapToData(final NamespacePluginVO namespacePluginVO) {
+        return mapToData(namespacePluginVO, null);
+    }
+
+    /**
+     * Map to data plugin data with resolved effective sorts.
+     *
+     * @param namespacePluginVO the namespacePlugin vo
+     * @param effectiveSorts    resolved effective sorts keyed by plugin name
+     * @return the plugin data
+     */
+    public PluginData mapToData(final NamespacePluginVO namespacePluginVO, final Map<String, Integer> effectiveSorts) {
         return Optional.ofNullable(namespacePluginVO)
                 .map(element -> PluginData.builder()
                         .id(element.getPluginId())
@@ -89,10 +116,19 @@ public enum PluginTransfer {
                         .config(element.getConfig())
                         .role(element.getRole())
                         .enabled(element.getEnabled())
-                        .sort(element.getSort())
+                        .sort(effectiveSort(element.getName(), element.getSort(), effectiveSorts))
+                        .sortAfter(element.getSortAfter())
+                        .sortBefore(element.getSortBefore())
                         .pluginJar(Optional.ofNullable(element.getPluginJar()).map(Base64.getEncoder()::encodeToString).orElse(""))
                         .namespaceId(element.getNamespaceId())
                         .build())
                 .orElse(null);
+    }
+
+    private Integer effectiveSort(final String name, final Integer sort, final Map<String, Integer> effectiveSorts) {
+        if (effectiveSorts == null) {
+            return sort;
+        }
+        return effectiveSorts.getOrDefault(name, sort);
     }
 }

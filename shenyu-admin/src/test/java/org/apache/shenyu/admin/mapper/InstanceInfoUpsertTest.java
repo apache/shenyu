@@ -206,6 +206,42 @@ public final class InstanceInfoUpsertTest {
         jdbc.execute("CREATE TABLE selector (loged INT, handle VARCHAR(1024))");
         jdbc.execute("CREATE TABLE rule (loged INT, handle VARCHAR(1024))");
         jdbc.execute("CREATE TABLE dashboard_user (id VARCHAR(128))");
+        jdbc.update("INSERT INTO dashboard_user (id) VALUES ('admin')");
+        insertLegacy("old-heartbeat", "ns", 100, "2026-01-03 00:00:00");
+        insertLegacy("latest-heartbeat", "ns", 200, "2026-01-01 00:00:00");
+        insertLegacy("tie-a", "ns-tie", 0, "2026-01-01 00:00:00");
+        insertLegacy("tie-z", "ns-tie", 0, "2026-01-01 00:00:00");
+        insertLegacy("other", "ns-other", 100, "2026-01-01 00:00:00");
+
+        runMigration();
+
+        assertMigratedSchema(0);
+        assertEquals(Set.of("latest-heartbeat", "tie-z", "other"), mapper.selectAll().stream().map(InstanceInfoDO::getId).collect(Collectors.toSet()));
+        InstanceInfoDO retained = mapper.selectById("latest-heartbeat");
+        assertEquals(200, retained.getLastHeartBeatTime());
+        assertEquals("info-200", retained.getInstanceInfo());
+        assertEquals(Timestamp.valueOf("2026-01-01 00:00:00"), retained.getDateUpdated());
+        assertThrows(DuplicateKeyException.class, () -> insertLegacy("conflict", "ns", 300, "2026-01-04 00:00:00"));
+    }
+
+    @Test
+    void migrationPreservesFresh272ColumnsAndUniqueConstraint() {
+        jdbc.execute("CREATE TABLE selector (logged INT, handle VARCHAR(1024))");
+        jdbc.execute("CREATE TABLE rule (logged INT, handle VARCHAR(1024))");
+        jdbc.execute("CREATE TABLE dashboard_user (id VARCHAR(128), token_version INT NOT NULL DEFAULT 0)");
+        jdbc.update("INSERT INTO dashboard_user (id, token_version) VALUES ('admin', 7)");
+        insertLegacy("existing", "ns", 100, "2026-01-01 00:00:00");
+
+        runMigration();
+
+        assertMigratedSchema(7);
+        assertEquals("existing", mapper.selectAll().get(0).getId());
+        assertThrows(DuplicateKeyException.class, () -> insertLegacy("conflict", "ns", 200, "2026-01-02 00:00:00"));
+    }
+
+    private void runMigration() {
+        jdbc.update("INSERT INTO selector VALUES (1, 'selector')");
+        jdbc.update("INSERT INTO rule VALUES (0, 'rule')");
         jdbc.execute("CREATE TABLE mock_request_record (header VARCHAR(1024))");
         jdbc.execute("CREATE TABLE plugin (id VARCHAR(128) PRIMARY KEY, name VARCHAR(128), role VARCHAR(64), sort INT,"
                 + " config VARCHAR(2048), enabled INT)");
@@ -224,11 +260,6 @@ public final class InstanceInfoUpsertTest {
         jdbc.execute("CREATE TABLE shenyu_dict (id VARCHAR(128) PRIMARY KEY, type VARCHAR(100), dict_code VARCHAR(100),"
                 + " dict_name VARCHAR(100), dict_value VARCHAR(2048), `desc` VARCHAR(255), sort INT, enabled INT,"
                 + " date_created TIMESTAMP DEFAULT CURRENT_TIMESTAMP, date_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP)");
-        insertLegacy("old-heartbeat", "ns", 100, "2026-01-03 00:00:00");
-        insertLegacy("latest-heartbeat", "ns", 200, "2026-01-01 00:00:00");
-        insertLegacy("tie-a", "ns-tie", 0, "2026-01-01 00:00:00");
-        insertLegacy("tie-z", "ns-tie", 0, "2026-01-01 00:00:00");
-        insertLegacy("other", "ns-other", 100, "2026-01-01 00:00:00");
         Path root = Path.of(System.getProperty("user.dir")).toAbsolutePath();
         while (Objects.nonNull(root) && !Files.isDirectory(root.resolve("db/upgrade"))) {
             root = root.getParent();
@@ -236,12 +267,15 @@ public final class InstanceInfoUpsertTest {
         assertNotNull(root);
         new ResourceDatabasePopulator(new FileSystemResource(root.resolve("db/upgrade/2.7.2-upgrade-2.7.3-h2.sql")))
                 .execute(Objects.requireNonNull(jdbc.getDataSource()));
-        assertEquals(Set.of("latest-heartbeat", "tie-z", "other"), mapper.selectAll().stream().map(InstanceInfoDO::getId).collect(Collectors.toSet()));
-        InstanceInfoDO retained = mapper.selectById("latest-heartbeat");
-        assertEquals(200, retained.getLastHeartBeatTime());
-        assertEquals("info-200", retained.getInstanceInfo());
-        assertEquals(Timestamp.valueOf("2026-01-01 00:00:00"), retained.getDateUpdated());
-        assertThrows(DuplicateKeyException.class, () -> insertLegacy("conflict", "ns", 300, "2026-01-04 00:00:00"));
+    }
+
+    private void assertMigratedSchema(final int expectedTokenVersion) {
+        assertEquals(1, jdbc.queryForObject("SELECT logged FROM selector", Integer.class));
+        assertEquals(0, jdbc.queryForObject("SELECT logged FROM rule", Integer.class));
+        assertEquals(expectedTokenVersion, jdbc.queryForObject("SELECT token_version FROM dashboard_user", Integer.class));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM INFORMATION_SCHEMA.INDEX_COLUMNS"
+                + " WHERE TABLE_NAME = 'INSTANCE_INFO' AND COLUMN_NAME = 'NAMESPACE_ID' AND IS_UNIQUE", Integer.class));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM agent_gateway_import", Integer.class));
     }
 
     private void insertLegacy(final String id, final String namespace, final long heartbeat, final String updated) {

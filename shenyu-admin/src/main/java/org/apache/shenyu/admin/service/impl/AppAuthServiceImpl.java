@@ -79,6 +79,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -405,6 +406,7 @@ public class AppAuthServiceImpl implements AppAuthService {
         }
         StringBuilder errorMsgBuilder = new StringBuilder();
         int successCount = 0;
+        List<AppAuthData> importedDataList = new ArrayList<>();
         // exist appKey set
         Set<String> existAppKeySet = Optional.of(
                         this.appAuthMapper.selectAll()
@@ -431,27 +433,31 @@ public class AppAuthServiceImpl implements AppAuthService {
             int inserted = appAuthMapper.insertSelective(appAuthDO);
             if (inserted > 0) {
                 successCount++;
+                List<AuthPathDO> authPathDOS = Collections.emptyList();
                 // auth path
                 List<AuthPathDTO> authPathDTOList = appAuth.getAuthPathList();
                 if (CollectionUtils.isNotEmpty(authPathDTOList)) {
-                    List<AuthPathDO> authPathDOS = authPathDTOList
+                    authPathDOS = authPathDTOList
                             .stream()
                             .map(param -> AuthPathDO.create(param.getPath(), authId, param.getAppName()))
                             .collect(Collectors.toList());
                     authPathMapper.batchSave(authPathDOS);
                 }
 
+                List<AuthParamDO> authParamDOS = Collections.emptyList();
                 // auth param
                 List<AuthParamDTO> authParamVOList = appAuth.getAuthParamList();
                 if (CollectionUtils.isNotEmpty(authParamVOList)) {
-                    List<AuthParamDO> authParamDOS = authParamVOList
+                    authParamDOS = authParamVOList
                             .stream()
                             .map(param -> AuthParamDO.create(authId, param.getAppName(), param.getAppParam()))
                             .collect(Collectors.toList());
                     authParamMapper.batchSave(authParamDOS);
                 }
+                importedDataList.add(buildImportedData(appAuthDO, authPathDOS, authParamDOS));
             }
         }
+        publishImported(importedDataList);
         if (StringUtils.isNotEmpty(errorMsgBuilder)) {
             return ConfigImportResult.fail(successCount, "import fail appKey: " + errorMsgBuilder);
         }
@@ -466,6 +472,7 @@ public class AppAuthServiceImpl implements AppAuthService {
         }
         StringBuilder errorMsgBuilder = new StringBuilder();
         int successCount = 0;
+        List<AppAuthData> importedDataList = new ArrayList<>();
         // exist appKey set
         Set<String> existAppKeySet = Optional.of(
                         this.appAuthMapper.selectAllByNamespaceId(namespace)
@@ -494,31 +501,72 @@ public class AppAuthServiceImpl implements AppAuthService {
             if (inserted > 0) {
                 existAppKeySet.add(appKey);
                 successCount++;
+                List<AuthPathDO> authPathDOS = Collections.emptyList();
                 // auth path
                 List<AuthPathDTO> authPathDTOList = appAuth.getAuthPathList();
                 if (CollectionUtils.isNotEmpty(authPathDTOList)) {
-                    List<AuthPathDO> authPathDOS = authPathDTOList
+                    authPathDOS = authPathDTOList
                             .stream()
                             .map(param -> AuthPathDO.create(param.getPath(), authId, param.getAppName()))
                             .collect(Collectors.toList());
                     authPathMapper.batchSave(authPathDOS);
                 }
                 
+                List<AuthParamDO> authParamDOS = Collections.emptyList();
                 // auth param
                 List<AuthParamDTO> authParamVOList = appAuth.getAuthParamList();
                 if (CollectionUtils.isNotEmpty(authParamVOList)) {
-                    List<AuthParamDO> authParamDOS = authParamVOList
+                    authParamDOS = authParamVOList
                             .stream()
                             .map(param -> AuthParamDO.create(authId, param.getAppName(), param.getAppParam()))
                             .collect(Collectors.toList());
                     authParamMapper.batchSave(authParamDOS);
                 }
+                importedDataList.add(buildImportedData(appAuthDO, authPathDOS, authParamDOS));
             }
         }
+        publishImported(importedDataList);
         if (StringUtils.isNotEmpty(errorMsgBuilder)) {
             return ConfigImportResult.fail(successCount, "import fail appKey: " + errorMsgBuilder);
         }
         return ConfigImportResult.success(successCount);
+    }
+
+    private AppAuthData buildImportedData(final AppAuthDO appAuthDO, final List<AuthPathDO> authPathDOS,
+                                          final List<AuthParamDO> authParamDOS) {
+        AppAuthData data = AppAuthData.builder()
+                .appKey(appAuthDO.getAppKey())
+                .appSecret(appAuthDO.getAppSecret())
+                .open(appAuthDO.getOpen())
+                .enabled(appAuthDO.getEnabled())
+                .namespaceId(appAuthDO.getNamespaceId())
+                .build();
+        if (CollectionUtils.isNotEmpty(authPathDOS)) {
+            data.setPathDataList(authPathDOS.stream()
+                    .map(pathDO -> new AuthPathData(pathDO.getAppName(), pathDO.getPath(), pathDO.getEnabled()))
+                    .collect(Collectors.toList()));
+        }
+        if (CollectionUtils.isNotEmpty(authParamDOS)) {
+            data.setParamDataList(authParamDOS.stream()
+                    .map(paramDO -> new AuthParamData(paramDO.getAppName(), paramDO.getAppParam()))
+                    .collect(Collectors.toList()));
+        }
+        return data;
+    }
+
+    private void publishImported(final List<AppAuthData> importedDataList) {
+        if (CollectionUtils.isEmpty(importedDataList)) {
+            return;
+        }
+        Map<String, List<AppAuthData>> dataByNamespace = importedDataList.stream()
+                .collect(Collectors.groupingBy(
+                        data -> StringUtils.defaultIfEmpty(data.getNamespaceId(), Constants.SYS_DEFAULT_NAMESPACE_ID),
+                        LinkedHashMap::new, Collectors.toList()));
+        dataByNamespace.forEach((namespaceId, dataList) -> {
+            dataList.forEach(data -> data.setNamespaceId(namespaceId));
+            eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.APP_AUTH,
+                    DataEventTypeEnum.CREATE, dataList, namespaceId));
+        });
     }
     
     

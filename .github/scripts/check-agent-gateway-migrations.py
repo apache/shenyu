@@ -123,10 +123,17 @@ def check_pair(schema, migration):
     """Compare released seeds, allowing only the deliberate 2.7.3 order move."""
     expected, actual = seeds(schema), seeds(migration)
     for key in expected:
-        if expected[key] == actual[key]:
+        left, right = expected[key], actual[key]
+        if key == ("plugin", "68"):
+            # sort_after/sort_before are appended to fresh-install plugin in
+            # 2.7.2-upgrade-2.7.3, after the 2.7.1-upgrade-2.7.2 seed has run.
+            if (len(left) >= 6 and left[-6] == "," and left[-5:-2] == ("NULL", ",", "NULL")
+                    and left[-2:] == (")", ";")):
+                left = left[:-6] + left[-2:]
+        if left == right:
             continue
         if key in ORDER_KEYS:
-            if only_order_moved(expected[key], actual[key]):
+            if only_order_moved(left, right):
                 continue
         raise ValueError(f"fresh-install/upgrade mismatch: {key}")
     return len(expected)
