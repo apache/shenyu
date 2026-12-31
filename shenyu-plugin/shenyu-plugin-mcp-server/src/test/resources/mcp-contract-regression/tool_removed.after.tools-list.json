@@ -1,0 +1,13 @@
+{
+  "tools": [
+    {
+      "name": "fixture_health",
+      "description": "Synthetic non-executable legacy tool without an output schema.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    }
+  ]
+}

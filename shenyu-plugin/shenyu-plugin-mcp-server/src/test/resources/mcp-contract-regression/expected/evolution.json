@@ -1,0 +1,206 @@
+{
+  "format_version": 1,
+  "schema_dialect": "https://json-schema.org/draft/2020-12/schema",
+  "scope": "Authored synthetic expectations, not observed engine results or a complete compatibility algorithm.",
+  "directions": {
+    "forward_compatible": "Old clients to the new tool: every previously accepted request remains accepted and the tool remains available.",
+    "reverse_compatible": "New clients to the old tool: every newly accepted request was accepted before. Null means not asserted for tool removal."
+  },
+  "path_format": "RFC 6901 pointers. Object keys are compared recursively; equal-size tools arrays by index; other changed arrays, including changed-size tools arrays, as whole arrays. This is not canonicalization.",
+  "cases": [
+    {
+      "id": "removed_tool",
+      "before": "tool_removed.before.tools-list.json",
+      "after": "tool_removed.after.tools-list.json",
+      "tool_name": "fixture_lookup",
+      "structural_paths": [
+        "/tools"
+      ],
+      "forward_compatible": false,
+      "reverse_compatible": null,
+      "classification": "BREAKING_CANDIDATE",
+      "basis": "The named tool is no longer listed. Absence is unavailability, not an empty schema. The other legacy tool is unchanged.",
+      "witnesses": [
+        {
+          "id": "old_call_to_removed_tool",
+          "instance": {
+            "query": "alpha"
+          },
+          "valid_before": true,
+          "valid_after": false,
+          "after_error_keyword": "tool_not_found"
+        }
+      ],
+      "unchanged_tools": [
+        "fixture_health"
+      ]
+    },
+    {
+      "id": "removed_input",
+      "before": "before.tools-list.json",
+      "after": "input_removed.after.tools-list.json",
+      "tool_name": "fixture_lookup",
+      "structural_paths": [
+        "/tools/0/inputSchema/properties/workspace_id"
+      ],
+      "forward_compatible": false,
+      "reverse_compatible": true,
+      "classification": "BREAKING_CANDIDATE",
+      "basis": "Only an optional property is removed. additionalProperties remains false, so old requests containing it are rejected; requests accepted by the new schema remain valid under the old schema.",
+      "witnesses": [
+        {
+          "id": "removed_optional_argument",
+          "instance": {
+            "query": "alpha",
+            "workspace_id": "demo"
+          },
+          "valid_before": true,
+          "valid_after": false,
+          "after_error_keyword": "additionalProperties"
+        },
+        {
+          "id": "argument_omitted",
+          "instance": {
+            "query": "alpha"
+          },
+          "valid_before": true,
+          "valid_after": true
+        }
+      ]
+    },
+    {
+      "id": "input_enum_narrowed",
+      "before": "input_enum.before.tools-list.json",
+      "after": "input_enum.after.tools-list.json",
+      "tool_name": "fixture_lookup",
+      "structural_paths": [
+        "/tools/0/inputSchema/properties/query/enum"
+      ],
+      "forward_compatible": false,
+      "reverse_compatible": true,
+      "classification": "BREAKING_CANDIDATE",
+      "basis": "Only beta is removed from the input enum. The remaining alpha value stays valid; the output enum is unchanged.",
+      "witnesses": [
+        {
+          "id": "removed_input_enum_value",
+          "instance": {
+            "query": "beta"
+          },
+          "valid_before": true,
+          "valid_after": false,
+          "after_error_keyword": "enum"
+        },
+        {
+          "id": "retained_input_enum_value",
+          "instance": {
+            "query": "alpha"
+          },
+          "valid_before": true,
+          "valid_after": true
+        }
+      ]
+    },
+    {
+      "id": "incompatible_type",
+      "before": "before.tools-list.json",
+      "after": "incompatible_type.after.tools-list.json",
+      "tool_name": "fixture_lookup",
+      "structural_paths": [
+        "/tools/0/inputSchema/properties/query/type",
+        "/tools/0/inputSchema/properties/query/minLength",
+        "/tools/0/inputSchema/properties/query/minimum"
+      ],
+      "forward_compatible": false,
+      "reverse_compatible": false,
+      "classification": "BREAKING_CANDIDATE",
+      "basis": "The required query input changes from nonempty string to nonnegative integer, without coercion. Neither validation set includes the other.",
+      "witnesses": [
+        {
+          "id": "old_string_argument",
+          "instance": {
+            "query": "42"
+          },
+          "valid_before": true,
+          "valid_after": false,
+          "after_error_keyword": "type"
+        },
+        {
+          "id": "new_integer_argument",
+          "instance": {
+            "query": 42
+          },
+          "valid_before": false,
+          "valid_after": true,
+          "before_error_keyword": "type"
+        }
+      ]
+    },
+    {
+      "id": "optional_input_added",
+      "before": "before.tools-list.json",
+      "after": "optional_input_added.after.tools-list.json",
+      "tool_name": "fixture_lookup",
+      "structural_paths": [
+        "/tools/0/inputSchema/properties/limit"
+      ],
+      "forward_compatible": true,
+      "reverse_compatible": false,
+      "classification": "COMPATIBLE_FOR_FIXTURE",
+      "basis": "Adding an optional property while preserving all existing constraints accepts every old request. New requests with limit are rejected by the old closed schema.",
+      "witnesses": [
+        {
+          "id": "existing_request_without_limit",
+          "instance": {
+            "query": "alpha"
+          },
+          "valid_before": true,
+          "valid_after": true
+        },
+        {
+          "id": "new_optional_argument",
+          "instance": {
+            "query": "alpha",
+            "limit": 1
+          },
+          "valid_before": false,
+          "valid_after": true,
+          "before_error_keyword": "additionalProperties"
+        }
+      ]
+    },
+    {
+      "id": "open_input_removed",
+      "before": "open_input.before.tools-list.json",
+      "after": "open_input_removed.after.tools-list.json",
+      "tool_name": "fixture_lookup",
+      "structural_paths": [
+        "/tools/0/inputSchema/properties/workspace_id"
+      ],
+      "forward_compatible": true,
+      "reverse_compatible": false,
+      "classification": "COMPATIBLE_FOR_FIXTURE",
+      "basis": "Control: additionalProperties is true on both sides. Removing the optional property definition relaxes its validation; it does not reject the old argument.",
+      "witnesses": [
+        {
+          "id": "old_argument_still_allowed",
+          "instance": {
+            "query": "alpha",
+            "workspace_id": "demo"
+          },
+          "valid_before": true,
+          "valid_after": true
+        },
+        {
+          "id": "removed_constraint_relaxed",
+          "instance": {
+            "query": "alpha",
+            "workspace_id": 42
+          },
+          "valid_before": false,
+          "valid_after": true,
+          "before_error_keyword": "type"
+        }
+      ]
+    }
+  ]
+}
