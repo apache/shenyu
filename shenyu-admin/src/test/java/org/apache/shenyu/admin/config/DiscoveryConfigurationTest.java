@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.config;
 
+import org.apache.shenyu.admin.discovery.AbstractDiscoveryProcessor;
 import org.apache.shenyu.admin.discovery.APDiscoveryProcessor;
 import org.apache.shenyu.admin.discovery.DefaultDiscoveryProcessor;
 import org.apache.shenyu.admin.discovery.DiscoveryProcessor;
@@ -71,6 +72,7 @@ class DiscoveryConfigurationTest {
             DiscoveryProcessorHolder holder = context.getBean(DiscoveryProcessorHolder.class);
             for (String mode : new String[]{"nacos", "eureka"}) {
                 DiscoveryProcessor processor = holder.chooseProcessor(mode);
+                ((AbstractDiscoveryProcessor) processor).start();
                 assertThatThrownBy(() -> processor.fetchAll(handler, selector)).isSameAs(denied);
             }
             verifyNoInteractions(mapper);
