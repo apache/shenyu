@@ -58,7 +58,7 @@ public class PageResultUtils {
     public static <T> CommonPager<T> result(final PageParameter pageParameter, final Supplier<List<T>> listSupplier) {
         return new CommonPager<>(pageParameter, listSupplier.get());
     }
-    
+
     /**
      * Page the list query and report the page as {@code @Pageable} does.
      *
@@ -82,7 +82,7 @@ public class PageResultUtils {
             PageMethod.clearPage();
         }
     }
-    
+
     /**
      * Report the page that was queried in the page parameter.
      *

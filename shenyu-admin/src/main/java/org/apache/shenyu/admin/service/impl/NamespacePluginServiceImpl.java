@@ -73,11 +73,11 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     private static final String LIST_PERMISSION = "system:plugin:list";
 
     private static final String EDIT_PERMISSION = "system:plugin:edit";
-    
+
     private static final String DELETE_PERMISSION = "system:plugin:delete";
-    
+
     private static final String DISABLE_PERMISSION = "system:plugin:disable";
-    
+
     private final NamespacePluginRelMapper namespacePluginRelMapper;
     
     private final NamespacePluginEventPublisher namespacePluginEventPublisher;
@@ -91,7 +91,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     private final DivideProfileValidator divideProfiles;
 
     private final NamespacePermissionResolver namespacePermissionResolver;
-    
+
     public NamespacePluginServiceImpl(final NamespacePluginRelMapper namespacePluginRelMapper,
                                       final NamespacePluginEventPublisher namespacePluginEventPublisher,
                                       final PluginMapper pluginMapper,
@@ -120,7 +120,7 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
         namespacePermissionResolver.requirePermission(persistedNamespaceOf(namespacePluginVO, NamespacePluginVO::getNamespaceId), EDIT_PERMISSION);
         return namespacePluginVO;
     }
-    
+
     @Override
     public NamespacePluginVO findByNamespaceIdAndPluginId(final String namespaceId, final String pluginId) {
         return namespacePluginRelMapper.selectByPluginIdAndNamespaceId(pluginId, namespaceId);

@@ -26,6 +26,7 @@ import org.apache.shenyu.admin.model.dto.NamespacePluginDTO;
 import org.apache.shenyu.admin.model.dto.PluginDTO;
 import org.apache.shenyu.admin.model.dto.RuleDTO;
 import org.apache.shenyu.admin.service.configs.ConfigsImportContext;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.utils.SessionUtil;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
@@ -55,6 +56,8 @@ class DivideProfilePublicationTest extends AbstractSpringIntegrationTest {
 
     private static final String OPERATOR = "profile-operator";
 
+    private static final String OUTSIDER = "profile-outsider";
+
     private static final String NAMESPACE = "profile-test-namespace";
 
     private static final String RELATION = "profile-test-relation";
@@ -75,6 +78,9 @@ class DivideProfilePublicationTest extends AbstractSpringIntegrationTest {
     private RuleService rules;
 
     @Resource
+    private NamespacePermissionResolver permissions;
+
+    @Resource
     private JdbcTemplate jdbc;
 
     @Resource
@@ -84,8 +90,10 @@ class DivideProfilePublicationTest extends AbstractSpringIntegrationTest {
 
     @BeforeEach
     void createService() {
-        signIn(OPERATOR);
+        createUserAndRole(OPERATOR, List.of("system:plugin:edit"));
         jdbc.update("INSERT INTO namespace_user_rel (id,namespace_id,user_id) VALUES (?,?,?)", RELATION, NAMESPACE, OPERATOR);
+        jdbc.update("INSERT INTO namespace_user_role (id,namespace_id,user_id,role_id) VALUES (?,?,?,?)", RELATION, NAMESPACE, OPERATOR, OPERATOR);
+        signIn(OPERATOR);
         divide = pluginId("divide");
         jdbc.update("INSERT INTO namespace_plugin_rel (id,namespace_id,plugin_id,config,sort,enabled) VALUES (?,?,?,?,?,?)",
                 RELATION, NAMESPACE, divide, "{}", 1, 1);
@@ -95,7 +103,12 @@ class DivideProfilePublicationTest extends AbstractSpringIntegrationTest {
     @AfterEach
     void cleanUp() {
         SessionUtil.clean();
+        jdbc.update("DELETE FROM namespace_user_role WHERE id = ?", RELATION);
         jdbc.update("DELETE FROM namespace_user_rel WHERE id = ?", RELATION);
+        jdbc.update("DELETE FROM user_role WHERE id = ?", OUTSIDER);
+        jdbc.update("DELETE FROM permission WHERE object_id IN (?,?)", OPERATOR, OUTSIDER);
+        jdbc.update("DELETE FROM role WHERE id IN (?,?)", OPERATOR, OUTSIDER);
+        jdbc.update("DELETE FROM dashboard_user WHERE id IN (?,?)", OPERATOR, OUTSIDER);
         jdbc.update("DELETE FROM rule WHERE namespace_id = ?", NAMESPACE);
         jdbc.update("DELETE FROM selector WHERE id IN (?,?,?)", SELECTOR, SELECTOR + "-other", SELECTOR + "-foreign");
         jdbc.update("DELETE FROM namespace_plugin_rel WHERE id = ?", RELATION);
@@ -163,13 +176,19 @@ class DivideProfilePublicationTest extends AbstractSpringIntegrationTest {
 
     @Test
     void requiresNamespaceMembershipToEnableRollBackOrDisableProfiles() {
+        // Give the non-member every action permission so only the Divide membership check can deny these writes.
+        List<String> grants = List.of("system:plugin:edit", "system:plugin:disable", "system:plugin:delete");
+        createUserAndRole(OUTSIDER, grants);
+        jdbc.update("INSERT INTO user_role (id,user_id,role_id) VALUES (?,?,?)", OUTSIDER, OUTSIDER, OUTSIDER);
+        signIn(OUTSIDER);
+        assertTrue(permissions.getEffectivePermissions(NAMESPACE).containsAll(grants));
+
         String config = policy(SELECTOR);
-        signIn("outsider");
         assertThrows(UnauthorizedException.class, () -> update(config));
         assertEquals(List.of(), published());
         signIn(OPERATOR);
         update(config);
-        signIn("outsider");
+        signIn(OUTSIDER);
         assertThrows(UnauthorizedException.class, () -> update("{}"));
         assertThrows(UnauthorizedException.class, () -> plugins.enabled(List.of(RELATION), false, NAMESPACE));
         assertThrows(UnauthorizedException.class, () -> plugins.enabled(NAMESPACE, List.of(divide), false));
@@ -179,6 +198,15 @@ class DivideProfilePublicationTest extends AbstractSpringIntegrationTest {
         signIn("admin");
         update("{}");
         assertEquals(List.of(config, "{}"), published());
+    }
+
+    private void createUserAndRole(final String id, final List<String> grants) {
+        jdbc.update("INSERT INTO dashboard_user (id,user_name,role,enabled) VALUES (?,?,0,1)", id, id);
+        jdbc.update("INSERT INTO role (id,role_name) VALUES (?,?)", id, id);
+        for (String grant : grants) {
+            assertEquals(1, jdbc.update("INSERT INTO permission (id,object_id,resource_id) SELECT ?,?,id FROM resource WHERE perms = ?",
+                    id + "-" + grant, id, grant), grant);
+        }
     }
 
     private void signIn(final String name) {
