@@ -26,6 +26,7 @@ import org.apache.shenyu.admin.mapper.PluginMapper;
 import org.apache.shenyu.admin.model.entity.PluginDO;
 import org.apache.shenyu.admin.model.vo.NamespacePluginVO;
 import org.apache.shenyu.admin.transfer.PluginTransfer;
+import org.apache.shenyu.admin.utils.PluginAnchorOrderUtils;
 import org.apache.shenyu.common.ai.prompt.PromptManifest;
 import org.apache.shenyu.common.ai.prompt.PromptReleaseSnapshot;
 import org.apache.shenyu.common.dto.PluginData;
@@ -33,12 +34,14 @@ import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.common.utils.PluginOrderResolver;
 import org.springframework.context.ApplicationContext;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /** Server-owned projection for both ordinary plugin updates and authoritative namespace refresh. */
@@ -125,7 +128,13 @@ public class PromptRegistrySync {
         PromptManifest.require(Objects.nonNull(plugin));
         NamespacePluginVO row = namespaces.selectByPluginIdAndNamespaceId(plugin.getId(), snapshot.namespaceId());
         PromptManifest.require(Objects.nonNull(row) && Boolean.TRUE.equals(row.getEnabled()));
-        PluginData data = PluginTransfer.INSTANCE.mapToData(row);
+        Map<String, Integer> effectiveSorts = Map.of();
+        if (Objects.equals(row.getSort(), PluginOrderResolver.DEFERRED_ORDER)) {
+            effectiveSorts = PluginAnchorOrderUtils.resolveEffectiveSorts(namespaces.selectAllByNamespaceId(snapshot.namespaceId()).stream()
+                    .map(pluginRow -> PluginAnchorOrderUtils.row(pluginRow.getName(), pluginRow.getSort(), pluginRow.getSortAfter(), pluginRow.getSortBefore()))
+                    .toList());
+        }
+        PluginData data = PluginTransfer.INSTANCE.mapToData(row, effectiveSorts);
         data.setPromptRegistry(GsonUtils.getGson().toJson(snapshot));
         context.publishEvent(new DataChangedEvent(ConfigGroupEnum.PLUGIN, DataEventTypeEnum.UPDATE, List.of(data), snapshot.namespaceId()));
     }

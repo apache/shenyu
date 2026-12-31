@@ -333,6 +333,25 @@ public final class WebClientPluginTest {
     }
 
     @Test
+    public void testAnyOriginOfTheUpstreamKeepsTheOriginOfTheGateway() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/test").build());
+        exchange.getResponse().getHeaders().setAccessControlAllowOrigin("https://frontend.example");
+        exchange.getResponse().getHeaders().setAccessControlAllowCredentials(true);
+        exchange.getResponse().getHeaders().set(HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS, "GET,POST");
+        ClientResponse response = ClientResponse.create(HttpStatus.OK)
+                .header(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                .header(HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS, "*")
+                .build();
+        when(exchangeFunction.exchange(captor.capture())).thenReturn(Mono.just(response));
+        WebClientPlugin plugin = new WebClientPlugin(WebClient.builder().exchangeFunction(exchangeFunction).build(), Constants.BYTES_PER_MB);
+        StepVerifier.create(plugin.doRequest(exchange, "GET", URI.create("http://upstream.example/test"), Flux.empty()))
+                .expectNextCount(1).verifyComplete();
+        assertEquals(List.of("https://frontend.example"), exchange.getResponse().getHeaders().get(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN));
+        assertEquals(List.of("true"), exchange.getResponse().getHeaders().get(HttpHeaders.ACCESS_CONTROL_ALLOW_CREDENTIALS));
+        assertEquals(List.of("GET,POST"), exchange.getResponse().getHeaders().get(HttpHeaders.ACCESS_CONTROL_ALLOW_METHODS));
+    }
+
+    @Test
     public void testResponseHeaderPolicyRunsOnUpstreamCookiesBeforeGatewayCookieMerge() {
         MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/test").build());
         exchange.getAttributes().put(UniqueHeaderEnum.RESP_UNIQUE_HEADER.getName(), "Set-Cookie");

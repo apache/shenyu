@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS `plugin` (
   `date_created` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'create time',
   `date_updated` timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'update time',
   `plugin_jar` mediumblob  DEFAULT NULL COMMENT 'plugin jar',
+  `sort_after` varchar(1024) NULL COMMENT 'plugin names to sort after',
+  `sort_before` varchar(1024) NULL COMMENT 'plugin names to sort before',
   PRIMARY KEY (`id`)
 );
 
@@ -1298,6 +1300,8 @@ CREATE TABLE IF NOT EXISTS `namespace_plugin_rel` (
     `enabled` TINYINT NOT NULL DEFAULT 0 COMMENT 'whether to open (0, not open, 1 open)',
     `date_created` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT 'create time',
     `date_updated` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT 'update time',
+    `sort_after` VARCHAR(1024) DEFAULT NULL COMMENT 'plugin names to sort after',
+    `sort_before` VARCHAR(1024) DEFAULT NULL COMMENT 'plugin names to sort before',
     PRIMARY KEY (`id`)
     );
 

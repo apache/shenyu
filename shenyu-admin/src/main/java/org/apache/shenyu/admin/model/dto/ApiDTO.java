@@ -52,11 +52,12 @@ public class ApiDTO implements Serializable {
     private String apiPath;
 
     /**
-     * 0-get,1-head,2-post,3-put,4-patch,5-delete,6-options,7-trace.
+     * 0-get,1-head,2-post,3-put,4-patch,5-delete,6-options,7-trace,8-not-http.
      */
     @NotNull(message = "httpMethod not null")
     @Min(value = 0, message = "httpMethod min 0")
-    @Max(value = 7, message = "httpMethod max 7")
+    @Max(value = 8, message = "httpMethod max 8")
+    @Max(value = 7, message = "httpMethod max 7", groups = Create.class)
     private Integer httpMethod;
 
     /**

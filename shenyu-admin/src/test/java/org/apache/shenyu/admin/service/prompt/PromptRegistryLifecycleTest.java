@@ -32,6 +32,7 @@ import org.apache.shenyu.admin.mapper.PluginMapper;
 import org.apache.shenyu.admin.model.entity.PluginDO;
 import org.apache.shenyu.admin.model.vo.NamespacePluginVO;
 import org.apache.shenyu.admin.service.NamespaceUserService;
+import org.apache.shenyu.admin.service.impl.NamespacePluginServiceImpl;
 import org.apache.shenyu.admin.utils.SessionUtil;
 import org.apache.shenyu.common.ai.AiPromptRequestFacts;
 import org.apache.shenyu.common.ai.prompt.PromptManifest;
@@ -125,6 +126,10 @@ class PromptRegistryLifecycleTest {
 
     private final PromptRegistryPolicy policies = new PromptRegistryPolicy();
 
+    private final NamespacePluginRelMapper relations = mock(NamespacePluginRelMapper.class);
+
+    private final NamespacePluginVO link = new NamespacePluginVO();
+
     private PromptRegistryService registry;
 
     private PromptRegistrySync sync;
@@ -153,8 +158,6 @@ class PromptRegistryLifecycleTest {
         PluginDO plugin = new PluginDO();
         plugin.setId("52");
         when(plugins.selectByName("aiPrompt")).thenReturn(plugin);
-        final NamespacePluginRelMapper relations = mock(NamespacePluginRelMapper.class);
-        NamespacePluginVO link = new NamespacePluginVO();
         link.setName("aiPrompt");
         link.setPluginId("52");
         link.setEnabled(true);
@@ -261,6 +264,27 @@ class PromptRegistryLifecycleTest {
         live.apply(frames.get(frames.size() - 1));
         assertEquals("v1", live.version("ann"));
         assertEquals(a2, stored(A, "v2"));
+    }
+
+    @Test
+    void publishedPromptAndFullRefreshUseTheSameResolvedOrder() {
+        NamespacePluginVO anchor = new NamespacePluginVO();
+        anchor.setName("sign");
+        anchor.setNamespaceId(NS);
+        anchor.setSort(20);
+        link.setSort(0);
+        link.setSortAfter(Set.of("sign"));
+        when(relations.selectAllByNamespaceId(NS)).thenReturn(List.of(link, anchor));
+        PromptManifest first = freeze(A, "v1", 0);
+        action(A, "PUBLISH", "v1", 0, offline(A, first), null, 0);
+
+        PluginData published = GsonUtils.getGson().fromJson(frames.get(0), PluginData[].class)[0];
+        assertTrue(published.getSort() > anchor.getSort());
+        assertEquals(link.getSortAfter(), published.getSortAfter());
+        assertNotNull(published.getPromptRegistry());
+        NamespacePluginServiceImpl service = new NamespacePluginServiceImpl(relations, null, null, null, null, null);
+        service.setPromptRegistrySync(sync);
+        assertEquals(published, service.listAll(NS).get(0));
     }
 
     @Test

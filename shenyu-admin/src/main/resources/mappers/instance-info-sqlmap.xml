@@ -106,6 +106,38 @@
         ORDER BY date_created DESC, id ASC
     </select>
     
+    <select id="searchByCondition" resultType="org.apache.shenyu.admin.model.vo.InstanceInfoVO">
+        SELECT
+        <include refid="Base_Column_List"/>
+        FROM instance_info
+        <where>
+            namespace_id = #{condition.namespaceId, jdbcType=VARCHAR}
+            <if test="condition.keyword != null and condition.keyword != ''">
+                <bind name="keyword" value="('%' + condition.keyword + '%')"/>
+                AND (
+                    instance_ip LIKE #{keyword, jdbcType=VARCHAR}
+                    OR instance_port LIKE #{keyword, jdbcType=VARCHAR}
+                    OR instance_type LIKE #{keyword, jdbcType=VARCHAR}
+                )
+            </if>
+            <if test="condition.excluded != null and condition.excluded != ''">
+                <bind name="excluded" value="('%' + condition.excluded + '%')"/>
+                AND (
+                    instance_ip NOT LIKE #{excluded, jdbcType=VARCHAR}
+                    AND instance_port NOT LIKE #{excluded, jdbcType=VARCHAR}
+                    AND instance_type NOT LIKE #{excluded, jdbcType=VARCHAR}
+                )
+            </if>
+            <if test="condition.switchStatus != null and condition.switchStatus">
+                AND instance_state = 1
+            </if>
+            <if test="condition.switchStatus != null and !condition.switchStatus">
+                AND instance_state != 1
+            </if>
+        </where>
+        ORDER BY date_created DESC, id ASC
+    </select>
+
     <select id="selectById" resultType="org.apache.shenyu.admin.model.entity.InstanceInfoDO">
         SElECT
         <include refid="Base_Column_List"/>

@@ -24,6 +24,7 @@ import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -80,6 +81,15 @@ public class PluginDataRefresh extends AbstractDataRefresh<PluginData> {
 
     @Override
     protected boolean updateCacheIfNeed(final ConfigData<PluginData> result) {
+        if (Objects.nonNull(applied)) {
+            // A legacy factory may alternate scoped and unscoped deliveries. The old shared digest
+            // no longer describes the plugins installed by the intervening scoped snapshot.
+            GROUP_CACHE.put(ConfigGroupEnum.PLUGIN, result);
+            applied = null;
+            appliedNamespace = null;
+            rejected.clear();
+            return true;
+        }
         return updateCacheIfNeed(result, ConfigGroupEnum.PLUGIN);
     }
 
@@ -118,22 +128,28 @@ public class PluginDataRefresh extends AbstractDataRefresh<PluginData> {
             return super.refresh(groups);
         }
         ConfigData<PluginData> desired = fromJson(group);
+        DataRefreshFactory.decoded(group, desired.getLastModifyTime());
         verifySnapshot(scope, desired.getData());
         // Admin clocks can differ, so a changed snapshot may have an earlier timestamp.
         boolean changed = Objects.isNull(applied) || !scope.equals(appliedNamespace) || !Objects.equals(applied.getMd5(), desired.getMd5());
         if (!changed && rejected.isEmpty()) {
+            DataRefreshFactory.observe(Signal.UNCHANGED, 0);
             return false;
         }
         if (changed) {
             // Only the original array can establish absence, before legacy rows inherit the namespace.
             pluginDataSubscriber.preparePluginRefresh(scope, desired.getData());
+        } else {
+            DataRefreshFactory.observe(Signal.RETRY, 0);
         }
         applyRows(desired.getData(), changed);
         if (changed) {
             // A subscriber exception must leave the cursor retryable on the next fetch.
             applied = desired;
             appliedNamespace = scope;
+            DataRefreshFactory.observe(Signal.ADVANCED, 0);
         }
+        DataRefreshFactory.observe(Signal.UPDATED, 0);
         return true;
     }
 
@@ -157,8 +173,14 @@ public class PluginDataRefresh extends AbstractDataRefresh<PluginData> {
                 if (Objects.isNull(row.getNamespaceId())) {
                     row.setNamespaceId(namespace);
                 }
+                if (!changed) {
+                    DataRefreshFactory.observe(Signal.RETRIED_ROW, 0);
+                }
                 if (!pluginDataSubscriber.trySubscribePlugin(row)) {
                     failed.add(row.getName());
+                    if (!changed) {
+                        DataRefreshFactory.observe(Signal.RETRY_REJECTED, 0);
+                    }
                 }
             }
         }

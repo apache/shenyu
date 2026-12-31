@@ -32,9 +32,21 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p>The estimate is the outstanding request count multiplied by the average elapsed time of successful
  * requests. Only the divide plugin records both halves of that product; on every other path the average
  * elapsed time stays zero, so all upstreams compare equal and the choice falls back to weight.
+ *
+ * <p>An upstream without a successful request yet is estimated with half of the shortest average of the others.
+ * It is still preferred, but its estimate grows with its outstanding requests. With an average of zero the
+ * estimate would stay zero however many requests it already has, and it would get all of them. As long as there
+ * is such an upstream, the averages of the others count as at least one millisecond for the same reason.
  */
 @Join
 public class ShortestResponseLoadBalancer extends AbstractLoadBalancer {
+
+    /**
+     * How many times as fast as the fastest sampled upstream one without a successful request is assumed to be.
+     * It has to be preferred to get its first sample soon, and this also limits its outstanding requests to
+     * this multiple of those of the fastest one.
+     */
+    private static final int NEW_UPSTREAM_SPEED_FACTOR = 2;
 
     @Override
     public Upstream select(final List<Upstream> upstreamList, final LoadBalanceData data) {
@@ -57,12 +69,16 @@ public class ShortestResponseLoadBalancer extends AbstractLoadBalancer {
         long totalWeight = 0;
         int firstWeight = 0;
         boolean sameWeight = true;
+        long initialAverage = initialAverageElapsed(upstreamList);
+        // Without a new upstream the averages stay as recorded, so weights still decide between those below one millisecond.
+        long minAverage = Math.min(1, initialAverage);
 
         for (int i = 0; i < upstreamList.size(); i++) {
             Upstream upstream = upstreamList.get(i);
             AtomicLong inflight = upstream.getInflight();
             // Calculate the estimated response time from the product of active connections and succeeded average elapsed time.
-            long estimateResponse = upstream.getSucceededAverageElapsed() * inflight.get();
+            long averageElapsed = upstream.getSucceeded().get() == 0 ? initialAverage : Math.max(minAverage, upstream.getSucceededAverageElapsed());
+            long estimateResponse = averageElapsed * inflight.get();
             int afterWarmup = getWeight(upstream);
             weights[i] = afterWarmup;
             if (estimateResponse < shortestResponse) {
@@ -96,6 +112,27 @@ public class ShortestResponseLoadBalancer extends AbstractLoadBalancer {
             }
         }
         return trackInflight(upstreamList.get(shortestIndexes[ThreadLocalRandom.current().nextInt(shortestCount)]));
+    }
+
+    /**
+     * The average elapsed time in milliseconds that is assumed for an upstream without a successful request, at least 1.
+     * It is 0 if all upstreams have a successful request or none has.
+     */
+    private long initialAverageElapsed(final List<Upstream> upstreamList) {
+        long shortestAverage = Long.MAX_VALUE;
+        int sampled = 0;
+        for (int i = 0; i < upstreamList.size(); i++) {
+            Upstream upstream = upstreamList.get(i);
+            if (upstream.getSucceeded().get() > 0) {
+                shortestAverage = Math.min(shortestAverage, upstream.getSucceededAverageElapsed());
+                sampled++;
+            }
+        }
+        if (sampled == 0 || sampled == upstreamList.size()) {
+            return 0;
+        }
+        // rounded up, so that the factor is not exceeded
+        return Math.max(1, (shortestAverage + NEW_UPSTREAM_SPEED_FACTOR - 1) / NEW_UPSTREAM_SPEED_FACTOR);
     }
 
     private Upstream trackInflight(final Upstream upstream) {

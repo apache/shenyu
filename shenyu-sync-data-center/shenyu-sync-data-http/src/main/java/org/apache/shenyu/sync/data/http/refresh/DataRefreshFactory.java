@@ -22,6 +22,9 @@ import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.ConfigData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Channel;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Delivery;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.apache.shenyu.sync.data.api.ProxySelectorDataSubscriber;
@@ -31,6 +34,7 @@ import org.apache.shenyu.sync.data.api.AiProxyApiKeyDataSubscriber;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
 
 /**
@@ -38,7 +42,12 @@ import java.util.stream.Collectors;
  */
 public final class DataRefreshFactory {
 
-    private final EnumMap<ConfigGroupEnum, DataRefresh> refreshers = new EnumMap<>(ConfigGroupEnum.class);
+    // A dispatch can nest on the same thread. Restore its enclosing observation on exit.
+    private static final ThreadLocal<Delivery> CURRENT = new ThreadLocal<>();
+
+    private static final EnumMap<ConfigGroupEnum, DataRefresh> LEGACY_REFRESHERS = new EnumMap<>(ConfigGroupEnum.class);
+
+    private final EnumMap<ConfigGroupEnum, DataRefresh> refreshers;
 
     /**
      * Instantiates a new Data refresh factory.
@@ -76,6 +85,8 @@ public final class DataRefreshFactory {
                               final List<DiscoveryUpstreamDataSubscriber> discoveryUpstreamDataSubscribers,
                               final List<AiProxyApiKeyDataSubscriber> aiProxyApiKeyDataSubscribers,
                               final String namespaceId) {
+        // Only legacy, unscoped factories share the last registered subscriber. Each gateway owns its namespace cursors.
+        refreshers = Objects.isNull(namespaceId) ? LEGACY_REFRESHERS : new EnumMap<>(ConfigGroupEnum.class);
         refreshers.put(ConfigGroupEnum.PLUGIN, new PluginDataRefresh(pluginDataSubscriber, namespaceId));
         refreshers.put(ConfigGroupEnum.SELECTOR, new SelectorDataRefresh(pluginDataSubscriber, namespaceId));
         refreshers.put(ConfigGroupEnum.RULE, new RuleDataRefresh(pluginDataSubscriber,
@@ -104,10 +115,75 @@ public final class DataRefreshFactory {
      * @return whether a group changed
      */
     public boolean executor(final JsonObject data, final String namespaceId) {
-        List<Boolean> result = refreshers.values().stream()
-                .map(refresh -> refresh instanceof PluginDataRefresh plugins ? plugins.refresh(data, namespaceId) : refresh.refresh(data))
+        return executor(data, namespaceId, Channel.NONE);
+    }
+
+    public boolean executor(final JsonObject data, final String namespaceId, final Channel source) {
+        List<Boolean> result = refreshers.entrySet().stream()
+                .map(entry -> dispatch(data, namespaceId, source, entry.getKey(), entry.getValue()))
                 .collect(Collectors.toList());
         return result.stream().anyMatch(Boolean.TRUE::equals);
+    }
+
+    private Boolean refreshGroup(final JsonObject data, final String namespaceId, final DataRefresh refresher) {
+        return refresher instanceof PluginDataRefresh plugins ? plugins.refresh(data, namespaceId) : refresher.refresh(data);
+    }
+
+    private Boolean dispatch(final JsonObject data, final String namespaceId, final Channel source, final ConfigGroupEnum group, final DataRefresh refresh) {
+        if (source == Channel.NONE || Objects.isNull(data) || !data.has(group.name())) {
+            return refreshGroup(data, namespaceId, refresh);
+        }
+        Delivery outer = CURRENT.get();
+        try (Delivery delivery = source.begin(group, null, true)) {
+            CURRENT.set(delivery);
+            delivery.signal(Signal.DECODE, 0);
+            try {
+                return refreshGroup(data, namespaceId, refresh);
+            } catch (RuntimeException error) {
+                delivery.signal(Signal.FAILED, 0);
+                throw error;
+            }
+        } finally {
+            if (Objects.isNull(outer)) {
+                CURRENT.remove();
+            } else {
+                CURRENT.set(outer);
+            }
+        }
+    }
+
+    static void decoded(final JsonObject group, final long timestamp) {
+        Delivery delivery = CURRENT.get();
+        if (Objects.nonNull(delivery)) {
+            delivery.signal(Signal.REFRESH, 0);
+            if (group.has("lastModifyTime") && !group.get("lastModifyTime").isJsonNull()) {
+                delivery.signal(Signal.SOURCE_TIME, timestamp);
+            }
+        }
+    }
+
+    static void ruleApplication(final CompletableFuture<Void> completion) {
+        Delivery delivery = CURRENT.get();
+        if (Objects.isNull(delivery) || delivery == Delivery.NONE) {
+            return;
+        }
+        // Only the stage after completeSnapshot confirms publication of the applied cursor.
+        if (!completion.isDone()) {
+            delivery.signal(Signal.PENDING, 0);
+            delivery.application(completion.thenApply(ignored -> true), false);
+        } else if (completion.isCompletedExceptionally()) {
+            delivery.signal(Signal.APPLICATION_FAILED, 0);
+        } else {
+            delivery.signal(Signal.ADVANCED, 0);
+            delivery.signal(Signal.UPDATED, 0);
+        }
+    }
+
+    static void observe(final Signal signal, final long value) {
+        Delivery delivery = CURRENT.get();
+        if (Objects.nonNull(delivery)) {
+            delivery.signal(signal, value);
+        }
     }
 
     /**

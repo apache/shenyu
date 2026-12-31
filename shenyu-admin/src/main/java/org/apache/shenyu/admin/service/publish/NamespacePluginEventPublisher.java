@@ -18,6 +18,7 @@
 package org.apache.shenyu.admin.service.publish;
 
 import org.apache.shenyu.admin.listener.DataChangedEvent;
+import org.apache.shenyu.admin.mapper.NamespacePluginRelMapper;
 import org.apache.shenyu.admin.model.entity.PluginDO;
 import org.apache.shenyu.admin.model.enums.EventTypeEnum;
 import org.apache.shenyu.admin.model.event.AdminDataModelChangedEvent;
@@ -27,17 +28,23 @@ import org.apache.shenyu.admin.model.event.plugin.NamespacePluginChangedEvent;
 import org.apache.shenyu.admin.model.event.plugin.NamespacePluginCreatedEvent;
 import org.apache.shenyu.admin.model.vo.NamespacePluginVO;
 import org.apache.shenyu.admin.transfer.PluginTransfer;
+import org.apache.shenyu.admin.utils.PluginAnchorOrderUtils;
 import org.apache.shenyu.admin.utils.SessionUtil;
+import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
 
@@ -49,8 +56,16 @@ public class NamespacePluginEventPublisher implements AdminDataModelChangedEvent
 
     private final ApplicationEventPublisher publisher;
 
+    private final NamespacePluginRelMapper namespacePluginRelMapper;
+
     public NamespacePluginEventPublisher(final ApplicationEventPublisher publisher) {
+        this(publisher, null);
+    }
+
+    @Autowired
+    public NamespacePluginEventPublisher(final ApplicationEventPublisher publisher, final NamespacePluginRelMapper namespacePluginRelMapper) {
         this.publisher = publisher;
+        this.namespacePluginRelMapper = namespacePluginRelMapper;
     }
 
 
@@ -62,14 +77,14 @@ public class NamespacePluginEventPublisher implements AdminDataModelChangedEvent
     @Override
     public void onCreated(final NamespacePluginVO namespacePluginVO) {
         publisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.PLUGIN, DataEventTypeEnum.CREATE,
-                Collections.singletonList(PluginTransfer.INSTANCE.mapToData(namespacePluginVO))));
+                resolvedData(namespacePluginVO.getNamespaceId(), List.of(namespacePluginVO)), namespacePluginVO.getNamespaceId()));
         publish(new NamespacePluginCreatedEvent(namespacePluginVO, SessionUtil.visitorName()));
     }
 
     @Override
     public void onUpdated(final NamespacePluginVO namespacePluginVO, final NamespacePluginVO before) {
         publisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.PLUGIN, DataEventTypeEnum.UPDATE,
-                Collections.singletonList(PluginTransfer.INSTANCE.mapToData(namespacePluginVO))));
+                resolvedData(namespacePluginVO.getNamespaceId(), List.of(namespacePluginVO)), namespacePluginVO.getNamespaceId()));
         publish(new NamespacePluginChangedEvent(namespacePluginVO, before, EventTypeEnum.PLUGIN_UPDATE, SessionUtil.visitorName()));
     }
 
@@ -77,26 +92,24 @@ public class NamespacePluginEventPublisher implements AdminDataModelChangedEvent
     public void onDeleted(final NamespacePluginVO namespacePluginVO) {
         publish(new NamespacePluginChangedEvent(namespacePluginVO, null, EventTypeEnum.PLUGIN_DELETE, SessionUtil.visitorName()));
         publisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.PLUGIN, DataEventTypeEnum.DELETE,
-                Stream.of(namespacePluginVO).map(PluginTransfer.INSTANCE::mapToData).collect(Collectors.toList())));
+                Collections.singletonList(PluginTransfer.INSTANCE.mapToData(namespacePluginVO)), namespacePluginVO.getNamespaceId()));
+        publishResolvedUpdate(namespacePluginVO.getNamespaceId());
     }
 
     @Override
     public void onDeleted(final Collection<NamespacePluginVO> namespacePlugin) {
-        String namespaceId = ((Collection<?>) namespacePlugin)
-                .stream()
-                .map(NamespacePluginVO.class::cast)
-                .findFirst()
+        String namespaceId = namespacePlugin.stream()
                 .map(NamespacePluginVO::getNamespaceId)
+                .filter(Objects::nonNull)
+                .findFirst()
                 .orElse(SYS_DEFAULT_NAMESPACE_ID);
-        List<PluginDO> pluginDOList = ((Collection<?>) namespacePlugin)
-                .stream()
-                .map(NamespacePluginVO.class::cast)
+        List<PluginDO> pluginDOList = namespacePlugin.stream()
                 .map(PluginDO::buildPluginDO)
                 .collect(Collectors.toList());
         publish(new BatchNamespacePluginDeletedEvent(pluginDOList, SessionUtil.visitorName(), namespaceId));
         publisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.PLUGIN, DataEventTypeEnum.DELETE,
-                namespacePlugin.stream().map(PluginTransfer.INSTANCE::mapToData).collect(Collectors.toList())));
-
+                namespacePlugin.stream().map(PluginTransfer.INSTANCE::mapToData).collect(Collectors.toList()), namespaceId));
+        publishResolvedUpdate(namespaceId);
     }
 
     /**
@@ -106,12 +119,35 @@ public class NamespacePluginEventPublisher implements AdminDataModelChangedEvent
      */
     public void onEnabled(final Collection<NamespacePluginVO> namespacePlugin) {
         publish(new BatchNamespacePluginChangedEvent(namespacePlugin, null, EventTypeEnum.PLUGIN_UPDATE, SessionUtil.visitorName()));
-        publisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.PLUGIN, DataEventTypeEnum.UPDATE,
-                namespacePlugin.stream().map(PluginTransfer.INSTANCE::mapToData).collect(Collectors.toList())));
+        Map<String, List<NamespacePluginVO>> byNamespace = new LinkedHashMap<>();
+        for (NamespacePluginVO row : namespacePlugin) {
+            byNamespace.computeIfAbsent(row.getNamespaceId(), key -> new ArrayList<>()).add(row);
+        }
+        byNamespace.forEach((namespaceId, rows) -> publisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.PLUGIN,
+                DataEventTypeEnum.UPDATE, resolvedData(namespaceId, rows), namespaceId)));
     }
 
     @Override
     public void publish(final AdminDataModelChangedEvent event) {
         publisher.publishEvent(event);
+    }
+
+    private void publishResolvedUpdate(final String namespaceId) {
+        if (Objects.isNull(namespacePluginRelMapper)) {
+            return;
+        }
+        publisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.PLUGIN, DataEventTypeEnum.UPDATE,
+                resolvedData(namespaceId, Collections.emptyList()), namespaceId));
+    }
+
+    private List<PluginData> resolvedData(final String namespaceId, final List<NamespacePluginVO> fallback) {
+        if (Objects.isNull(namespacePluginRelMapper)) {
+            return fallback.stream().map(PluginTransfer.INSTANCE::mapToData).collect(Collectors.toList());
+        }
+        List<NamespacePluginVO> rows = namespacePluginRelMapper.selectAllByNamespaceId(namespaceId);
+        Map<String, Integer> effectiveSorts = PluginAnchorOrderUtils.resolveEffectiveSorts(rows.stream()
+                .map(row -> PluginAnchorOrderUtils.row(row.getName(), row.getSort(), row.getSortAfter(), row.getSortBefore()))
+                .toList());
+        return rows.stream().map(row -> PluginTransfer.INSTANCE.mapToData(row, effectiveSorts)).collect(Collectors.toList());
     }
 }

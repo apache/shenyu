@@ -80,4 +80,24 @@ public final class ServiceIngressCacheTest {
         assertTrue(cache.getIngressName(SVC_NS, SVC_NAME).isEmpty());
         assertNull(cache.removeAllIngressName(SVC_NS, SVC_NAME));
     }
+
+    @Test
+    public void testKeysWithHyphensDoNotCollideAcrossNamespaces() {
+        ServiceIngressRelation first = new ServiceIngressRelation("ns-a", "ing-1", null);
+        ServiceIngressRelation second = new ServiceIngressRelation("ns", "ing-2", null);
+        try {
+            cache.putIngressName("ns-a", "b", first);
+            cache.putIngressName("ns", "a-b", second);
+
+            assertEquals(List.of(first), cache.getIngressName("ns-a", "b"));
+            assertEquals(List.of(second), cache.getIngressName("ns", "a-b"));
+
+            cache.removeSpecifiedIngressName("ns-a", "b", "ns-a", "ing-1");
+            assertTrue(cache.getIngressName("ns-a", "b").isEmpty());
+            assertEquals(List.of(second), cache.getIngressName("ns", "a-b"));
+        } finally {
+            cache.removeAllIngressName("ns-a", "b");
+            cache.removeAllIngressName("ns", "a-b");
+        }
+    }
 }

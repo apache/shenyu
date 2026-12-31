@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.sync.data.websocket.client;
 
 import com.google.gson.JsonElement;
+import com.google.gson.JsonParseException;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
 import org.apache.shenyu.common.constant.Constants;
@@ -31,14 +32,20 @@ import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.enums.RunningModeEnum;
 import org.apache.shenyu.common.timer.AbstractRoundTask;
+import org.apache.shenyu.common.timer.TaskEntity;
 import org.apache.shenyu.common.timer.Timer;
 import org.apache.shenyu.common.timer.TimerTask;
 import org.apache.shenyu.common.timer.WheelTimerFactory;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.JsonUtils;
 import org.apache.shenyu.common.utils.SystemInfoUtils;
+import org.apache.shenyu.plugin.sync.data.websocket.handler.AbstractDataHandler.SnapshotRejection;
 import org.apache.shenyu.plugin.sync.data.websocket.handler.WebsocketDataHandler;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Channel;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Delivery;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamDataSubscriber;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.apache.shenyu.sync.data.api.NamespaceRevisionSubscriber;
@@ -46,6 +53,7 @@ import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.apache.shenyu.sync.data.api.ProxySelectorDataSubscriber;
 import org.apache.shenyu.sync.data.api.AiProxyApiKeyDataSubscriber;
 import org.java_websocket.client.WebSocketClient;
+import org.java_websocket.framing.CloseFrame;
 import org.java_websocket.handshake.ServerHandshake;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -56,6 +64,7 @@ import org.apache.shenyu.common.concurrent.ShenyuThreadPoolExecutor;
 
 import java.io.IOException;
 import java.io.StringReader;
+import java.net.Socket;
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
@@ -97,9 +106,15 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
 
     private static final long MAX_RECONNECT_BACKOFF_MS = TimeUnit.SECONDS.toMillis(60);
 
+    private static final long RECONNECT_TIMEOUT_MS = TimeUnit.SECONDS.toMillis(10);
+
+    private static final int MAX_RECONNECT_FAILURES = 10;
+
     private static final int MAX_CONSECUTIVE_SYNC_FAILURES = 3;
 
     private volatile boolean alreadySync = Boolean.FALSE;
+
+    private final Channel channel;
 
     private InitialSyncState initialSyncState;
 
@@ -138,6 +153,8 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
 
     private volatile Thread reconnectThread;
 
+    private volatile TimerTask reconnectTimeout;
+
     private final Consumer<ShenyuWebsocketClient> onMasterLostCallback;
 
     /**
@@ -162,6 +179,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
     ) {
         super(serverUri);
         this.promptRegistryCapable = false;
+        channel = ConfigLifecycleRecorder.of(pluginDataSubscriber).channel(true);
         this.onMasterLostCallback = null;
         this.namespaceId = namespaceId;
         this.addHeader(Constants.SHENYU_NAMESPACE_ID, namespaceId);
@@ -263,12 +281,13 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
                                  final Consumer<ShenyuWebsocketClient> onMasterLostCallback) {
         super(serverUri, headers);
         this.promptRegistryCapable = Objects.nonNull(headers) && Constants.PROMPT_REGISTRY_V1.equals(headers.get(Constants.X_SHENYU_PROMPT_REGISTRY));
+        channel = ConfigLifecycleRecorder.of(pluginDataSubscriber).channel(true);
         this.revisionTarget = Objects.isNull(headers) ? null : headers.get(NamespaceConfigRevision.TARGET_HEADER);
         if (Objects.nonNull(revisionTarget)) {
             this.revisionSubscriber = (NamespaceRevisionSubscriber) pluginDataSubscriber;
         }
         if (Objects.nonNull(initialSyncReady)) {
-            this.initialSyncState = new InitialSyncState(initialSyncReady, this::resetSyncFailures);
+            this.initialSyncState = new InitialSyncState(initialSyncReady, this::resetSyncFailures, channel);
         }
         this.namespaceId = namespaceId;
         this.onMasterLostCallback = onMasterLostCallback;
@@ -306,7 +325,17 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
     public boolean connectBlocking() {
         boolean success = false;
         try {
-            success = super.connectBlocking();
+            // Java-WebSocket 1.5.0 calls this override even after an interrupted reset().
+            if (Thread.currentThread() == reconnectThread) {
+                if (manuallyClosed.get() || Thread.currentThread().isInterrupted() || Objects.isNull(reconnectTimeout)) {
+                    return false;
+                }
+                success = super.connectBlocking(RECONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            } else {
+                success = super.connectBlocking();
+            }
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
         } catch (Exception exception) {
             LOG.error("websocket connection server[{}] is error.....[{}]", this.getURI().toString(), exception.getMessage());
         }
@@ -323,6 +352,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
         runningMode = null;
         masterUrl = null;
         isConnectedToMaster = false;
+        diagnostics().signal(Signal.OPEN, consecutiveSyncFailures.get());
         websocketDataHandler.resetApplications();
         LOG.info("websocket connection server[{}] is opened, sending sync msg", this.getURI().toString());
         send(DataEventTypeEnum.RUNNING_MODE.name());
@@ -334,6 +364,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
                 send(WebsocketSyncFrame.STRUCTURED_SYNC_CAPABILITY);
                 send(WebsocketSyncFrame.REQUEST_PREFIX + initialSyncState.begin());
             } else {
+                diagnostics().signal(Signal.LEGACY, 0);
                 send(DataEventTypeEnum.MYSELF.name());
             }
             alreadySync = true;
@@ -346,6 +377,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
         try {
             eventType = readStringField(result, RunningModeConstants.EVENT_TYPE);
         } catch (RuntimeException ex) {
+            diagnostics().signal(Signal.PARSE_ERROR, 0);
             LOG.warn("Ignoring unparseable websocket frame from server[{}]", this.getURI());
             return;
         }
@@ -377,6 +409,9 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
                 handleResult(result);
             }
         } catch (RuntimeException ex) {
+            if (ex instanceof JsonParseException) {
+                diagnostics().signal(Signal.PARSE_ERROR, 0);
+            }
             if (Objects.nonNull(initialSyncState)) {
                 initialSyncState.invalidate();
             }
@@ -433,11 +468,17 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
     
     @Override
     public void onError(final Exception e) {
+        if (e instanceof InterruptedException && Thread.currentThread() == reconnectThread) {
+            // reset() reports an interrupted close through onError and then proceeds to connectBlocking().
+            Thread.currentThread().interrupt();
+            return;
+        }
         LOG.error("websocket server[{}] is error.....", getURI(), e);
     }
     
     @Override
     public void close() {
+        diagnostics().signal(Signal.DISCONNECTED, 0);
         if (Objects.nonNull(initialSyncState)) {
             initialSyncState.invalidate();
         }
@@ -456,9 +497,10 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
         if (Objects.nonNull(timerTask)) {
             timerTask.cancel();
         }
-        Thread currentReconnectThread = this.reconnectThread;
-        if (Objects.nonNull(currentReconnectThread)) {
-            currentReconnectThread.interrupt();
+        synchronized (reconnecting) {
+            if (Objects.nonNull(reconnectThread)) {
+                reconnectThread.interrupt();
+            }
         }
         this.close();
     }
@@ -510,23 +552,76 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
             if (waitMs > 0) {
                 Thread.sleep(waitMs);
             }
-            try {
-                this.reconnectBlocking();
-            } finally {
-                lastReconnectAttemptTime = System.currentTimeMillis();
+            if (!manuallyClosed.get()) {
+                reconnectWithTimeout();
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         } catch (Exception e) {
-            reconnectBackoff.set(Math.min(reconnectBackoff.get() + 1, 10));
             LOG.error("websocket reconnect server[{}] error", this.getURI(), e);
         } finally {
-            this.reconnectThread = null;
-            this.reconnecting.set(false);
+            synchronized (reconnecting) {
+                this.reconnectThread = null;
+                this.reconnecting.set(false);
+            }
             if (this.manuallyClosed.get()) {
                 this.close();
             }
         }
+    }
+
+    private void reconnectWithTimeout() {
+        // reset() also waits for the previous connection's close latch, before the timed connect starts.
+        TimerTask timeout = new TimerTask(RECONNECT_TIMEOUT_MS) {
+            @Override
+            public void run(final TaskEntity taskEntity) {
+                synchronized (reconnecting) {
+                    // A cancelled callback may already be queued, and the worker may have been reused.
+                    if (reconnectTimeout == this && !isOpen()) {
+                        reconnectTimeout = null;
+                        reconnectThread.interrupt();
+                    }
+                }
+            }
+        };
+        reconnectTimeout = timeout;
+        boolean connected = false;
+        try {
+            timer.add(timeout);
+            connected = reconnectBlocking();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            final boolean timedOut;
+            synchronized (reconnecting) {
+                timedOut = Objects.isNull(reconnectTimeout);
+                reconnectTimeout = null;
+            }
+            timeout.cancel();
+            lastReconnectAttemptTime = System.currentTimeMillis();
+            if (timedOut) {
+                // Consume only the timeout interrupt before returning the worker to the executor.
+                Thread.interrupted();
+                LOG.warn("websocket reconnect server[{}] timed out", getURI());
+            }
+            if (!connected) {
+                reconnectBackoff.updateAndGet(failures -> Math.min(failures + 1, MAX_RECONNECT_FAILURES));
+                closeReconnectAttempt();
+            }
+        }
+    }
+
+    private void closeReconnectAttempt() {
+        // close() only handles open sessions. A stalled handshake can still have a blocked socket reader.
+        Socket socket = getSocket();
+        if (Objects.nonNull(socket)) {
+            try {
+                socket.close();
+            } catch (IOException exception) {
+                LOG.warn("Failed to close websocket socket for [{}]", getURI(), exception);
+            }
+        }
+        closeConnection(CloseFrame.ABNORMAL_CLOSE, "reconnect failed");
     }
 
     private long calculateBackoff() {
@@ -535,7 +630,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
             return 0;
         }
         long base = Math.min(
-                MIN_RECONNECT_BACKOFF_MS * (1L << Math.min(failures - 1, 10)),
+                MIN_RECONNECT_BACKOFF_MS * (1L << Math.min(failures - 1, MAX_RECONNECT_FAILURES)),
                 MAX_RECONNECT_BACKOFF_MS);
         return base + (long) (base * 0.5 * ThreadLocalRandom.current().nextDouble());
     }
@@ -572,6 +667,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
             // a frame that cannot be interpreted as a config message is a protocol-shape
             // mismatch, not a recoverable config change: ignore it like the previous
             // behavior instead of dropping the connection
+            diagnostics().signal(Signal.PARSE_ERROR, 0);
             LOG.warn("Failed to parse websocket message from server[{}], the message will be ignored", this.getURI(), ex);
             return;
         }
@@ -590,6 +686,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
         try {
             websocketData = GsonUtils.getGson().fromJson(payload, WebsocketData.class);
         } catch (RuntimeException ex) {
+            diagnostics().signal(Signal.PARSE_ERROR, 0);
             LOG.warn("Failed to parse websocket message from server[{}], the message will be ignored", this.getURI(), ex);
             return;
         }
@@ -604,22 +701,25 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
         }
         ConfigGroupEnum groupEnum;
         String eventType;
+        DataEventTypeEnum event;
         String json;
         try {
             groupEnum = ConfigGroupEnum.acquireByName(websocketData.getGroupType());
             eventType = websocketData.getEventType();
-            DataEventTypeEnum.acquireByName(eventType);
+            event = DataEventTypeEnum.acquireByName(eventType);
             json = GsonUtils.getInstance().toJson(websocketData.getData());
         } catch (RuntimeException ex) {
+            diagnostics().signal(Signal.UNKNOWN_GROUP_OR_EVENT, 0);
             LOG.warn("Failed to resolve websocket message group from server[{}], the message will be ignored", this.getURI(), ex);
             return;
         }
-        try {
-            applyConfiguration(websocketData, groupEnum, json, eventType);
-            // Individual payloads, including legacy MYSELF and standalone snapshots,
-            // cannot prove that the complete sync cycle succeeded. Only the framed
-            // completion callback may reset the failure budget and cooldown.
+        try (Delivery delivery = diagnostics().begin(groupEnum, event, websocketData.isFullSnapshot())) {
+            dispatch(websocketData, groupEnum, event, json, delivery);
         } catch (RuntimeException ex) {
+            // Publish the failure before recovery can disconnect this generation.
+            if (org.apache.shenyu.common.utils.InitialSyncApplication.isActive()) {
+                diagnostics().signal(Signal.APPLICATION_FAILED, 0);
+            }
             handleSyncFailure(ex, groupEnum.name(), eventType);
             if (org.apache.shenyu.common.utils.InitialSyncApplication.isActive()) {
                 throw ex;
@@ -627,25 +727,53 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
         }
     }
 
-    private void applyConfiguration(final WebsocketData<?> websocketData, final ConfigGroupEnum groupEnum, final String json, final String eventType) {
+    private void dispatch(final WebsocketData<?> websocketData, final ConfigGroupEnum groupEnum, final DataEventTypeEnum event,
+                          final String json, final Delivery delivery) {
+        String eventType = websocketData.getEventType();
         if (groupEnum == ConfigGroupEnum.PLUGIN && Objects.nonNull(namespaceId) && Objects.nonNull(websocketData.getNamespaceId())
                 && !namespaceId.equals(websocketData.getNamespaceId())) {
+            delivery.signal(Signal.NAMESPACE_MISMATCH, 0);
             throw new IllegalArgumentException("Plugin frame namespace does not match the connection");
         }
-        if (websocketData.isFullSnapshot()) {
-            if (!DataEventTypeEnum.REFRESH.name().equals(eventType) && !DataEventTypeEnum.MYSELF.name().equals(eventType)) {
-                throw new IllegalArgumentException("Snapshot requires a refresh event");
+        try {
+            if (websocketData.isFullSnapshot()) {
+                if (!DataEventTypeEnum.REFRESH.name().equals(eventType) && !DataEventTypeEnum.MYSELF.name().equals(eventType)) {
+                    throw new IllegalArgumentException("Snapshot requires a refresh event");
+                }
+                websocketDataHandler.snapshot(groupEnum, json, websocketData.getNamespaceId(), namespaceId);
+            } else if (promptRegistryCapable && groupEnum == ConfigGroupEnum.PLUGIN) {
+                websocketDataHandler.executeScopedPlugin(json, eventType, namespaceId, delivery);
+            } else if (delivery == Delivery.NONE) {
+                websocketDataHandler.executor(groupEnum, json, eventType, namespaceId);
+            } else {
+                websocketDataHandler.executor(groupEnum, json, eventType, namespaceId, delivery);
             }
-            websocketDataHandler.snapshot(groupEnum, json, websocketData.getNamespaceId(), namespaceId);
-        } else if (promptRegistryCapable && groupEnum == ConfigGroupEnum.PLUGIN) {
-            websocketDataHandler.executor(groupEnum, json, eventType, namespaceId, true);
-        } else {
-            websocketDataHandler.executor(groupEnum, json, eventType, namespaceId);
+            // Individual payloads, including legacy MYSELF and standalone snapshots,
+            // cannot prove that the complete sync cycle succeeded. Only the framed
+            // completion callback may reset the failure budget and cooldown.
+        } catch (RuntimeException ex) {
+            delivery.signal(failureSignal(websocketData, event, ex), 0);
+            throw ex;
         }
+    }
+
+    private Channel diagnostics() {
+        return Objects.requireNonNullElse(channel, Channel.NONE);
+    }
+
+    private Signal failureSignal(final WebsocketData<?> data, final DataEventTypeEnum event, final RuntimeException error) {
+        if (!data.isFullSnapshot()) {
+            return Signal.FAILED;
+        }
+        if (event != DataEventTypeEnum.REFRESH && event != DataEventTypeEnum.MYSELF) {
+            return Signal.SNAPSHOT_EVENT_MISMATCH;
+        }
+        return error instanceof SnapshotRejection rejection ? rejection.reason() : Signal.FAILED;
     }
 
     private void resetSyncFailures() {
         consecutiveSyncFailures.set(0);
+        diagnostics().signal(Signal.CONSECUTIVE_FAILURES, 0);
         nextSyncRetryAt = 0;
     }
 
@@ -697,6 +825,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
      */
     private void handleSyncFailure(final RuntimeException ex, final String groupType, final String eventType) {
         int failures = consecutiveSyncFailures.updateAndGet(value -> Math.min(value + 1, MAX_CONSECUTIVE_SYNC_FAILURES));
+        diagnostics().signal(Signal.CONSECUTIVE_FAILURES, failures);
         if (failures >= MAX_CONSECUTIVE_SYNC_FAILURES) {
             if (nextSyncRetryAt == 0) {
                 nextSyncRetryAt = System.nanoTime() + MAX_RECONNECT_BACKOFF_MS * 1_000_000L;

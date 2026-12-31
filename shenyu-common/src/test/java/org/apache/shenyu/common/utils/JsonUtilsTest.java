@@ -60,6 +60,16 @@ public final class JsonUtilsTest {
     }
 
     @Test
+    public void tryJsonToNode() {
+        assertEquals("text", JsonUtils.tryJsonToNode("/*c*/ 'text'\n").orElseThrow().textValue());
+        assertEquals(123, JsonUtils.tryJsonToNode(EXPECTED_JSON).orElseThrow().get("id").intValue());
+        assertTrue(JsonUtils.tryJsonToNode("null").orElseThrow().isNull());
+        assertTrue(JsonUtils.tryJsonToNode("").orElseThrow().isMissingNode());
+        assertTrue(JsonUtils.tryJsonToNode("plain text").isEmpty());
+        assertTrue(JsonUtils.tryJsonToNode("\"text\" and more").isEmpty());
+    }
+
+    @Test
     public void toJson() {
         List<String> testList = new LinkedList<>();
         Map<String, String> testMap = new HashMap<>();

@@ -103,6 +103,6 @@ public final class ServiceIngressCache {
     }
 
     private String getKey(final String namespace, final String name) {
-        return String.format("%s-%s", namespace, name);
+        return namespace + "/" + name;
     }
 }

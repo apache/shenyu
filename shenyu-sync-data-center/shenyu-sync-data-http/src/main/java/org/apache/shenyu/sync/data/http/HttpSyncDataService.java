@@ -22,6 +22,7 @@ import com.google.common.collect.Lists;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParseException;
 import okhttp3.Headers;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -42,6 +43,9 @@ import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.SystemInfoUtils;
 import org.apache.shenyu.common.utils.ThreadUtils;
 import org.apache.shenyu.sync.data.api.AuthDataSubscriber;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Channel;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamDataSubscriber;
 import org.apache.shenyu.sync.data.api.MetaDataSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
@@ -54,6 +58,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.web.context.WebServerInitializedEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.http.HttpStatus;
 import org.springframework.util.Assert;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
@@ -92,6 +97,8 @@ public class HttpSyncDataService implements SyncDataService {
 
     private final List<String> serverList;
 
+    private final List<Channel> sources;
+
     private final boolean compactDiscoveryPayload;
 
     private final DataRefreshFactory factory;
@@ -129,6 +136,8 @@ public class HttpSyncDataService implements SyncDataService {
                 StringUtils.defaultIfBlank(shenyuConfig.getNamespace(), Constants.SYS_DEFAULT_NAMESPACE_ID)
         );
         this.serverList = Lists.newArrayList(Splitter.on(",").split(httpConfig.getUrl()));
+        ConfigLifecycleRecorder recorder = ConfigLifecycleRecorder.of(pluginDataSubscriber);
+        this.sources = serverList.stream().map(server -> recorder.channel(false)).toList();
         this.okHttpClient = okHttpClient;
         this.shenyuConfig = shenyuConfig;
         this.start();
@@ -172,7 +181,9 @@ public class HttpSyncDataService implements SyncDataService {
                     new LinkedBlockingQueue<>(),
                     ShenyuThreadFactory.create("http-long-polling", true));
             // start long polling, each server creates a thread to listen for changes.
-            this.serverList.forEach(server -> this.executor.execute(new HttpLongPollingTask(server)));
+            for (int index = 0; index < threadSize; index++) {
+                this.executor.execute(new HttpLongPollingTask(serverList.get(index), sources.get(index)));
+            }
         } else {
             LOG.info("shenyu http long polling was started, executor=[{}]", executor);
         }
@@ -182,7 +193,7 @@ public class HttpSyncDataService implements SyncDataService {
         for (int index = 0; index < this.serverList.size(); index++) {
             String server = serverList.get(index);
             try {
-                this.doFetchGroupConfig(server, groups);
+                this.doFetchGroupConfig(server, sources.get(index), groups);
                 break;
             } catch (ShenyuException e) {
                 // no available server, throw exception.
@@ -194,7 +205,7 @@ public class HttpSyncDataService implements SyncDataService {
         }
     }
 
-    private void doFetchGroupConfig(final String server, final ConfigGroupEnum... groups) {
+    private void doFetchGroupConfig(final String server, final Channel source, final ConfigGroupEnum... groups) {
         StringBuilder params = new StringBuilder();
         for (ConfigGroupEnum groupKey : groups) {
             params.append("groupKeys").append("=").append(groupKey.name()).append("&");
@@ -211,6 +222,8 @@ public class HttpSyncDataService implements SyncDataService {
         Request request = builder.get().build();
         try (Response response = okHttpClient.newCall(request).execute()) {
             if (!response.isSuccessful()) {
+                discardRejectedToken(request, response);
+                source.signal(Signal.TRANSPORT_ERROR, 0);
                 String message = String.format("fetch config fail from server[%s], http status code[%s]", url, response.code());
                 LOG.warn(message);
                 throw new ShenyuException(message);
@@ -219,12 +232,16 @@ public class HttpSyncDataService implements SyncDataService {
             Assert.notNull(responseBody, "Resolve response responseBody failed.");
             json = responseBody.string();
         } catch (IOException e) {
+            source.signal(Signal.TRANSPORT_ERROR, 0);
             String message = String.format("fetch config fail from server[%s], %s", url, e.getMessage());
             LOG.warn(message);
             throw new ShenyuException(message, e);
         }
-        // update local cache
-        boolean updated = this.updateCacheWithJson(json);
+        applyFetchedGroups(server, source, groups, json);
+    }
+
+    private void applyFetchedGroups(final String server, final Channel source, final ConfigGroupEnum[] groups, final String json) {
+        boolean updated = this.updateCacheWithJson(json, source);
         // A successful update to another group must not bypass the retry delay for failed rules.
         final int retryDelay = Arrays.asList(groups).contains(ConfigGroupEnum.RULE) ? factory.ruleRecoveryDelaySeconds() : 0;
         if (updated && retryDelay == 0) {
@@ -242,15 +259,22 @@ public class HttpSyncDataService implements SyncDataService {
      * update local cache.
      *
      * @param json the response from config server.
+     * @param source the poller that received this response
      * @return true: the local cache was updated. false: not updated.
      */
-    private boolean updateCacheWithJson(final String json) {
-        JsonObject jsonObject = GsonUtils.getGson().fromJson(json, JsonObject.class);
-        // if the config cache will be updated?
-        return factory.executor(jsonObject.getAsJsonObject("data"));
+    private boolean updateCacheWithJson(final String json, final Channel source) {
+        JsonObject data;
+        try {
+            JsonObject response = GsonUtils.getGson().fromJson(json, JsonObject.class);
+            data = Objects.requireNonNull(response.getAsJsonObject("data"), "Missing HTTP configuration data");
+        } catch (RuntimeException error) {
+            source.signal(Signal.PARSE_ERROR, 0);
+            throw error;
+        }
+        return factory.executor(data, StringUtils.defaultIfBlank(shenyuConfig.getNamespace(), Constants.SYS_DEFAULT_NAMESPACE_ID), source);
     }
 
-    private void doLongPolling(final String server) {
+    private Request listenerRequest(final String server) {
         MultiValueMap<String, String> params = new LinkedMultiValueMap<>(8);
         for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
             // The server may already have rolled back to the last good digest.
@@ -277,15 +301,20 @@ public class HttpSyncDataService implements SyncDataService {
         Headers headers = headerBuilder.build();
         String listenerUrl = server + Constants.SHENYU_ADMIN_PATH_CONFIGS_LISTENER;
         String uri = UriComponentsBuilder.fromHttpUrl(listenerUrl).queryParams(params).build(true).toUriString();
-        Request request = new Request.Builder()
+        return new Request.Builder()
                 .url(uri)
                 .headers(headers)
                 .post(RequestBody.create("", null))
                 .build();
+    }
 
+    private void doLongPolling(final String server, final Channel source) {
+        Request request = listenerRequest(server);
         JsonArray groupJson;
         try (Response response = okHttpClient.newCall(request).execute()) {
             if (!response.isSuccessful()) {
+                discardRejectedToken(request, response);
+                source.signal(Signal.TRANSPORT_ERROR, 0);
                 String message = String.format("listener configs fail, server:[%s], http status code[%s]", server, response.code());
                 throw new ShenyuException(message);
             }
@@ -302,22 +331,47 @@ public class HttpSyncDataService implements SyncDataService {
                 return;
             }
             groupJson = element.getAsJsonArray();
+        } catch (JsonParseException | IllegalStateException error) {
+            source.signal(Signal.PARSE_ERROR, 0);
+            throw error;
         } catch (IOException e) {
+            source.signal(Signal.TRANSPORT_ERROR, 0);
             String message = String.format("listener configs fail, server:[%s], %s", server, e.getMessage());
             throw new ShenyuException(message, e);
         }
 
+        fetchChanges(server, source, groupJson);
+    }
+
+    private void discardRejectedToken(final Request request, final Response response) {
+        if (response.code() == HttpStatus.UNAUTHORIZED.value()) {
+            accessTokenManager.discard(request.header(Constants.X_ACCESS_TOKEN));
+        }
+    }
+
+    private void fetchChanges(final String server, final Channel source, final JsonArray groupJson) {
         if (Objects.nonNull(groupJson) && !groupJson.isEmpty()) {
             // fetch group configuration async.
-            ConfigGroupEnum[] changedGroups = GsonUtils.getGson().fromJson(groupJson, ConfigGroupEnum[].class);
+            ConfigGroupEnum[] changedGroups;
+            try {
+                changedGroups = GsonUtils.getGson().fromJson(groupJson, ConfigGroupEnum[].class);
+                // Gson decodes unknown enum names as null. Keep these failures on the polling retry path.
+                for (ConfigGroupEnum group : changedGroups) {
+                    Objects.requireNonNull(group, "Unknown HTTP configuration group");
+                }
+            } catch (RuntimeException error) {
+                source.signal(Signal.PARSE_ERROR, 0);
+                throw error;
+            }
             LOG.info("Group config changed: {}", Arrays.toString(changedGroups));
-            this.doFetchGroupConfig(server, changedGroups);
+            this.doFetchGroupConfig(server, source, changedGroups);
         }
     }
 
     @Override
     public void close() {
         RUNNING.set(false);
+        sources.forEach(source -> source.signal(Signal.DISCONNECTED, 0));
         if (Objects.nonNull(executor)) {
             executor.shutdownNow();
             // help gc
@@ -329,7 +383,14 @@ public class HttpSyncDataService implements SyncDataService {
 
         private final String server;
 
+        private final Channel source;
+
         HttpLongPollingTask(final String server) {
+            this(server, Channel.NONE);
+        }
+
+        HttpLongPollingTask(final String server, final Channel source) {
+            this.source = source;
             this.server = server;
         }
 
@@ -340,7 +401,7 @@ public class HttpSyncDataService implements SyncDataService {
                 for (int time = 1; time <= retryTimes && polling(); time++) {
                     try {
                         //do long polling.
-                        doLongPolling(server);
+                        doLongPolling(server, source);
                         break;
                     } catch (Exception e) {
                         if (!polling()) {

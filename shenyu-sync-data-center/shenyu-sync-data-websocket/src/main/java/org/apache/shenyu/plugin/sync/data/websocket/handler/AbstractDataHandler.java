@@ -22,6 +22,7 @@ import java.util.List;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 
 /**
  * The type Abstract data handler.
@@ -77,7 +78,7 @@ public abstract class AbstractDataHandler<T> implements DataHandler {
     public void handleSnapshot(final String json, final String namespaceId) {
         List<T> dataList = convert(json);
         if (java.util.Objects.isNull(dataList)) {
-            throw new IllegalArgumentException("A snapshot must contain a data array");
+            throw new SnapshotRejection(Signal.INVALID_SNAPSHOT, "A snapshot must contain a data array");
         }
         doSnapshot(dataList, namespaceId);
     }
@@ -88,7 +89,7 @@ public abstract class AbstractDataHandler<T> implements DataHandler {
      * @param namespaceId namespace to replace
      */
     protected void doSnapshot(final List<T> dataList, final String namespaceId) {
-        throw new IllegalArgumentException("Namespace snapshots are supported only for plugins, selectors and rules");
+        throw new SnapshotRejection(Signal.UNSUPPORTED_SNAPSHOT, "Namespace snapshots are supported only for plugins, selectors and rules");
     }
 
     @Override
@@ -118,6 +119,23 @@ public abstract class AbstractDataHandler<T> implements DataHandler {
                 break;
             default:
                 break;
+        }
+    }
+
+    /** Distinguishes validation from handler failures without parsing exception text. */
+    public static final class SnapshotRejection extends IllegalArgumentException {
+
+        private static final long serialVersionUID = 1L;
+
+        private final Signal reason;
+
+        SnapshotRejection(final Signal reason, final String message) {
+            super(message);
+            this.reason = reason;
+        }
+
+        public Signal reason() {
+            return reason;
         }
     }
 }

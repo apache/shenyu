@@ -42,6 +42,7 @@ import java.util.Objects;
  * @param requestedModel client model before provider overrides
  * @param selectedModel final upstream model selected during request preparation
  * @param cacheCompatible whether the prepared exchange is compatible with exact response caching
+ * @param authorizedModel configured model used for admission, independent of the client payload
  */
 public record AiPreparedExchange(
         AiUpstreamRequest request,
@@ -56,7 +57,8 @@ public record AiPreparedExchange(
         String providerName,
         String requestedModel,
         String selectedModel,
-        boolean cacheCompatible) {
+        boolean cacheCompatible,
+        String authorizedModel) {
 
     /**
      * Check the model in the provider-ready body before using a cached result or sending an attempt.

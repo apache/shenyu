@@ -23,28 +23,36 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.config.ShenyuConfig.RuleMatchCache;
 import org.apache.shenyu.common.config.ShenyuConfig.SelectorMatchCache;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.BaseData;
 import org.apache.shenyu.common.dto.NamespaceConfigRevision;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.enums.PluginHandlerEventEnum;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
+import org.apache.shenyu.common.utils.PluginOrderResolver;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.base.handler.PluginSnapshotDataHandler;
 import org.apache.shenyu.plugin.base.lifecycle.SharedResourcePool.LifecycleException;
 import org.apache.shenyu.plugin.base.lifecycle.SharedResourcePool.Reason;
 import org.apache.shenyu.plugin.base.revision.NamespaceRevisionRegistry;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Mutation;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Outcome;
 import org.apache.shenyu.sync.data.api.NamespaceRevisionSubscriber;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.lang.NonNull;
 
 import java.util.AbstractMap;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -54,6 +62,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.locks.Lock;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -62,7 +72,7 @@ import java.util.stream.StreamSupport;
 /**
  * The type Common plugin data subscriber.
  */
-public class CommonPluginDataSubscriber implements PluginDataSubscriber, NamespaceRevisionSubscriber {
+public class CommonPluginDataSubscriber implements PluginDataSubscriber, NamespaceRevisionSubscriber, ConfigLifecycleRecorder.Provider, DisposableBean {
     
     private static final Logger LOG = LoggerFactory.getLogger(CommonPluginDataSubscriber.class);
 
@@ -70,6 +80,8 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
 
     private final Striped<Lock> pluginUpdates = Striped.lazyWeakLock(PLUGIN_UPDATE_STRIPES);
     
+    private volatile ConfigLifecycleRecorder recorder;
+
     private NamespaceRevisionRegistry revisions = new NamespaceRevisionRegistry();
 
     private final Map<String, PluginDataHandler> handlerMap;
@@ -92,10 +104,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
     public CommonPluginDataSubscriber(final List<PluginDataHandler> pluginDataHandlerList,
                                       final SelectorMatchCache selectorMatchConfig,
                                       final RuleMatchCache ruleMatchCacheConfig) {
-        this.handlerMap = pluginDataHandlerList.stream().collect(Collectors.toConcurrentMap(PluginDataHandler::pluginNamed, e -> e));
-        this.builtInHandlerNames = Set.copyOf(handlerMap.keySet());
-        this.selectorMatchConfig = selectorMatchConfig;
-        this.ruleMatchCacheConfig = ruleMatchCacheConfig;
+        this(pluginDataHandlerList, null, selectorMatchConfig, ruleMatchCacheConfig);
     }
     
     /**
@@ -110,6 +119,15 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
                                       final ApplicationEventPublisher eventPublisher,
                                       final SelectorMatchCache selectorMatchConfig,
                                       final RuleMatchCache ruleMatchCacheConfig) {
+        this(pluginDataHandlerList, eventPublisher, selectorMatchConfig, ruleMatchCacheConfig, ConfigLifecycleRecorder.NONE);
+    }
+
+    public CommonPluginDataSubscriber(final List<PluginDataHandler> pluginDataHandlerList,
+                                      final ApplicationEventPublisher eventPublisher,
+                                      final SelectorMatchCache selectorMatchConfig,
+                                      final RuleMatchCache ruleMatchCacheConfig,
+                                      final ConfigLifecycleRecorder recorder) {
+        this.recorder = ConfigLifecycleRecorder.isolated(recorder);
         this.handlerMap = pluginDataHandlerList.stream().collect(Collectors.toConcurrentMap(PluginDataHandler::pluginNamed, e -> e));
         this.builtInHandlerNames = Set.copyOf(handlerMap.keySet());
         this.eventPublisher = eventPublisher;
@@ -303,7 +321,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
             return;
         }
         final Map<String, List<SelectorData>> dataByNamespace = new LinkedHashMap<>();
-        dataList.stream().filter(Objects::nonNull).forEach(data -> {
+        dataList.stream().filter(data -> present(ConfigGroupEnum.SELECTOR, data)).forEach(data -> {
             final String namespaceId = StringUtils.defaultIfBlank(data.getNamespaceId(), Constants.SYS_DEFAULT_NAMESPACE_ID);
             data.setNamespaceId(namespaceId);
             dataByNamespace.computeIfAbsent(namespaceId, key -> new ArrayList<>()).add(data);
@@ -333,6 +351,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
             if (Objects.nonNull(data) && Objects.nonNull(data.getPluginName())) {
                 incoming.add(data);
             } else {
+                invalid(ConfigGroupEnum.SELECTOR, data);
                 LOG.warn("skip malformed selector row without plugin name in snapshot for namespaces {}", namespaceId);
             }
         }
@@ -345,7 +364,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
                 .collect(Collectors.toList());
         // Merge and sort once per affected plugin bucket instead of per selector row.
         if (!incoming.isEmpty()) {
-            cache.refreshSelectorData(incoming);
+            writeBatch(ConfigGroupEnum.SELECTOR, () -> cache.refreshSelectorData(incoming));
         }
         try {
             // Removal callbacks run first so handler state keyed by row id is installed last, and each
@@ -356,20 +375,22 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
                 if (runCallback(propagateHandlerFailures, data, () -> {
                     // the concurrent handler map rejects null keys, and a dangling selector carries no plugin name
                     if (StringUtils.isNotBlank(data.getPluginName())) {
-                        Optional.ofNullable(handlerMap.get(data.getPluginName()))
-                                .ifPresent(handler -> handler.removeSelector(data));
+                        invoke(data, data.getPluginName(), true, Mutation.UNKNOWN, handler -> handler.removeSelector(data));
+                    } else {
+                        record(data, true, Mutation.UNKNOWN, Outcome.NO_HANDLER);
                     }
                 })) {
                     cleaned.add(data);
                 }
             }
             if (!cleaned.isEmpty()) {
-                cache.removeSelectDataBatch(cleaned);
+                writeBatch(ConfigGroupEnum.SELECTOR, () -> recorder.batchRemoved(ConfigGroupEnum.SELECTOR, cache.removeSelectDataBatch(cleaned)));
             }
             incoming.forEach(data -> runCallback(propagateHandlerFailures, data, () -> {
                 if (StringUtils.isNotBlank(data.getPluginName())) {
-                    Optional.ofNullable(handlerMap.get(data.getPluginName()))
-                            .ifPresent(handler -> handler.handlerSelector(data));
+                    invoke(data, data.getPluginName(), false, Mutation.WRITTEN, handler -> handler.handlerSelector(data));
+                } else {
+                    record(data, false, Mutation.WRITTEN, Outcome.NO_HANDLER);
                 }
             }));
         } finally {
@@ -392,7 +413,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
             return;
         }
         final Map<String, List<RuleData>> dataByNamespace = new LinkedHashMap<>();
-        dataList.stream().filter(Objects::nonNull).forEach(data -> {
+        dataList.stream().filter(data -> present(ConfigGroupEnum.RULE, data)).forEach(data -> {
             final String namespaceId = StringUtils.defaultIfBlank(data.getNamespaceId(), Constants.SYS_DEFAULT_NAMESPACE_ID);
             data.setNamespaceId(namespaceId);
             dataByNamespace.computeIfAbsent(namespaceId, key -> new ArrayList<>()).add(data);
@@ -419,6 +440,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
             if (Objects.nonNull(data) && Objects.nonNull(data.getSelectorId())) {
                 incoming.add(data);
             } else {
+                invalid(ConfigGroupEnum.RULE, data);
                 LOG.warn("skip malformed rule row without selector id in snapshot for namespaces {}", namespaceId);
             }
         }
@@ -437,7 +459,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
                 .collect(Collectors.toList());
         // Merge and sort once per affected selector bucket instead of per rule row.
         if (!incoming.isEmpty()) {
-            cache.refreshRuleData(incoming);
+            writeBatch(ConfigGroupEnum.RULE, () -> cache.refreshRuleData(incoming));
         }
         try {
             // A moved rule is stale under its old membership and incoming under the new one, and handlers
@@ -451,12 +473,13 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
                 }
             }
             if (!cleaned.isEmpty()) {
-                cache.removeRuleDataBatch(cleaned);
+                writeBatch(ConfigGroupEnum.RULE, () -> recorder.batchRemoved(ConfigGroupEnum.RULE, cache.removeRuleDataBatch(cleaned)));
             }
             incoming.forEach(data -> runCallback(propagateHandlerFailures, data, () -> {
                 if (StringUtils.isNotBlank(data.getPluginName())) {
-                    Optional.ofNullable(handlerMap.get(data.getPluginName()))
-                            .ifPresent(handler -> handler.handlerRule(data));
+                    invoke(data, data.getPluginName(), false, Mutation.WRITTEN, handler -> handler.handlerRule(data));
+                } else {
+                    record(data, false, Mutation.WRITTEN, Outcome.NO_HANDLER);
                 }
             }));
         } finally {
@@ -468,7 +491,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
     }
 
     private boolean removeSnapshotRule(final boolean propagateHandlerFailures, final RuleData data) {
-        final Runnable removal = () -> removeRuleHandle(data);
+        final Runnable removal = () -> removeRuleHandle(data, Mutation.UNKNOWN);
         if (propagateHandlerFailures || !InitialSyncApplication.isObserving()) {
             return runCallback(propagateHandlerFailures, data, removal);
         }
@@ -494,7 +517,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
     }
 
     private void finishRuleRemoval(final RuleData data) {
-        BaseDataCache.getInstance().removeRuleDataIfCurrent(data);
+        writeBatch(ConfigGroupEnum.RULE, () -> recorder.batchRemoved(ConfigGroupEnum.RULE, BaseDataCache.getInstance().removeRuleDataIfCurrent(data)));
         final String pluginName = data.getPluginName();
         if (StringUtils.isBlank(pluginName)) {
             invalidateDanglingRuleMatchCache(List.of(), List.of(data));
@@ -530,7 +553,10 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
                 discard.add(old);
             }
         }
-        cache.cleanPluginDataSelf(discard);
+        writeBatch(ConfigGroupEnum.PLUGIN, () -> cache.cleanPluginDataSelf(discard));
+        if (!discard.isEmpty()) {
+            recorder.cleared(ConfigGroupEnum.PLUGIN);
+        }
     }
 
     private boolean retainPluginRow(final PluginDataHandler handler, final PluginData old, final PluginData next, final boolean complete) {
@@ -555,7 +581,8 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
 
     @Override
     public void refreshPluginDataAll() {
-        BaseDataCache.getInstance().cleanPluginData();
+        writeBatch(ConfigGroupEnum.PLUGIN, () -> BaseDataCache.getInstance().cleanPluginData());
+        recorder.cleared(ConfigGroupEnum.PLUGIN);
     }
     
     @Override
@@ -564,7 +591,8 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
         if (CollectionUtils.isEmpty(pluginDataList)) {
             return;
         }
-        BaseDataCache.getInstance().cleanPluginDataSelf(pluginDataList);
+        writeBatch(ConfigGroupEnum.PLUGIN, () -> BaseDataCache.getInstance().cleanPluginDataSelf(pluginDataList));
+        recorder.cleared(ConfigGroupEnum.PLUGIN);
     }
     
     @Override
@@ -582,7 +610,8 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
     @Override
     public void refreshSelectorDataAll() {
         LOG.debug("start refresh all selector data");
-        BaseDataCache.getInstance().cleanSelectorData();
+        writeBatch(ConfigGroupEnum.SELECTOR, () -> BaseDataCache.getInstance().cleanSelectorData());
+        recorder.cleared(ConfigGroupEnum.SELECTOR);
         MatchDataCache.getInstance().cleanSelectorData();
     }
     
@@ -591,7 +620,8 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
         if (CollectionUtils.isEmpty(selectorDataList)) {
             return;
         }
-        BaseDataCache.getInstance().cleanSelectorDataSelf(selectorDataList);
+        writeBatch(ConfigGroupEnum.SELECTOR, () -> BaseDataCache.getInstance().cleanSelectorDataSelf(selectorDataList));
+        recorder.cleared(ConfigGroupEnum.SELECTOR);
     }
     
     @Override
@@ -611,8 +641,9 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
         LOG.debug("start refresh all rule data");
         BaseDataCache cache = BaseDataCache.getInstance();
         // Legacy REFRESH clears before replay. Rules absent from the replacement need their handler cleanup too.
-        cache.getRuleMap().values().forEach(rules -> rules.forEach(rule -> runGuarded(rule, () -> removeRuleHandle(rule))));
-        cache.cleanRuleData();
+        cache.getRuleMap().values().forEach(rules -> rules.forEach(rule -> runGuarded(rule, () -> removeRuleHandle(rule, Mutation.UNKNOWN))));
+        writeBatch(ConfigGroupEnum.RULE, cache::cleanRuleData);
+        recorder.cleared(ConfigGroupEnum.RULE);
         MatchDataCache.getInstance().cleanRuleDataData();
     }
     
@@ -621,7 +652,8 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
         if (CollectionUtils.isEmpty(ruleDataList)) {
             return;
         }
-        BaseDataCache.getInstance().cleanRuleDataSelf(ruleDataList);
+        writeBatch(ConfigGroupEnum.RULE, () -> BaseDataCache.getInstance().cleanRuleDataSelf(ruleDataList));
+        recorder.cleared(ConfigGroupEnum.RULE);
     }
     
     private <T> void subscribeDataHandler(final T classData, final DataEventTypeEnum dataType) {
@@ -665,21 +697,20 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
         if (data instanceof PluginData) {
             PluginData pluginData = (PluginData) data;
             withPluginUpdate(pluginData.getName(), () -> {
-                final PluginData oldPluginData = BaseDataCache.getInstance().obtainPluginData(pluginData.getName());
+                final PluginData oldPluginData = previousPlugin(pluginData);
                 if (outsideResourceNamespace(oldPluginData, pluginData.getNamespaceId())) {
                     return;
                 }
-                Optional.ofNullable(handlerMap.get(pluginData.getName())).ifPresent(handler -> applyPluginRow(handler, pluginData, snapshot));
-                BaseDataCache.getInstance().cachePluginData(pluginData);
+                publishPlugin(pluginData, snapshot);
                 notifyPluginData(oldPluginData, pluginData);
             });
         } else if (data instanceof SelectorData) {
             SelectorData selectorData = (SelectorData) data;
-            BaseDataCache.getInstance().cacheSelectData(selectorData);
+            writeRow(selectorData, () -> BaseDataCache.getInstance().cacheSelectData(selectorData));
             handleSelectorData(selectorData);
         } else if (data instanceof RuleData) {
             RuleData ruleData = (RuleData) data;
-            BaseDataCache.getInstance().cacheRuleData(ruleData);
+            writeRow(ruleData, () -> BaseDataCache.getInstance().cacheRuleData(ruleData));
             handleRuleData(ruleData);
         }
     }
@@ -702,10 +733,28 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
         if (Objects.isNull(eventPublisher) || Objects.isNull(pluginData.getSort())) {
             return;
         }
+        boolean anchorsChanged = !Objects.equals(sortAfter(oldPluginData), sortAfter(pluginData))
+                || !Objects.equals(sortBefore(oldPluginData), sortBefore(pluginData));
+        if (pluginData.getSort() == PluginOrderResolver.DEFERRED_ORDER) {
+            if (anchorsChanged) {
+                eventPublisher.publishEvent(new PluginHandlerEvent(PluginHandlerEventEnum.SORTED, pluginData));
+            }
+            return;
+        }
         if (Objects.isNull(oldPluginData) || Objects.isNull(oldPluginData.getSort())
-                || !Objects.equals(oldPluginData.getSort(), pluginData.getSort())) {
+                || !Objects.equals(oldPluginData.getSort(), pluginData.getSort()) || anchorsChanged) {
             eventPublisher.publishEvent(new PluginHandlerEvent(PluginHandlerEventEnum.SORTED, pluginData));
         }
+    }
+
+    private Set<String> sortAfter(final PluginData pluginData) {
+        return Objects.isNull(pluginData) || Objects.isNull(pluginData.getSortAfter())
+                ? Collections.emptySet() : pluginData.getSortAfter();
+    }
+
+    private Set<String> sortBefore(final PluginData pluginData) {
+        return Objects.isNull(pluginData) || Objects.isNull(pluginData.getSortBefore())
+                ? Collections.emptySet() : pluginData.getSortBefore();
     }
 
     /**
@@ -721,17 +770,18 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
                 if (outsideResourceNamespace(BaseDataCache.getInstance().obtainPluginData(pluginData.getName()), pluginData.getNamespaceId())) {
                     return;
                 }
-                BaseDataCache.getInstance().removePluginData(pluginData);
-                Optional.ofNullable(handlerMap.get(pluginData.getName())).ifPresent(handler -> handler.removePlugin(pluginData));
+                Mutation mutation = remove(pluginData, () -> BaseDataCache.getInstance().removePluginIfPresent(pluginData));
+                invoke(pluginData, pluginData.getName(), true, mutation, handler -> handler.removePlugin(pluginData));
                 eventPublisher.publishEvent(new PluginHandlerEvent(PluginHandlerEventEnum.DELETE, pluginData));
             });
         } else if (data instanceof SelectorData) {
             SelectorData selectorData = (SelectorData) data;
-            BaseDataCache.getInstance().removeSelectData(selectorData);
+            Mutation mutation = remove(selectorData, () -> BaseDataCache.getInstance().removeSelectorIfPresent(selectorData));
             // the concurrent handler map rejects null keys, and a dangling selector carries no plugin name
             if (StringUtils.isNotBlank(selectorData.getPluginName())) {
-                Optional.ofNullable(handlerMap.get(selectorData.getPluginName()))
-                        .ifPresent(handler -> handler.removeSelector(selectorData));
+                invoke(selectorData, selectorData.getPluginName(), true, mutation, handler -> handler.removeSelector(selectorData));
+            } else {
+                record(selectorData, true, mutation, Outcome.NO_HANDLER);
             }
             // remove match cache
             if (selectorMatchConfig.getCache().getEnabled()) {
@@ -744,9 +794,9 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
             }
         } else if (data instanceof RuleData) {
             RuleData ruleData = (RuleData) data;
-            BaseDataCache.getInstance().removeRuleData(ruleData);
+            Mutation mutation = remove(ruleData, () -> BaseDataCache.getInstance().removeRuleIfPresent(ruleData));
             try {
-                removeRuleHandle(ruleData);
+                removeRuleHandle(ruleData, mutation);
             } finally {
                 invalidateRuleMatchCache(ruleData);
             }
@@ -772,8 +822,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
     }
 
     private void handleSelectorData(final SelectorData selectorData) {
-        Optional.ofNullable(handlerMap.get(selectorData.getPluginName()))
-                .ifPresent(handler -> handler.handlerSelector(selectorData));
+        invoke(selectorData, selectorData.getPluginName(), false, Mutation.WRITTEN, handler -> handler.handlerSelector(selectorData));
         invalidateSelectorMatchCache(selectorData);
     }
 
@@ -789,16 +838,17 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
         }
     }
 
-    private void removeRuleHandle(final RuleData rule) {
+    private void removeRuleHandle(final RuleData rule, final Mutation mutation) {
         if (StringUtils.isNotBlank(rule.getPluginName())) {
-            Optional.ofNullable(handlerMap.get(rule.getPluginName())).ifPresent(handler -> handler.removeRule(rule));
+            invoke(rule, rule.getPluginName(), true, mutation, handler -> handler.removeRule(rule));
+        } else {
+            record(rule, true, mutation, Outcome.NO_HANDLER);
         }
     }
 
     private void handleRuleData(final RuleData ruleData) {
         try {
-            Optional.ofNullable(handlerMap.get(ruleData.getPluginName()))
-                    .ifPresent(handler -> handler.handlerRule(ruleData));
+            invoke(ruleData, ruleData.getPluginName(), false, Mutation.WRITTEN, handler -> handler.handlerRule(ruleData));
         } finally {
             invalidateRuleMatchCache(ruleData);
         }
@@ -969,12 +1019,12 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
             String name = data.getName();
             PluginData current = prepared.getOrDefault(name, cache.obtainPluginData(name));
             if (!outsideResourceNamespace(current, data.getNamespaceId())) {
-                Optional.ofNullable(handlerMap.get(name)).ifPresent(handler -> handler.handlerPlugin(data));
+                invoke(data, name, false, Mutation.UNKNOWN, handler -> handler.handlerPlugin(data));
                 prepared.put(name, data);
                 accepted.add(data);
             }
         }
-        cache.refreshPluginData(accepted);
+        writeBatch(ConfigGroupEnum.PLUGIN, () -> cache.refreshPluginData(accepted));
         // Legacy refresh removed the old entries before subscription, so it always notified sorting.
         accepted.forEach(data -> notifyPluginData(null, data));
     }
@@ -984,7 +1034,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
         if (CollectionUtils.isEmpty(dataList)) {
             return;
         }
-        BaseDataCache.getInstance().refreshSelectorData(dataList);
+        writeBatch(ConfigGroupEnum.SELECTOR, () -> BaseDataCache.getInstance().refreshSelectorData(dataList));
         dataList.forEach(this::handleSelectorData);
     }
 
@@ -993,8 +1043,114 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
         if (CollectionUtils.isEmpty(dataList)) {
             return;
         }
-        BaseDataCache.getInstance().refreshRuleData(dataList);
+        writeBatch(ConfigGroupEnum.RULE, () -> BaseDataCache.getInstance().refreshRuleData(dataList));
         dataList.forEach(this::handleRuleData);
     }
 
+    @Override
+    public ConfigLifecycleRecorder recorder() {
+        return recorder;
+    }
+
+    @Override
+    public void destroy() {
+        // The shared HTTP refreshers may outlive this application context.
+        recorder = ConfigLifecycleRecorder.NONE;
+    }
+
+    private boolean present(final ConfigGroupEnum kind, final BaseData data) {
+        if (Objects.isNull(data)) {
+            recorder.invalid(kind);
+            return false;
+        }
+        return true;
+    }
+
+    private void invalid(final ConfigGroupEnum kind, final BaseData data) {
+        if (present(kind, data)) {
+            record(data, false, Mutation.UNKNOWN, Outcome.INVALID);
+        }
+    }
+
+    private PluginData previousPlugin(final PluginData data) {
+        try {
+            return BaseDataCache.getInstance().obtainPluginData(data.getName());
+        } catch (RuntimeException error) {
+            record(data, false, Mutation.UNKNOWN, Outcome.CACHE_ERROR);
+            throw error;
+        }
+    }
+
+    private void publishPlugin(final PluginData data, final boolean snapshot) {
+        Outcome outcome = callHandler(data, data.getName(), false, Mutation.UNKNOWN, handler -> applyPluginRow(handler, data, snapshot));
+        writeRow(data, () -> BaseDataCache.getInstance().cachePluginData(data));
+        record(data, false, Mutation.WRITTEN, outcome);
+    }
+
+    private void writeBatch(final ConfigGroupEnum kind, final Runnable action) {
+        try {
+            mutate(action);
+        } catch (RuntimeException error) {
+            recorder.batchCacheFailed(kind);
+            throw error;
+        }
+    }
+
+    private void writeRow(final BaseData data, final Runnable action) {
+        try {
+            mutate(action);
+        } catch (RuntimeException error) {
+            record(data, false, Mutation.UNKNOWN, Outcome.CACHE_ERROR);
+            throw error;
+        }
+    }
+
+    private Mutation remove(final BaseData data, final BooleanSupplier action) {
+        ConfigLifecycleRecorder observer = recorder;
+        observer.writing(true);
+        try {
+            return action.getAsBoolean() ? Mutation.REMOVED : Mutation.UNCHANGED;
+        } catch (RuntimeException error) {
+            record(data, true, Mutation.UNKNOWN, Outcome.CACHE_ERROR);
+            throw error;
+        } finally {
+            observer.writing(false);
+        }
+    }
+
+    private void mutate(final Runnable action) {
+        ConfigLifecycleRecorder observer = recorder;
+        observer.writing(true);
+        try {
+            action.run();
+        } finally {
+            observer.writing(false);
+        }
+    }
+
+    private void invoke(final BaseData data, final String plugin, final boolean delete, final Mutation mutation,
+                        final Consumer<PluginDataHandler> callback) {
+        record(data, delete, mutation, callHandler(data, plugin, delete, mutation, callback));
+    }
+
+    private Outcome callHandler(final BaseData data, final String plugin, final boolean delete, final Mutation mutation,
+                                final Consumer<PluginDataHandler> callback) {
+        try {
+            PluginDataHandler handler = handlerMap.get(plugin);
+            if (Objects.isNull(handler)) {
+                return Outcome.NO_HANDLER;
+            }
+            callback.accept(handler);
+        } catch (RuntimeException error) {
+            record(data, delete, mutation, Objects.isNull(plugin) ? Outcome.INVALID : Outcome.FAILED);
+            throw error;
+        }
+        return Outcome.RETURNED;
+    }
+
+    private void record(final BaseData data, final boolean delete, final Mutation mutation, final Outcome outcome) {
+        if (Objects.nonNull(data)) {
+            recorder.row(data, delete, mutation, outcome);
+        }
+    }
 }

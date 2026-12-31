@@ -19,8 +19,18 @@ package org.apache.shenyu.plugin.agent.gateway.resource;
 
 import org.springframework.web.util.UriUtils;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -30,7 +40,7 @@ import java.util.regex.Pattern;
  */
 public final class AgentResourceNamespace {
 
-    private static final Pattern VARIABLE = Pattern.compile("\\{[A-Za-z_][A-Za-z0-9_]*\\}");
+    private static final Pattern VARIABLE = Pattern.compile("\\{([A-Za-z_][A-Za-z0-9_]*)\\}");
 
     private AgentResourceNamespace() {
     }
@@ -75,5 +85,148 @@ public final class AgentResourceNamespace {
             throw new IllegalArgumentException("Noncanonical resource identifier");
         }
         return original;
+    }
+
+    /**
+     * Recover an authorized identifier expanded once from an upstream simple URI template.
+     * Static template segments must match their canonical namespace encoding, while variable
+     * captures preserve the client's single-encoded representation without extra decoding.
+     * @param server fixed target name
+     * @param exposed matched namespaced identifier
+     * @param originalTemplate canonical upstream URI template
+     * @return upstream identifier with variable encodings preserved
+     */
+    public static String original(final String server, final String exposed, final String originalTemplate) {
+        String prefix = "mcp-resource://" + server + "/";
+        if (Objects.isNull(server) || Objects.isNull(exposed) || Objects.isNull(originalTemplate) || !exposed.startsWith(prefix)) {
+            throw new IllegalArgumentException("Resource target mismatch");
+        }
+        if (!VARIABLE.matcher(originalTemplate).find()) {
+            return original(server, exposed);
+        }
+        Map<String, String> values = match(expose(server, originalTemplate, true), exposed)
+                .orElseThrow(() -> new IllegalArgumentException("Invalid or ambiguous resource identifier"));
+        values.values().forEach(AgentResourceNamespace::validateEncodedVariable);
+        String original = VARIABLE.matcher(originalTemplate).replaceAll(variable -> Matcher.quoteReplacement(values.get(variable.group(1))));
+        AgentResourceContent.text(original, null, "");
+        return original;
+    }
+
+    static Set<String> validateTemplate(final String template, final String mimeType) {
+        Set<String> names = VARIABLE.matcher(template).results().map(match -> match.group(1)).collect(java.util.stream.Collectors.toUnmodifiableSet());
+        if (names.isEmpty()) {
+            throw new IllegalArgumentException("Only simple URI template variables are supported");
+        }
+        // URI validation rejects leftover braces from unsupported template expressions.
+        AgentResourceContent.text(VARIABLE.matcher(template).replaceAll("probe"), mimeType, "");
+        return names;
+    }
+
+    static Optional<Map<String, String>> match(final String template, final String requested) {
+        Matcher matcher = VARIABLE.matcher(template);
+        List<String> segments = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        int offset = 0;
+        while (matcher.find()) {
+            segments.add(template.substring(offset, matcher.start()));
+            names.add(matcher.group(1));
+            offset = matcher.end();
+        }
+        String tail = template.substring(offset);
+        if (names.isEmpty() || !requested.startsWith(segments.get(0)) || !requested.endsWith(tail)) {
+            return Optional.empty();
+        }
+        return capture(requested, names, segments, requested.length() - tail.length());
+    }
+
+    private static Optional<Map<String, String>> capture(final String requested, final List<String> names, final List<String> segments, final int tailStart) {
+        int[] ends = boundaries(requested, segments, tailStart);
+        Map<String, String> captured = new LinkedHashMap<>();
+        int start = segments.get(0).length();
+        for (int i = 0; i < names.size(); i++) {
+            if (ends[i] < start) {
+                return Optional.empty();
+            }
+            String value = requested.substring(start, ends[i]);
+            String previous = captured.putIfAbsent(names.get(i), value);
+            if (value.contains("/") || Objects.nonNull(previous) && !previous.equals(value)) {
+                return Optional.empty();
+            }
+            if (i + 1 < names.size()) {
+                start = ends[i] + segments.get(i + 1).length();
+            }
+        }
+        return Optional.of(Map.copyOf(captured));
+    }
+
+    // A separator such as %2F can also occur inside a variable. The earliest and latest
+    // possible placements must agree, otherwise the advertised URI cannot identify one resource.
+    private static int[] boundaries(final String requested, final List<String> segments, final int tailStart) {
+        int[] ends = new int[segments.size()];
+        ends[ends.length - 1] = tailStart;
+        int start = segments.get(0).length();
+        for (int i = 1; i < segments.size(); i++) {
+            String separator = segments.get(i);
+            int end = requested.indexOf(separator, start);
+            ends[i - 1] = end;
+            if (end < 0) {
+                return ends;
+            }
+            start = end + separator.length();
+        }
+        for (int i = segments.size() - 1; i > 0; i--) {
+            String separator = segments.get(i);
+            if (requested.lastIndexOf(separator, ends[i] - separator.length()) != ends[i - 1]) {
+                ends[i - 1] = -1;
+                break;
+            }
+        }
+        return ends;
+    }
+
+    private static void validateEncodedVariable(final String value) {
+        ByteArrayOutputStream octets = new ByteArrayOutputStream();
+        int index = 0;
+        while (index < value.length()) {
+            char ch = value.charAt(index);
+            if (ch == '%') {
+                if (index + 2 >= value.length() || !isHexDigit(value.charAt(index + 1)) || !isHexDigit(value.charAt(index + 2))) {
+                    throw new IllegalArgumentException("Invalid percent encoding in template variable");
+                }
+                int octet = (Character.digit(value.charAt(index + 1), 16) << 4) + Character.digit(value.charAt(index + 2), 16);
+                octets.write(octet);
+                index += 3;
+            } else if (isUnreserved(ch)) {
+                flushUtf8(octets);
+                index++;
+            } else {
+                throw new IllegalArgumentException("Unencoded character in template variable");
+            }
+        }
+        flushUtf8(octets);
+    }
+
+    private static boolean isUnreserved(final char ch) {
+        return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+                || ch == '-' || ch == '.' || ch == '_' || ch == '~';
+    }
+
+    private static void flushUtf8(final ByteArrayOutputStream octets) {
+        if (octets.size() == 0) {
+            return;
+        }
+        try {
+            StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(octets.toByteArray()));
+            octets.reset();
+        } catch (CharacterCodingException error) {
+            throw new IllegalArgumentException("Invalid UTF-8 percent encoding in template variable", error);
+        }
+    }
+
+    private static boolean isHexDigit(final char ch) {
+        return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
     }
 }
