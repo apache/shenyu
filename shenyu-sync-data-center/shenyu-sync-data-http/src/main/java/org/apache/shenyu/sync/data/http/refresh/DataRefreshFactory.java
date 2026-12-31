@@ -45,7 +45,9 @@ public final class DataRefreshFactory {
     // A dispatch can nest on the same thread. Restore its enclosing observation on exit.
     private static final ThreadLocal<Delivery> CURRENT = new ThreadLocal<>();
 
-    private static final EnumMap<ConfigGroupEnum, DataRefresh> ENUM_MAP = new EnumMap<>(ConfigGroupEnum.class);
+    private static final EnumMap<ConfigGroupEnum, DataRefresh> LEGACY_REFRESHERS = new EnumMap<>(ConfigGroupEnum.class);
+
+    private final EnumMap<ConfigGroupEnum, DataRefresh> refreshers;
 
     /**
      * Instantiates a new Data refresh factory.
@@ -62,7 +64,7 @@ public final class DataRefreshFactory {
                               final List<AiProxyApiKeyDataSubscriber> aiProxyApiKeyDataSubscribers
                               ) {
         this(pluginDataSubscriber, metaDataSubscribers, authDataSubscribers, proxySelectorDataSubscribers,
-                discoveryUpstreamDataSubscribers, aiProxyApiKeyDataSubscribers, Constants.SYS_DEFAULT_NAMESPACE_ID);
+                discoveryUpstreamDataSubscribers, aiProxyApiKeyDataSubscribers, null);
     }
 
     /**
@@ -83,14 +85,17 @@ public final class DataRefreshFactory {
                               final List<DiscoveryUpstreamDataSubscriber> discoveryUpstreamDataSubscribers,
                               final List<AiProxyApiKeyDataSubscriber> aiProxyApiKeyDataSubscribers,
                               final String namespaceId) {
-        ENUM_MAP.put(ConfigGroupEnum.PLUGIN, new PluginDataRefresh(pluginDataSubscriber));
-        ENUM_MAP.put(ConfigGroupEnum.SELECTOR, new SelectorDataRefresh(pluginDataSubscriber, namespaceId));
-        ENUM_MAP.put(ConfigGroupEnum.RULE, new RuleDataRefresh(pluginDataSubscriber, namespaceId));
-        ENUM_MAP.put(ConfigGroupEnum.APP_AUTH, new AppAuthDataRefresh(authDataSubscribers));
-        ENUM_MAP.put(ConfigGroupEnum.META_DATA, new MetaDataRefresh(metaDataSubscribers));
-        ENUM_MAP.put(ConfigGroupEnum.PROXY_SELECTOR, new ProxySelectorRefresh(proxySelectorDataSubscribers));
-        ENUM_MAP.put(ConfigGroupEnum.DISCOVER_UPSTREAM, new DiscoveryUpstreamDataRefresh(discoveryUpstreamDataSubscribers));
-        ENUM_MAP.put(ConfigGroupEnum.AI_PROXY_API_KEY, new AiProxyApiKeyDataRefresh(aiProxyApiKeyDataSubscribers));
+        // Only legacy, unscoped factories share the last registered subscriber. Each gateway owns its namespace cursors.
+        refreshers = Objects.isNull(namespaceId) ? LEGACY_REFRESHERS : new EnumMap<>(ConfigGroupEnum.class);
+        refreshers.put(ConfigGroupEnum.PLUGIN, new PluginDataRefresh(pluginDataSubscriber, namespaceId));
+        refreshers.put(ConfigGroupEnum.SELECTOR, new SelectorDataRefresh(pluginDataSubscriber, namespaceId));
+        refreshers.put(ConfigGroupEnum.RULE, new RuleDataRefresh(pluginDataSubscriber,
+                Objects.isNull(namespaceId) ? Constants.SYS_DEFAULT_NAMESPACE_ID : namespaceId));
+        refreshers.put(ConfigGroupEnum.APP_AUTH, new AppAuthDataRefresh(authDataSubscribers));
+        refreshers.put(ConfigGroupEnum.META_DATA, new MetaDataRefresh(metaDataSubscribers));
+        refreshers.put(ConfigGroupEnum.PROXY_SELECTOR, new ProxySelectorRefresh(proxySelectorDataSubscribers));
+        refreshers.put(ConfigGroupEnum.DISCOVER_UPSTREAM, new DiscoveryUpstreamDataRefresh(discoveryUpstreamDataSubscribers));
+        refreshers.put(ConfigGroupEnum.AI_PROXY_API_KEY, new AiProxyApiKeyDataRefresh(aiProxyApiKeyDataSubscribers));
     }
 
     /**
@@ -114,7 +119,7 @@ public final class DataRefreshFactory {
     }
 
     public boolean executor(final JsonObject data, final String namespaceId, final Channel source) {
-        List<Boolean> result = ENUM_MAP.entrySet().stream()
+        List<Boolean> result = refreshers.entrySet().stream()
                 .map(entry -> dispatch(data, namespaceId, source, entry.getKey(), entry.getValue()))
                 .collect(Collectors.toList());
         return result.stream().anyMatch(Boolean.TRUE::equals);
@@ -187,7 +192,7 @@ public final class DataRefreshFactory {
      * @return the delay in seconds, or zero when no rule recovery is needed
      */
     public int ruleRecoveryDelaySeconds() {
-        return ((RuleDataRefresh) ENUM_MAP.get(ConfigGroupEnum.RULE)).recoveryDelaySeconds();
+        return ((RuleDataRefresh) refreshers.get(ConfigGroupEnum.RULE)).recoveryDelaySeconds();
     }
 
     /**
@@ -197,7 +202,7 @@ public final class DataRefreshFactory {
      * @return the config data
      */
     public ConfigData<?> cacheConfigData(final ConfigGroupEnum group) {
-        DataRefresh dataRefresh = ENUM_MAP.get(group);
+        DataRefresh dataRefresh = refreshers.get(group);
         // In case new ConfigGroupEnum is added but not registered here yet, avoid NPE to keep HTTP sync alive
         return Objects.isNull(dataRefresh) ? null : dataRefresh.cacheConfigData();
     }

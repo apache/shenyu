@@ -133,7 +133,7 @@ public class HttpSyncDataService implements SyncDataService {
                 proxySelectorDataSubscribers,
                 discoveryUpstreamDataSubscribers,
                 aiProxyApiKeyDataSubscribers,
-                shenyuConfig.getNamespace()
+                StringUtils.defaultIfBlank(shenyuConfig.getNamespace(), Constants.SYS_DEFAULT_NAMESPACE_ID)
         );
         this.serverList = Lists.newArrayList(Splitter.on(",").split(httpConfig.getUrl()));
         ConfigLifecycleRecorder recorder = ConfigLifecycleRecorder.of(pluginDataSubscriber);
@@ -271,7 +271,7 @@ public class HttpSyncDataService implements SyncDataService {
             source.signal(Signal.PARSE_ERROR, 0);
             throw error;
         }
-        return factory.executor(data, shenyuConfig.getNamespace(), source);
+        return factory.executor(data, StringUtils.defaultIfBlank(shenyuConfig.getNamespace(), Constants.SYS_DEFAULT_NAMESPACE_ID), source);
     }
 
     private Request listenerRequest(final String server) {
@@ -396,14 +396,17 @@ public class HttpSyncDataService implements SyncDataService {
 
         @Override
         public void run() {
-            while (RUNNING.get()) {
+            while (polling()) {
                 int retryTimes = 10;
-                for (int time = 1; time <= retryTimes; time++) {
+                for (int time = 1; time <= retryTimes && polling(); time++) {
                     try {
                         //do long polling.
                         doLongPolling(server, source);
                         break;
                     } catch (Exception e) {
+                        if (!polling()) {
+                            return;
+                        }
                         // print warnning LOG.
                         if (time < retryTimes) {
                             LOG.warn("Long polling failed, tried {} times, {} times left, will be suspended for a while! {}",
@@ -418,6 +421,10 @@ public class HttpSyncDataService implements SyncDataService {
                 }
             }
             LOG.warn("Stop http long polling.");
+        }
+
+        private boolean polling() {
+            return RUNNING.get() && !Thread.currentThread().isInterrupted();
         }
     }
 }

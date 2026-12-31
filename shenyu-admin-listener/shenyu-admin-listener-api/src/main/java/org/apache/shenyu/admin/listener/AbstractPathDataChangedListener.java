@@ -39,7 +39,7 @@ import java.util.stream.Collectors;
 /**
  * AbstractPathDataChangedListener.
  */
-public abstract class AbstractPathDataChangedListener implements DataChangedListener {
+public abstract class AbstractPathDataChangedListener implements GatewayDataChangedListener {
 
     private static final Logger LOG = LoggerFactory.getLogger(AbstractPathDataChangedListener.class);
 

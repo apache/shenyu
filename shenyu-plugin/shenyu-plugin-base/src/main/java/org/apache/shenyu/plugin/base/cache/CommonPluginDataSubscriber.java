@@ -35,6 +35,7 @@ import org.apache.shenyu.common.enums.PluginHandlerEventEnum;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
 import org.apache.shenyu.common.utils.PluginOrderResolver;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
+import org.apache.shenyu.plugin.base.handler.PluginSnapshotDataHandler;
 import org.apache.shenyu.plugin.base.lifecycle.SharedResourcePool.LifecycleException;
 import org.apache.shenyu.plugin.base.lifecycle.SharedResourcePool.Reason;
 import org.apache.shenyu.plugin.base.revision.NamespaceRevisionRegistry;
@@ -209,6 +210,11 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
     }
     
     @Override
+    public void onPluginSnapshotRow(final PluginData pluginData) {
+        subscribeDataHandler(pluginData, DataEventTypeEnum.UPDATE, true);
+    }
+
+    @Override
     public void unSubscribe(final PluginData pluginData) {
         LOG.info("unSubscribe plugin data for plugin: [id: {}, name: {}]", pluginData.getId(), pluginData.getName());
         subscribeDataHandler(pluginData, DataEventTypeEnum.DELETE);
@@ -270,7 +276,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
         Set<String> candidates = new HashSet<>(BaseDataCache.getInstance().getPluginMap().keySet());
         candidates.addAll(handlerMap.keySet());
         candidates.removeAll(pluginNames);
-        dataList.forEach(this::onSubscribe);
+        dataList.forEach(this::onPluginSnapshotRow);
         candidates.forEach(name -> withPluginUpdate(name, () -> {
             // A handler can still be preparing the first row when the snapshot arrives.
             PluginData current = BaseDataCache.getInstance().obtainPluginData(name);
@@ -570,7 +576,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
 
     @Override
     public boolean trySubscribePlugin(final PluginData pluginData) {
-        return subscribeDataHandler(pluginData, DataEventTypeEnum.UPDATE);
+        return subscribeDataHandler(pluginData, DataEventTypeEnum.UPDATE, true);
     }
 
     @Override
@@ -650,16 +656,24 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
         recorder.cleared(ConfigGroupEnum.RULE);
     }
     
-    private <T> boolean subscribeDataHandler(final T classData, final DataEventTypeEnum dataType) {
+    private <T> void subscribeDataHandler(final T classData, final DataEventTypeEnum dataType) {
+        subscribeDataHandler(classData, dataType, false);
+    }
+
+    private <T> boolean subscribeDataHandler(final T classData, final DataEventTypeEnum dataType, final boolean snapshot) {
         try {
             if (dataType == DataEventTypeEnum.UPDATE) {
                 Optional.ofNullable(classData)
-                        .ifPresent(data -> updateCacheData(classData));
+                        .ifPresent(data -> updateCacheData(classData, snapshot));
             } else if (dataType == DataEventTypeEnum.DELETE) {
                 Optional.ofNullable(classData)
                         .ifPresent(data -> removeCacheData(classData));
             }
         } catch (Exception e) {
+            if (classData instanceof PluginData plugin && PluginEnum.AI_PROMPT.getName().equals(plugin.getName())) {
+                // Propagate the rejection to reconciliation without logging manifests or renderer input.
+                throw new IllegalStateException("Prompt registry configuration application failed");
+            }
             if (InitialSyncApplication.isActive()) {
                 throw new IllegalStateException("Initial configuration application failed", e);
             }
@@ -676,9 +690,10 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
      * update cache data.
      *
      * @param data data is plugin mate data, data is not null
+     * @param snapshot whether the row was received as part of an authoritative snapshot
      * @param <T>  data type, support is [{@link PluginData},{@link SelectorData},{@link RuleData}]
      */
-    private <T> void updateCacheData(@NonNull final T data) {
+    private <T> void updateCacheData(@NonNull final T data, final boolean snapshot) {
         if (data instanceof PluginData) {
             PluginData pluginData = (PluginData) data;
             withPluginUpdate(pluginData.getName(), () -> {
@@ -686,7 +701,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
                 if (outsideResourceNamespace(oldPluginData, pluginData.getNamespaceId())) {
                     return;
                 }
-                publishPlugin(pluginData);
+                publishPlugin(pluginData, snapshot);
                 notifyPluginData(oldPluginData, pluginData);
             });
         } else if (data instanceof SelectorData) {
@@ -697,6 +712,14 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
             RuleData ruleData = (RuleData) data;
             writeRow(ruleData, () -> BaseDataCache.getInstance().cacheRuleData(ruleData));
             handleRuleData(ruleData);
+        }
+    }
+
+    private void applyPluginRow(final PluginDataHandler handler, final PluginData plugin, final boolean snapshot) {
+        if (snapshot && handler instanceof PluginSnapshotDataHandler aware) {
+            aware.handlerPluginSnapshot(plugin);
+        } else {
+            handler.handlerPlugin(plugin);
         }
     }
 
@@ -1058,8 +1081,8 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
         }
     }
 
-    private void publishPlugin(final PluginData data) {
-        Outcome outcome = callHandler(data, data.getName(), false, Mutation.UNKNOWN, handler -> handler.handlerPlugin(data));
+    private void publishPlugin(final PluginData data, final boolean snapshot) {
+        Outcome outcome = callHandler(data, data.getName(), false, Mutation.UNKNOWN, handler -> applyPluginRow(handler, data, snapshot));
         writeRow(data, () -> BaseDataCache.getInstance().cachePluginData(data));
         record(data, false, Mutation.WRITTEN, outcome);
     }

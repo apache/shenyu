@@ -139,6 +139,8 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
 
     private final String namespaceId;
 
+    private final boolean promptRegistryCapable;
+
     private final AtomicBoolean manuallyClosed = new AtomicBoolean(false);
 
     private final AtomicBoolean reconnecting = new AtomicBoolean(false);
@@ -176,6 +178,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
                                  final Integer port
     ) {
         super(serverUri);
+        this.promptRegistryCapable = false;
         channel = ConfigLifecycleRecorder.of(pluginDataSubscriber).channel(true);
         this.onMasterLostCallback = null;
         this.namespaceId = namespaceId;
@@ -277,6 +280,7 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
                                  final AtomicBoolean initialSyncReady,
                                  final Consumer<ShenyuWebsocketClient> onMasterLostCallback) {
         super(serverUri, headers);
+        this.promptRegistryCapable = Objects.nonNull(headers) && Constants.PROMPT_REGISTRY_V1.equals(headers.get(Constants.X_SHENYU_PROMPT_REGISTRY));
         channel = ConfigLifecycleRecorder.of(pluginDataSubscriber).channel(true);
         this.revisionTarget = Objects.isNull(headers) ? null : headers.get(NamespaceConfigRevision.TARGET_HEADER);
         if (Objects.nonNull(revisionTarget)) {
@@ -737,6 +741,8 @@ public final class ShenyuWebsocketClient extends WebSocketClient {
                     throw new IllegalArgumentException("Snapshot requires a refresh event");
                 }
                 websocketDataHandler.snapshot(groupEnum, json, websocketData.getNamespaceId(), namespaceId);
+            } else if (promptRegistryCapable && groupEnum == ConfigGroupEnum.PLUGIN) {
+                websocketDataHandler.executeScopedPlugin(json, eventType, namespaceId, delivery);
             } else if (delivery == Delivery.NONE) {
                 websocketDataHandler.executor(groupEnum, json, eventType, namespaceId);
             } else {

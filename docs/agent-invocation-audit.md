@@ -23,6 +23,8 @@ Agent Gateway and AI Proxy can emit metadata-only invocation audit events when `
 
 Logical and attempt events have schema version `2`, a logical request id, selector/rule ids, configuration version, policy version, target, decision, bounded outcome/reason, optional HTTP status, and timestamp. Logical records are terminal results; attempt records are separately numbered and correlated by the same request id.
 
+For a registry-rendered AI request, the logical record and each actual upstream attempt carry the effective `promptId` and `promptVersion`. A cache hit emits the logical record with the same captured revision. Other requests omit these fields.
+
 Schema version `2` adds the usage enrichment fields to the version-1 terminal records, and the optional `retryCount` of a logical record. Schema version `3` adds non-terminal `GOVERNANCE` observations. Their outcome is a policy result (`ALLOW`, `WOULD_DENY`, `DENY`), not execution success or failure. They share the request id for correlation but must not be counted as logical calls, attempts, or billable usage. Existing version-1 terminal records and their single owner remain unchanged. Consumers that do not support version 3 must skip these records rather than treating every non-attempt as a terminal result.
 
 An AI logical record may carry an optional `retryCount`: the number of retries that were registered as attempts for that request. It excludes primary and fallback attempts, as well as retries blocked or cancelled before registration. Once an attempt is registered, the count is observed even if no request reaches the upstream. When an attempt was registered and no retry started, the count is zero.

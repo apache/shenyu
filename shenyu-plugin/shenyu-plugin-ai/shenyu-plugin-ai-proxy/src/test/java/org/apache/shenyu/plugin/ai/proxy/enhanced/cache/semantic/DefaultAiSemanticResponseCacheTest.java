@@ -17,12 +17,17 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic;
 
+import org.apache.shenyu.common.ai.AiPromptRequestFacts;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiExactResponseCache;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScope;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.AiEmbeddingProvider;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.AiEmbeddingRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.AiEmbeddingResult;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.junit.jupiter.api.Test;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
@@ -32,9 +37,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -72,6 +79,52 @@ class DefaultAiSemanticResponseCacheTest {
         semantic.record(CACHE_SCOPE, request(BODY), "key-a");
 
         assertEquals(Optional.of("key-a"), awaitLookup(semantic, request(OTHER_QUESTION)));
+    }
+
+    @Test
+    void semanticReuseRequiresTheSameBoundPromptEvenWhenTheRenderedTextIsIdentical() {
+        AiSemanticCacheProperties properties = enabled();
+        AiSemanticIndex index = new AiSemanticIndex(properties);
+        AiResponseCacheProperties exact = new AiResponseCacheProperties();
+        exact.setEnabled(true);
+        AiExactResponseCache cache = new AiExactResponseCache(exact,
+                new DefaultAiSemanticResponseCache(new FakeEmbeddingProvider(), index, properties));
+        AiPromptRequestFacts first = prompt("edge", "tenant", "v1", "digest-a");
+        AtomicInteger calls = new AtomicInteger();
+        execute(cache, BODY, first, calls);
+        await().until(() -> index.partitionCount() == 1);
+        execute(cache, OTHER_QUESTION, first, calls);
+        assertEquals(1, calls.get());
+        assertEquals(1, cache.semanticStats().hits());
+
+        execute(cache, OTHER_QUESTION, prompt("edge", "tenant", "v2", "digest-a"), calls);
+        execute(cache, OTHER_QUESTION, prompt("edge", "tenant", "v1", "digest-b"), calls);
+        execute(cache, OTHER_QUESTION, prompt("other", "tenant", "v1", "digest-a"), calls);
+        execute(cache, OTHER_QUESTION, null, calls);
+        assertEquals(5, calls.get());
+        assertEquals(5, cache.semanticStats().writes());
+        execute(cache, OTHER_QUESTION, prompt("edge", "different-tenant", "v1", "digest-a"), calls);
+        assertEquals(6, calls.get());
+        assertEquals(5, cache.semanticStats().writes());
+        assertEquals(1, cache.semanticStats().hits());
+    }
+
+    private static AiPromptRequestFacts prompt(final String namespace, final String tenant, final String version, final String digest) {
+        return new AiPromptRequestFacts(namespace, tenant, new AiPromptRequestFacts.Revision("summary", version, digest, "family", Map.of()),
+                Set.of("gpt-4o"), 1);
+    }
+
+    private static void execute(final AiExactResponseCache cache, final String body, final AiPromptRequestFacts prompt, final AtomicInteger calls) {
+        AiSemanticRequest request = request(body);
+        AiExactResponseCache.CacheRequest input = new AiExactResponseCache.CacheRequest(
+                new AiExactResponseCache.CacheKeySource(body, request.prepared()),
+                new AiExactResponseCache.CacheIdentity(request.provider(), request.clientProtocol(), request.targetProtocol()), true, prompt);
+        String response = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}";
+        cache.execute(input, value -> value.getBody().then(), writer -> {
+            calls.incrementAndGet();
+            return writer.apply(new AiUpstreamResponse(200, Map.of("Content-Type", List.of("application/json")),
+                    Flux.just(response.getBytes(StandardCharsets.UTF_8))));
+        }).contextWrite(context -> context.put(AiResponseCacheScope.REACTOR_KEY, CACHE_SCOPE)).block();
     }
 
     @Test

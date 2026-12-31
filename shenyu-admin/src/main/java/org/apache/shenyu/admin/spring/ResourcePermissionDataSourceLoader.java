@@ -175,7 +175,7 @@ public class ResourcePermissionDataSourceLoader implements ApplicationRunner {
      * @return list of {@linkplain ResourceDO}
      */
     private List<ResourceDO> prepareChildrenResource(final String parentId, final String pluginName) {
-        return Stream.of(new AbstractMap.SimpleEntry<>(PLUGIN_SELECTOR_ADD, PLUGIN_TYPE_SELECTOR_ADD),
+        List<ResourceDO> buttons = Stream.of(new AbstractMap.SimpleEntry<>(PLUGIN_SELECTOR_ADD, PLUGIN_TYPE_SELECTOR_ADD),
                         new AbstractMap.SimpleEntry<>(PLUGIN_SELECTOR_QUERY, PLUGIN_TYPE_SELECTOR_QUERY),
                         new AbstractMap.SimpleEntry<>(PLUGIN_SELECTOR_EDIT, PLUGIN_TYPE_SELECTOR_EDIT),
                         new AbstractMap.SimpleEntry<>(PLUGIN_SELECTOR_DELETE, PLUGIN_TYPE_SELECTOR_DELETE),
@@ -198,7 +198,8 @@ public class ResourcePermissionDataSourceLoader implements ApplicationRunner {
                         .perms(ResourceUtil.buildPluginPermission(pluginName, simpleEntry.getValue()))
                         .status(STATUS)
                         .build())).collect(Collectors.toList());
-
+        buttons.addAll(ResourceUtil.promptRegistryResources(parentId, pluginName));
+        return buttons;
     }
 
     /**

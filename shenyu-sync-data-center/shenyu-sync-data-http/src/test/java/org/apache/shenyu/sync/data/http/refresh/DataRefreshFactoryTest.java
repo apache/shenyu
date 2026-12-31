@@ -84,6 +84,23 @@ public final class DataRefreshFactoryTest {
     }
 
     @Test
+    void legacyRefreshReplacesTheScopedCursorEvenWhenItsPreviousDigestMatches() {
+        JsonObject legacy = new JsonObject();
+        legacy.add("PLUGIN", GsonUtils.getGson().toJsonTree(new ConfigData<>("legacy", 1L, List.of())));
+        JsonObject scoped = new JsonObject();
+        scoped.add("PLUGIN", GsonUtils.getGson().toJsonTree(new ConfigData<>("scoped", 2L, List.of())));
+
+        assertTrue(dataRefreshFactory.executor(legacy));
+        assertTrue(dataRefreshFactory.executor(scoped, "ns"));
+        assertEquals("scoped", dataRefreshFactory.cacheConfigData(ConfigGroupEnum.PLUGIN).getMd5());
+        assertTrue(dataRefreshFactory.executor(legacy));
+        assertEquals("legacy", dataRefreshFactory.cacheConfigData(ConfigGroupEnum.PLUGIN).getMd5());
+        assertFalse(dataRefreshFactory.executor(legacy));
+        assertTrue(dataRefreshFactory.executor(scoped, "ns"));
+        verify(pluginDataSubscriber, times(2)).preparePluginRefresh("ns", List.of());
+    }
+
+    @Test
     void onlyAnExplicitPluginArrayReconcilesItsRequestedNamespace() {
         JsonObject groups = new JsonObject();
         assertFalse(dataRefreshFactory.executor(groups, "ns"));

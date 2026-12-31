@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.apache.shenyu.common.ai.AiPromptRequestFacts;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiResponseCacheScope;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.AiEmbeddingProvider;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.embedding.AiEmbeddingRequest;
@@ -134,6 +135,9 @@ public final class DefaultAiSemanticResponseCache implements AiSemanticResponseC
     }
 
     private AiSemanticScope semanticScope(final AiResponseCacheScope scope, final AiSemanticRequest request) {
+        if (Objects.nonNull(request.prompt()) && !request.prompt().tenant().equals(scope.tenant())) {
+            return null;
+        }
         String model = model(request.prepared());
         String digest = requestDigest(request);
         if (Objects.isNull(model) || model.isBlank() || Objects.isNull(digest)) {
@@ -167,6 +171,12 @@ public final class DefaultAiSemanticResponseCache implements AiSemanticResponseC
             canonical.add(Objects.toString(request.prepared().getUri(), ""));
             canonical.add(Objects.toString(request.prepared().getMethod(), ""));
             canonical.add(MAPPER.valueToTree(normalizedHeaders(request.prepared().getHeaders())));
+            // Two releases can render identical messages while pinning different dependencies.
+            AiPromptRequestFacts prompt = request.prompt();
+            if (Objects.nonNull(prompt)) {
+                canonical.addArray().add(prompt.namespaceId()).add(prompt.revision().promptId())
+                        .add(prompt.revision().promptVersion()).add(prompt.revision().digest());
+            }
             byte[] digest = MessageDigest.getInstance(HASH_ALGORITHM).digest(MAPPER.writeValueAsBytes(canonical));
             return HexFormat.of().formatHex(digest);
         } catch (IOException | RuntimeException | NoSuchAlgorithmException error) {

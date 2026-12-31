@@ -50,6 +50,7 @@ class ShenyuPluginCatalogOrderingTest {
     void testConstructorResolvesDeferredPluginWithInvisibleTarget() {
         cache("a", 20, null, null, "Authentication");
         cache("x", 0, Set.of("a", "global"), Set.of(), "Proxy");
+        BaseDataCache.getInstance().obtainPluginData("x").setPromptRegistry("release-v1");
         TestPlugin global = new TestPlugin("global", -1);
         TestPlugin a = new TestPlugin("a", 20);
         TestPlugin x = new TestPlugin("x", 10);
@@ -60,6 +61,7 @@ class ShenyuPluginCatalogOrderingTest {
         assertEquals("Authentication", BaseDataCache.getInstance().obtainPluginData("a").getRole());
         assertEquals(Set.of("a", "global"), cached.getSortAfter());
         assertEquals("ns-1", cached.getNamespaceId());
+        assertEquals("release-v1", cached.getPromptRegistry());
         assertTrue(x.getOrder() > 20);
     }
 

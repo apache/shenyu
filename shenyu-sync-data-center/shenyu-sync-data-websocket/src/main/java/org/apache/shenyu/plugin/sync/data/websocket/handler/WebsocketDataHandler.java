@@ -109,6 +109,22 @@ public class WebsocketDataHandler {
     }
 
     public void executor(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId, final Delivery delivery) {
+        execute(type, json, eventType, delivery, () -> dispatch(type, json, eventType, namespaceId, false));
+    }
+
+    /**
+     * Apply a plugin frame on a connection that negotiated the prompt registry.
+     *
+     * @param json plugin payload
+     * @param eventType event from Admin
+     * @param namespaceId namespace of the established connection
+     * @param delivery lifecycle observation for this frame
+     */
+    public void executeScopedPlugin(final String json, final String eventType, final String namespaceId, final Delivery delivery) {
+        execute(ConfigGroupEnum.PLUGIN, json, eventType, delivery, () -> dispatch(ConfigGroupEnum.PLUGIN, json, eventType, namespaceId, true));
+    }
+
+    private void execute(final ConfigGroupEnum type, final String json, final String eventType, final Delivery delivery, final Runnable action) {
         final String fingerprint = fingerprintOf(json, eventType);
         PayloadApplication previous = lastApplications.get(type);
         if (Objects.nonNull(previous) && previous.matchesAppliedOrPending(fingerprint)) {
@@ -117,7 +133,7 @@ public class WebsocketDataHandler {
             return;
         }
         try {
-            CompletableFuture<Boolean> result = apply(type, json, eventType, namespaceId);
+            CompletableFuture<Boolean> result = apply(type, eventType, action);
             lastApplications.put(type, new PayloadApplication(fingerprint, result));
             delivery.application(result == APPLIED ? null : result, false);
         } catch (RuntimeException ex) {
@@ -129,9 +145,9 @@ public class WebsocketDataHandler {
         }
     }
 
-    private CompletableFuture<Boolean> apply(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId) {
+    private CompletableFuture<Boolean> apply(final ConfigGroupEnum type, final String eventType, final Runnable action) {
         if (shouldObserveApplication(type, eventType)) {
-            CompletableFuture<Void> completion = InitialSyncApplication.observe(() -> dispatch(type, json, eventType, namespaceId));
+            CompletableFuture<Void> completion = InitialSyncApplication.observe(action);
             if (InitialSyncApplication.isActive() && completion.isCompletedExceptionally()) {
                 // Preserve immediate failure handling during the initial sync attempt.
                 completion.join();
@@ -139,7 +155,7 @@ public class WebsocketDataHandler {
             // A subscriber can report failure without throwing, including after the callback returns.
             return completion.handle((ignored, failure) -> Objects.isNull(failure));
         }
-        dispatch(type, json, eventType, namespaceId);
+        action.run();
         return APPLIED;
     }
 
@@ -151,10 +167,14 @@ public class WebsocketDataHandler {
         return ruleOrSelector && DataEventTypeEnum.DELETE.name().equals(eventType);
     }
 
-    private void dispatch(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId) {
+    private void dispatch(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId, final boolean promptRegistryCapable) {
         DataHandler handler = handlers.get(type);
         if (handler instanceof PluginDataHandler plugin && Objects.nonNull(namespaceId)) {
-            plugin.handleNamespace(json, eventType, namespaceId);
+            if (promptRegistryCapable) {
+                plugin.handleScoped(json, eventType, namespaceId);
+            } else {
+                plugin.handleNamespace(json, eventType, namespaceId);
+            }
         } else {
             handler.handle(json, eventType);
         }

@@ -138,8 +138,8 @@ public abstract class AbstractNodeDataSyncService {
         }
         pluginNames.forEach(pluginName -> {
             final String pluginData = this.getConfigOnWatch(namespaceId + DefaultNodeConstants.JOIN_POINT
-                    + changeData.getPluginDataId() + DefaultNodeConstants.JOIN_POINT + pluginName, this::cachePluginData, this::unCachePluginData);
-            cachePluginData(pluginData);
+                    + changeData.getPluginDataId() + DefaultNodeConstants.JOIN_POINT + pluginName, value -> applyPluginRow(value, namespaceId, false), this::unCachePluginData);
+            applyPluginRow(pluginData, namespaceId, true);
             final String pluginPath = namespaceId + DefaultNodeConstants.JOIN_POINT + changeData.getSelectorDataId() + DefaultNodeConstants.JOIN_POINT + pluginName + DefaultNodeConstants.POINT_LIST;
             final List<String> selectorIds = getConfigListOnWatch(pluginPath, updateData -> {
                 List<String> changedSelectorIds = GsonUtils.getInstance().fromList(updateData, String.class);
@@ -223,6 +223,13 @@ public abstract class AbstractNodeDataSyncService {
         });
     }
 
+    protected void applyPluginRow(final String value, final String namespaceId, final boolean authoritative) {
+        PluginData row = GsonUtils.getInstance().fromJson(value, PluginData.class);
+        if (!ScopedPluginRow.applySnapshot(pluginDataSubscriber, row, namespaceId, authoritative)) {
+            cachePluginData(value);
+        }
+    }
+
     protected void cachePluginData(final String dataString) {
         final PluginData pluginData = GsonUtils.getInstance().fromJson(dataString, PluginData.class);
         Optional.ofNullable(pluginData)
@@ -236,6 +243,7 @@ public abstract class AbstractNodeDataSyncService {
             return;
         }
         final PluginData data = new PluginData();
+        data.setNamespaceId(pluginKeys[0]);
         data.setName(pluginKeys[2]);
         Optional.ofNullable(pluginDataSubscriber).ifPresent(e -> e.unSubscribe(data));
         removeListener(removeKey);

@@ -353,6 +353,9 @@ public class WebsocketSyncDataService implements SyncDataService, ReadinessTelem
         if (StringUtils.isNotBlank(websocketConfig.getToken())) {
             headers.put(Constants.X_SHENYU_SYNC_TOKEN, websocketConfig.getToken());
         }
+        if (websocketConfig.isPromptRegistryCapable()) {
+            headers.put(Constants.X_SHENYU_PROMPT_REGISTRY, Constants.PROMPT_REGISTRY_V1);
+        }
         if (StringUtils.isNotBlank(websocketConfig.getRevisionTarget())) {
             headers.put(NamespaceConfigRevision.TARGET_HEADER, websocketConfig.getRevisionTarget());
         }

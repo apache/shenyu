@@ -46,6 +46,7 @@ import org.apache.shenyu.admin.service.NamespacePluginService;
 import org.apache.shenyu.admin.service.configs.ConfigsImportContext;
 import org.apache.shenyu.admin.service.configs.plan.ConfigsImportInputValidator;
 import org.apache.shenyu.admin.service.configs.plan.NamespacePluginImportResolver;
+import org.apache.shenyu.admin.service.prompt.PromptRegistrySync;
 import org.apache.shenyu.admin.service.publish.NamespacePluginEventPublisher;
 import org.apache.shenyu.admin.transfer.PluginTransfer;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
@@ -55,6 +56,7 @@ import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.utils.ListUtil;
 import org.apache.shenyu.common.utils.UUIDUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -79,6 +81,8 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     
     private final DivideProfileValidator divideProfiles;
 
+    private PromptRegistrySync promptRegistrySync;
+
     public NamespacePluginServiceImpl(final NamespacePluginRelMapper namespacePluginRelMapper,
                                       final NamespacePluginEventPublisher namespacePluginEventPublisher,
                                       final PluginMapper pluginMapper,
@@ -92,7 +96,17 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
         this.pluginHandleMapper = pluginHandleMapper;
         this.divideProfiles = divideProfiles;
     }
-    
+
+    /**
+     * Connect the optional registry projection to configuration sync.
+     *
+     * @param promptRegistrySync server-owned release projection
+     */
+    @Autowired
+    public void setPromptRegistrySync(final PromptRegistrySync promptRegistrySync) {
+        this.promptRegistrySync = promptRegistrySync;
+    }
+
     @Override
     public NamespacePluginVO findById(final String id) {
         return namespacePluginRelMapper.selectById(id);
@@ -180,14 +194,14 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
     public List<PluginData> listAll(final String namespaceId) {
         List<NamespacePluginVO> rows = namespacePluginRelMapper.selectAllByNamespaceId(namespaceId);
         Map<String, Integer> effectiveSorts = PluginAnchorOrderUtils.resolveEffectiveSorts(toOrderRows(rows));
-        return rows.stream().map(row -> PluginTransfer.INSTANCE.mapToData(row, effectiveSorts)).toList();
+        return project(rows.stream().map(row -> PluginTransfer.INSTANCE.mapToData(row, effectiveSorts)).toList());
     }
 
     @Override
     public List<PluginData> listAll() {
         List<NamespacePluginVO> rows = namespacePluginRelMapper.selectAll();
         Map<String, Integer> effectiveSorts = PluginAnchorOrderUtils.resolveEffectiveSorts(toOrderRows(rows));
-        return rows.stream().map(row -> PluginTransfer.INSTANCE.mapToData(row, effectiveSorts)).toList();
+        return project(rows.stream().map(row -> PluginTransfer.INSTANCE.mapToData(row, effectiveSorts)).toList());
     }
 
     private List<PluginAnchorOrderUtils.Row> toOrderRows(final List<NamespacePluginVO> rows) {
@@ -196,6 +210,13 @@ public class NamespacePluginServiceImpl implements NamespacePluginService {
                 .toList();
     }
     
+    private List<PluginData> project(final List<PluginData> rows) {
+        if (Objects.nonNull(promptRegistrySync)) {
+            rows.forEach(promptRegistrySync::project);
+        }
+        return rows;
+    }
+
     @Override
     public List<NamespacePluginVO> listByNamespaceId(final String namespaceId) {
         return namespacePluginRelMapper.selectAllByNamespaceId(namespaceId);

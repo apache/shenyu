@@ -18,14 +18,11 @@
 package org.apache.shenyu.plugin.ai.prompt;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.google.common.collect.Lists;
-import com.google.common.collect.Maps;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
-import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.RuleData;
@@ -71,12 +68,24 @@ public class AiPromptPlugin extends AbstractShenyuPlugin {
 
     private final List<HttpMessageReader<?>> messageReaders;
     
+    private final PromptGatewayRegistry registry;
+
     public AiPromptPlugin(final List<HttpMessageReader<?>> messageReaders) {
+        this(messageReaders, new PromptGatewayRegistry(Map.of()));
+    }
+
+    public AiPromptPlugin(final List<HttpMessageReader<?>> messageReaders, final PromptGatewayRegistry registry) {
         this.messageReaders = messageReaders;
+        this.registry = registry;
     }
     
     @Override
     protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector, final RuleData rule) {
+        AiPassthroughPolicy.markIncompatible(exchange);
+        AiPromptHandle binding = GsonUtils.getGson().fromJson(rule.getHandle(), AiPromptHandle.class);
+        if (Objects.nonNull(binding) && StringUtils.isNotBlank(binding.getRegistryAlias())) {
+            return registry.execute(exchange, chain, new PromptGatewayRegistry.Binding(rule.getNamespaceId(), binding.getRegistryAlias()), messageReaders);
+        }
         AiPromptConfig aiPromptConfig = Singleton.INST.get(AiPromptConfig.class);
         if (Objects.isNull(aiPromptConfig)) {
             aiPromptConfig = new AiPromptConfig();
@@ -93,7 +102,6 @@ public class AiPromptPlugin extends AbstractShenyuPlugin {
             aiPromptConfig.setAppend(aiPromptHandle.getAppend());
         }
         
-        AiPassthroughPolicy.markIncompatible(exchange);
         final AiPromptConfig finalAiPromptConfig = aiPromptConfig;
         return ServerWebExchangeUtils.rewriteRequestBody(exchange, messageReaders,
                         originalBody -> Mono.just(decorateRequest(exchange, originalBody, finalAiPromptConfig)))
@@ -142,38 +150,21 @@ public class AiPromptPlugin extends AbstractShenyuPlugin {
     }
 
     private String decorateBody(final String originalBody, final AiPromptConfig aiPromptConfig) {
-        Map<String, Object> requestBodyMap = GsonUtils.getInstance().convertToMap(originalBody);
-        Object rawMessages = requestBodyMap.get(Constants.MESSAGES);
-        
-        // If there is no message body, return directly
-        if (Objects.isNull(rawMessages)) {
+        JsonObject body = JsonParser.parseString(originalBody).getAsJsonObject();
+        JsonElement messages = body.get(Constants.MESSAGES);
+        if (!(messages instanceof JsonArray items) || items.isEmpty()) {
             return originalBody;
         }
-        List messages = (List) rawMessages;
-        if (CollectionUtils.isEmpty(messages)) {
-            return originalBody;
-        }
-        
-        List<Object> decoratedMessages = Lists.newArrayList();
-        // If prepend in aiPromptConfig is not empty, add prepend to the front of message body
+        JsonArray decorated = new JsonArray();
         if (hasPrepend(aiPromptConfig)) {
-            // Assemble prepend content role
-            Map<String, Object> prependMap = Maps.newHashMap();
-            prependMap.put(Constants.CONTENT, aiPromptConfig.getPrepend());
-            prependMap.put(Constants.ROLE, aiPromptConfig.getPreRole());
-            decoratedMessages.add(prependMap);
+            decorated.add(message(aiPromptConfig.getPreRole(), aiPromptConfig.getPrepend()));
         }
-        decoratedMessages.addAll(messages);
-        // If append in aiPromptConfig is not empty, add append to the end of message body
+        decorated.addAll(items);
         if (hasAppend(aiPromptConfig)) {
-            // Assemble append content role
-            Map<String, Object> appendMap = Maps.newHashMap();
-            appendMap.put(Constants.CONTENT, aiPromptConfig.getAppend());
-            appendMap.put(Constants.ROLE, aiPromptConfig.getPostRole());
-            decoratedMessages.add(appendMap);
+            decorated.add(message(aiPromptConfig.getPostRole(), aiPromptConfig.getAppend()));
         }
-        requestBodyMap.put(Constants.MESSAGES, decoratedMessages);
-        return GsonUtils.getInstance().toJson(requestBodyMap);
+        body.add(Constants.MESSAGES, decorated);
+        return body.toString();
     }
 
     private String decorateResponsesBody(final String originalBody, final AiPromptConfig aiPromptConfig) {

@@ -583,6 +583,7 @@ public final class ShenyuPluginCatalog {
                 .enabled(data.getEnabled()).sort(newOrder).pluginJar(data.getPluginJar())
                 .namespaceId(data.getNamespaceId()).sortAfter(data.getSortAfter()).sortBefore(data.getSortBefore())
                 .build();
+        updated.setPromptRegistry(data.getPromptRegistry());
         BaseDataCache.getInstance().cachePluginData(updated);
     }
 

@@ -48,8 +48,24 @@ public class PluginDataRefresh extends AbstractDataRefresh<PluginData> {
 
     private final Set<String> rejected = new HashSet<>();
 
+    private final String namespace;
+
+    private volatile ConfigData<PluginData> applied;
+
+    private String appliedNamespace;
+
     public PluginDataRefresh(final PluginDataSubscriber pluginDataSubscriber) {
+        this(pluginDataSubscriber, null);
+    }
+
+    /**
+     * Consume complete plugin lists from a namespace-scoped HTTP fetch.
+     * @param pluginDataSubscriber gateway cache subscriber
+     * @param namespace namespace of the HTTP connection
+     */
+    public PluginDataRefresh(final PluginDataSubscriber pluginDataSubscriber, final String namespace) {
         this.pluginDataSubscriber = pluginDataSubscriber;
+        this.namespace = namespace;
     }
 
     @Override
@@ -65,46 +81,36 @@ public class PluginDataRefresh extends AbstractDataRefresh<PluginData> {
 
     @Override
     protected boolean updateCacheIfNeed(final ConfigData<PluginData> result) {
+        if (Objects.nonNull(applied)) {
+            // A legacy factory may alternate scoped and unscoped deliveries. The old shared digest
+            // no longer describes the plugins installed by the intervening scoped snapshot.
+            GROUP_CACHE.put(ConfigGroupEnum.PLUGIN, result);
+            applied = null;
+            appliedNamespace = null;
+            rejected.clear();
+            return true;
+        }
         return updateCacheIfNeed(result, ConfigGroupEnum.PLUGIN);
     }
 
     @Override
     public ConfigData<?> cacheConfigData() {
-        return GROUP_CACHE.get(ConfigGroupEnum.PLUGIN);
+        ConfigData<PluginData> current = applied;
+        return Objects.isNull(namespace) && Objects.isNull(current) ? GROUP_CACHE.get(ConfigGroupEnum.PLUGIN) : current;
     }
 
-    synchronized boolean refresh(final JsonObject groups, final String namespaceId) {
-        if (Objects.isNull(namespaceId)) {
-            return refresh(groups);
-        }
+    @Override
+    public Boolean refresh(final JsonObject groups) {
+        return refresh(groups, namespace);
+    }
+
+    boolean refresh(final JsonObject groups, final String namespaceId) {
+        // Unrelated groups must not wait for a plugin callback.
         JsonObject group = convert(groups);
         if (Objects.isNull(group)) {
             return false;
         }
-        ConfigData<PluginData> desired = fromJson(group);
-        DataRefreshFactory.decoded(group, desired.getLastModifyTime());
-        PluginDataSubscriber.verifyPluginNamespaces(namespaceId, desired.getData());
-        boolean changed = updateCacheIfNeed(desired);
-        if (!changed && (rejected.isEmpty() || !Objects.equals(desired.getMd5(), cacheConfigData().getMd5()))) {
-            DataRefreshFactory.observe(Signal.UNCHANGED, 0);
-            return false;
-        }
-        if (changed) {
-            DataRefreshFactory.observe(Signal.ADVANCED, 0);
-            rejected.clear();
-            pluginDataSubscriber.preparePluginRefresh(namespaceId, desired.getData());
-        } else {
-            DataRefreshFactory.observe(Signal.RETRY, 0);
-        }
-        if (Objects.nonNull(desired.getData())) {
-            desired.getData().forEach(row -> {
-                if (changed || rejected.contains(row.getName())) {
-                    apply(row, !changed);
-                }
-            });
-        }
-        DataRefreshFactory.observe(Signal.UPDATED, 0);
-        return true;
+        return applySnapshot(groups, group, Objects.isNull(namespaceId) ? namespace : namespaceId);
     }
 
     @Override
@@ -117,19 +123,69 @@ public class PluginDataRefresh extends AbstractDataRefresh<PluginData> {
         data.forEach(pluginDataSubscriber::onSubscribe);
     }
 
-    private void apply(final PluginData row, final boolean retry) {
-        if (retry) {
-            DataRefreshFactory.observe(Signal.RETRIED_ROW, 0);
+    private synchronized boolean applySnapshot(final JsonObject groups, final JsonObject group, final String scope) {
+        if (Objects.isNull(scope)) {
+            return super.refresh(groups);
         }
-        if (pluginDataSubscriber.trySubscribePlugin(row)) {
-            rejected.remove(row.getName());
+        ConfigData<PluginData> desired = fromJson(group);
+        DataRefreshFactory.decoded(group, desired.getLastModifyTime());
+        verifySnapshot(scope, desired.getData());
+        // Admin clocks can differ, so a changed snapshot may have an earlier timestamp.
+        boolean changed = Objects.isNull(applied) || !scope.equals(appliedNamespace) || !Objects.equals(applied.getMd5(), desired.getMd5());
+        if (!changed && rejected.isEmpty()) {
+            DataRefreshFactory.observe(Signal.UNCHANGED, 0);
+            return false;
+        }
+        if (changed) {
+            // Only the original array can establish absence, before legacy rows inherit the namespace.
+            pluginDataSubscriber.preparePluginRefresh(scope, desired.getData());
         } else {
-            // Poll using the last received digest: only another PLUGIN delivery retries this row.
-            rejected.add(row.getName());
-            if (retry) {
-                DataRefreshFactory.observe(Signal.RETRY_REJECTED, 0);
-            }
+            DataRefreshFactory.observe(Signal.RETRY, 0);
+        }
+        applyRows(desired.getData(), changed);
+        if (changed) {
+            // A subscriber exception must leave the cursor retryable on the next fetch.
+            applied = desired;
+            appliedNamespace = scope;
+            DataRefreshFactory.observe(Signal.ADVANCED, 0);
+        }
+        DataRefreshFactory.observe(Signal.UPDATED, 0);
+        return true;
+    }
+
+    private void verifySnapshot(final String scope, final List<PluginData> rows) {
+        if (Objects.nonNull(namespace) && !namespace.equals(scope)) {
+            throw new IllegalArgumentException("HTTP plugin snapshot namespace mismatch");
+        }
+        PluginDataSubscriber.verifyPluginNamespaces(scope, rows);
+        if (Objects.nonNull(rows) && rows.stream().anyMatch(row -> Objects.nonNull(row.getPromptRegistry()) && !scope.equals(row.getNamespaceId()))) {
+            throw new IllegalArgumentException("Prompt registry row does not match the HTTP namespace");
         }
     }
 
+    private void applyRows(final List<PluginData> rows, final boolean changed) {
+        Set<String> failed = new HashSet<>();
+        if (Objects.nonNull(rows)) {
+            for (PluginData row : rows) {
+                if (!changed && !rejected.contains(row.getName())) {
+                    continue;
+                }
+                if (Objects.isNull(row.getNamespaceId())) {
+                    row.setNamespaceId(namespace);
+                }
+                if (!changed) {
+                    DataRefreshFactory.observe(Signal.RETRIED_ROW, 0);
+                }
+                if (!pluginDataSubscriber.trySubscribePlugin(row)) {
+                    failed.add(row.getName());
+                    if (!changed) {
+                        DataRefreshFactory.observe(Signal.RETRY_REJECTED, 0);
+                    }
+                }
+            }
+        }
+        // Poll using the last received digest, retrying only rejected resources upon redelivery.
+        rejected.clear();
+        rejected.addAll(failed);
+    }
 }

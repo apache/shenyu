@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.plugin.ai.prompt;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import org.apache.shenyu.common.ai.AiNormalizedRequestView;
 import org.apache.shenyu.common.dto.PluginData;
@@ -183,6 +185,60 @@ class AiPromptPluginViewTest {
         assertTrue(report.get(1).current());
     }
 
+    @ParameterizedTest
+    @CsvSource({"true, false", "false, true", "true, true", "false, false"})
+    void chatDecorationPreservesStructuredMessagesAndToolArguments(final boolean prepend, final boolean append) {
+        String body = """
+                {
+                  "tools": [{"type":"function","function":{"name":"weather","parameters":{"type":"object"}}}],
+                  "messages": [
+                    {"role":"user","content":[{"type":"text","text":"weather?"}]},
+                    {"role":"assistant","content":null,"tool_calls":[{"id":"call1","type":"function",
+                      "function":{"name":"weather","arguments":"{\\"city\\":\\"Paris\\"}"}}]},
+                    {"role":"tool","tool_call_id":"call1","content":"{\\"temperature\\":16}"}
+                  ]
+                }""";
+        Singleton.INST.single(AiPromptConfig.class, config("system", prepend ? "prefix" : null, "user", append ? "suffix" : null));
+        JsonObject expected = JsonParser.parseString(body).getAsJsonObject();
+        JsonArray messages = new JsonArray();
+        if (prepend) {
+            messages.add(JsonParser.parseString("{\"role\":\"system\",\"content\":\"prefix\"}"));
+        }
+        messages.addAll(expected.getAsJsonArray("messages"));
+        if (append) {
+            messages.add(JsonParser.parseString("{\"role\":\"user\",\"content\":\"suffix\"}"));
+        }
+        expected.add("messages", messages);
+
+        String forwarded = forwardedBody(body);
+        assertEquals(expected, JsonParser.parseString(forwarded));
+        if (!prepend && !append) {
+            assertEquals(body, forwarded);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void responsesDecorationPreservesInstructionsAndToolOutput(final boolean decorate) {
+        String body = """
+                {"instructions":"summarize","input":[
+                  {"type":"function_call_output","call_id":"call1","output":"{\\"temperature\\":16}"}
+                ]}""";
+        Singleton.INST.single(AiPromptConfig.class, decorate ? config("system", "prefix", "user", "suffix") : new AiPromptConfig());
+        String forwarded = forwardedBody(body);
+        if (!decorate) {
+            assertEquals(body, forwarded);
+            return;
+        }
+        JsonObject expected = JsonParser.parseString(body).getAsJsonObject();
+        JsonArray input = new JsonArray();
+        input.add(JsonParser.parseString("{\"role\":\"system\",\"content\":\"prefix\"}"));
+        input.addAll(expected.getAsJsonArray("input"));
+        input.add(JsonParser.parseString("{\"role\":\"user\",\"content\":\"suffix\"}"));
+        expected.add("input", input);
+        assertEquals(expected, JsonParser.parseString(forwarded));
+    }
+
     @Test
     void aBodyStreamedInSplitsStillYieldsOneView() {
         DefaultDataBufferFactory buffers = DefaultDataBufferFactory.sharedInstance;
@@ -200,6 +256,16 @@ class AiPromptPluginViewTest {
         assertEquals(1L, view.generation());
         assertEquals(1, view.messages().size());
         assertEquals("hello", view.messages().get(0).textPrefix());
+    }
+
+    private String forwardedBody(final String body) {
+        AtomicReference<String> received = new AtomicReference<>();
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.post("/ai/prompt")
+                .contentType(MediaType.APPLICATION_JSON).body(body));
+        ShenyuPluginChain chain = forwarded -> ServerRequest.create(forwarded, ServerCodecConfigurer.create().getReaders())
+                .bodyToMono(String.class).doOnNext(received::set).then();
+        StepVerifier.create(plugin.doExecute(exchange, chain, null, rule())).verifyComplete();
+        return received.get();
     }
 
     private String forwardResponses(final boolean ruleLevel, final String json) {

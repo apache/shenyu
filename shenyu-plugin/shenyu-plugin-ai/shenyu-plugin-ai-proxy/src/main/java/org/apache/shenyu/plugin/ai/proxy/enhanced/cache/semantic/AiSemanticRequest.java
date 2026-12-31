@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.ai.proxy.enhanced.cache.semantic;
 
+import org.apache.shenyu.common.ai.AiPromptRequestFacts;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
 
 import java.util.Objects;
@@ -29,9 +30,15 @@ import java.util.Objects;
  * @param provider selected provider identifier
  * @param clientProtocol client-facing protocol identifier
  * @param targetProtocol provider-facing protocol identifier
+ * @param prompt admitted registry revision, or null for an unbound request
  */
 public record AiSemanticRequest(String originalBody, AiUpstreamRequest prepared, String provider,
-                                String clientProtocol, String targetProtocol) {
+                                String clientProtocol, String targetProtocol, AiPromptRequestFacts prompt) {
+
+    public AiSemanticRequest(final String originalBody, final AiUpstreamRequest prepared, final String provider,
+                             final String clientProtocol, final String targetProtocol) {
+        this(originalBody, prepared, provider, clientProtocol, targetProtocol, null);
+    }
 
     public AiSemanticRequest {
         Objects.requireNonNull(prepared, "prepared must not be null");
