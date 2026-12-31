@@ -27,10 +27,14 @@ public final class CacheResourceLeaseContract implements ConfigurationContractPr
 
     private static final String LEASE = "resourceLease";
 
+    private static final String READ_TIMEOUT = "readTimeoutMillis";
+
     private static final ConfigurationContract CONTRACT = new ConfigurationContract("cache", ConfigurationScope.PLUGIN, "1", false,
             ConfigurationContract.UnknownFields.SEMANTIC_VALIDATOR,
             Map.of(LEASE, new ConfigurationContract.Field(ConfigurationContract.Type.OBJECT, false, false,
-                    "omitted for legacy cache handling", "", false, null, null, List.of())),
+                            "omitted for legacy cache handling", "", false, null, null, List.of()),
+                    READ_TIMEOUT, new ConfigurationContract.Field(ConfigurationContract.Type.INTEGER, false, false,
+                            "3000", "ms", false, 1L, (long) Integer.MAX_VALUE, List.of())),
             Map.of("missing", "legacy cache", "invalidUpdate", "reject before preparing a client"));
 
     @Override
@@ -44,7 +48,8 @@ public final class CacheResourceLeaseContract implements ConfigurationContractPr
             CacheResourceLeaseConfig.parse(source);
             return List.of();
         } catch (IllegalArgumentException ex) {
-            return List.of(new ConfigurationViolation(LEASE, ConfigurationViolation.Code.SEMANTIC_INVALID));
+            String field = CacheResourceLeaseConfig.hasValidReadTimeout(source) ? LEASE : READ_TIMEOUT;
+            return List.of(new ConfigurationViolation(field, ConfigurationViolation.Code.SEMANTIC_INVALID));
         }
     }
 }

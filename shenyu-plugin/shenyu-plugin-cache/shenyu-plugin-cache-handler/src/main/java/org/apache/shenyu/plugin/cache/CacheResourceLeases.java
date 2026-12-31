@@ -66,6 +66,9 @@ public final class CacheResourceLeases implements AutoCloseable {
 
     private static final String REDIS = "redis";
 
+    private static final String READ_TIMEOUT = "readTimeoutMillis";
+
+    /** How long a new client may take to answer before it goes live. Independent of the read timeout of a request in {@link CacheConfig}. */
     private static final Duration VALIDATION_TIMEOUT = Duration.ofSeconds(3);
 
     private static final int DEFAULT_CLOSE_SECONDS = 5;
@@ -111,17 +114,18 @@ public final class CacheResourceLeases implements AutoCloseable {
      * @param data namespace plugin update
      */
     public void update(final PluginData data) {
-        long ticket = begin(data);
-        if (ticket < 0) {
+        if (!accepts(data)) {
             return;
         }
         if (Objects.isNull(data) || Boolean.FALSE.equals(data.getEnabled())) {
-            clear(ticket);
+            clear(begin(data));
             return;
         }
-        CacheResourceLeaseConfig policy = CacheResourceLeaseConfig.parse(data.getConfig());
+        // A configuration that cannot be parsed must not supersede a valid one that is still preparing.
+        final CacheResourceLeaseConfig policy = CacheResourceLeaseConfig.parse(data.getConfig());
         CacheConfig config = GsonUtils.getInstance().fromJson(data.getConfig(), CacheConfig.class);
-        if (Objects.isNull(config)) {
+        long ticket = begin(data);
+        if (ticket < 0 || Objects.isNull(config)) {
             return;
         }
         config.setConfig(data.getConfig());
@@ -174,12 +178,13 @@ public final class CacheResourceLeases implements AutoCloseable {
     }
 
     private synchronized long begin(final PluginData data) {
+        return accepts(data) ? nextRevision() : -1;
+    }
+
+    private synchronized boolean accepts(final PluginData data) {
         String source = Objects.isNull(data) ? null : data.getNamespaceId();
         boolean scoped = leasedMode || Objects.nonNull(preparing);
-        if (closed || (Objects.isNull(source) ? scoped : !namespace.equals(source))) {
-            return -1;
-        }
-        return nextRevision();
+        return !closed && (Objects.isNull(source) ? !scoped : namespace.equals(source));
     }
 
     private long nextRevision() {
@@ -206,7 +211,7 @@ public final class CacheResourceLeases implements AutoCloseable {
             throw new IllegalArgumentException("Leased Redis requires an installed Redis cache builder");
         }
         ResourceIdentity identity = identity(data.getConfig(), policy, config, builder.getClass().getName());
-        String owner = reserve(ticket, identity, policy.isRevokePrevious());
+        String owner = reserve(ticket, identity, policy.isRevokePrevious(), config);
         if (Objects.isNull(owner)) {
             return;
         }
@@ -229,13 +234,15 @@ public final class CacheResourceLeases implements AutoCloseable {
         throw new IllegalStateException("Redis builder returned an unsupported leased backend");
     }
 
-    private synchronized String reserve(final long ticket, final ResourceIdentity identity, final boolean revoke) {
+    private synchronized String reserve(final long ticket, final ResourceIdentity identity, final boolean revoke, final CacheConfig config) {
         if (ticket != revision) {
             return null;
         }
         if (Objects.nonNull(selected)) {
             ResourceIdentity previous = pool.activeIdentity(selected);
             if (identity.equals(previous)) {
+                // the read timeout is no part of the identity, the next request uses the new one
+                Singleton.INST.single(CacheConfig.class, config);
                 return null;
             }
             if (revoke && Objects.nonNull(previous)) {
@@ -270,7 +277,11 @@ public final class CacheResourceLeases implements AutoCloseable {
 
     private void replaceLegacy(final long ticket, final CacheConfig config) {
         synchronized (this) {
-            if (ticket != revision || Objects.isNull(selected) && config.equals(Singleton.INST.get(CacheConfig.class))) {
+            if (ticket != revision) {
+                return;
+            }
+            if (Objects.isNull(selected) && sameBackend(config, Singleton.INST.get(CacheConfig.class))) {
+                Singleton.INST.single(CacheConfig.class, config);
                 return;
             }
         }
@@ -285,6 +296,17 @@ public final class CacheResourceLeases implements AutoCloseable {
             leasedMode = false;
             publish(config, next);
         }
+    }
+
+    private static boolean sameBackend(final CacheConfig config, final CacheConfig current) {
+        return config.equals(current)
+                || Objects.nonNull(current) && Objects.nonNull(current.getConfig()) && backendOptions(config).equals(backendOptions(current));
+    }
+
+    private static JsonObject backendOptions(final CacheConfig config) {
+        JsonObject options = GsonUtils.getGson().fromJson(config.getConfig(), JsonObject.class);
+        options.remove(READ_TIMEOUT);
+        return options;
     }
 
     private void publish(final CacheConfig config, final ICache next) {
@@ -355,6 +377,7 @@ public final class CacheResourceLeases implements AutoCloseable {
         redis.setUrl(Arrays.stream(redis.getUrl().split(";")).map(this::normalizeNode).collect(Collectors.joining(";")));
         JsonObject options = GsonUtils.getGson().toJsonTree(config).getAsJsonObject();
         options.remove("config");
+        options.remove(READ_TIMEOUT);
         // A caller reusing a version with different actual credentials must still get a different client.
         String fingerprint = HmacHexUtils.hmacSha256Hex(fingerprintKey, GsonUtils.getInstance().toJson(List.of(redis, options)));
         ResourceIdentity.Security security = new ResourceIdentity.Security(policy.getSecurityScope(), "none", policy.getCredentialVersion());

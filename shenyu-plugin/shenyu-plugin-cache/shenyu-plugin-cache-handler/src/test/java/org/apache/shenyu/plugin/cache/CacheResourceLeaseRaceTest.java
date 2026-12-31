@@ -250,6 +250,50 @@ class CacheResourceLeaseRaceTest {
     }
 
     @Test
+    void aNewReadTimeoutNeitherRevokesNorValidatesTheBackendAgain() {
+        when(builder.builderCache(anyString())).thenReturn(first);
+        handler.handlerPlugin(withReadTimeout(config("a", false), 250));
+        final String owner = leases.selectedOwner(null);
+        assertEquals(Duration.ofMillis(250), CacheUtils.getReadTimeout());
+        handler.handlerPlugin(withReadTimeout(config("a", true), 750));
+        assertEquals(owner, leases.selectedOwner(null));
+        assertEquals(Duration.ofMillis(750), CacheUtils.getReadTimeout());
+        verify(builder, times(1)).builderCache(anyString());
+        verify(first, times(1)).validate(any());
+        verify(first, never()).closeManaged();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void anInvalidReadTimeoutDoesNotSupersedeAPreparingUpdate(final boolean leased) throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch resume = new CountDownLatch(1);
+        when(builder.builderCache(anyString())).thenReturn(first);
+        doAnswer(call -> {
+            started.countDown();
+            assertTrue(resume.await(5, TimeUnit.SECONDS));
+            return null;
+        }).when(first).validate(any());
+        CompletableFuture<Void> preparing = CompletableFuture.runAsync(() -> handler.handlerPlugin(config("a", false)));
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            PluginData invalid = withReadTimeout(leased ? config("b", false) : data("{\"cacheType\":\"memory\"}"), 0);
+            assertThrows(IllegalArgumentException.class, () -> handler.handlerPlugin(invalid));
+            resume.countDown();
+            preparing.get(5, TimeUnit.SECONDS);
+            assertTrue(leases.isActive());
+        } finally {
+            resume.countDown();
+        }
+    }
+
+    @Test
+    void aRefreshKeepsThePluginOfALegacyCacheWhenItsNewReadTimeoutIsInvalid() {
+        assertTrue(handler.retainsPluginDuringRefresh(withReadTimeout(data("{\"cacheType\":\"memory\"}"), 0)));
+        assertFalse(handler.retainsPluginDuringRefresh(withReadTimeout(data("{\"cacheType\":\"memory\"}"), 750)));
+    }
+
+    @Test
     void gatewayCloseOnANonblockingThreadStartsCleanupWithoutWaitingOnItsWorker() {
         when(builder.builderCache(anyString())).thenReturn(first);
         handler.handlerPlugin(config("a", false));
@@ -366,6 +410,11 @@ class CacheResourceLeaseRaceTest {
         return data("""
                 {"cacheType":"redis","url":"localhost:6379","resourceLease":{"securityScope":"unit","credentialVersion":"%s","revokePrevious":%s}}
                 """.formatted(generation, revoke));
+    }
+
+    private PluginData withReadTimeout(final PluginData plugin, final int readTimeoutMillis) {
+        plugin.setConfig(plugin.getConfig().trim().replaceFirst("\\{", "{\"readTimeoutMillis\":" + readTimeoutMillis + ","));
+        return plugin;
     }
 
     private PluginData data(final String config) {

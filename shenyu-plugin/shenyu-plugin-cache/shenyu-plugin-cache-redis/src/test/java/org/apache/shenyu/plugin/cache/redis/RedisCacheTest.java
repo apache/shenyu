@@ -28,16 +28,28 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.connection.ReactiveRedisClusterConnection;
 import org.springframework.data.redis.connection.ReactiveRedisConnection;
 import org.springframework.data.redis.connection.ReactiveRedisConnectionFactory;
 import org.springframework.data.redis.core.ReactiveRedisTemplate;
+import reactor.core.publisher.Mono;
 import redis.embedded.RedisServer;
 
 import java.lang.reflect.Field;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -103,10 +115,58 @@ public class RedisCacheTest {
         cache.getData(testKey).subscribe(s -> assertEquals(testKey, new String(s, StandardCharsets.UTF_8)));
     }
 
+    @Test
+    public void theFirstConnectionDoesNotBlockTheCaller() throws Exception {
+        // accepts connections and never answers, like a server that hangs
+        try (ServerSocket silent = new ServerSocket(0, 50, InetAddress.getLoopbackAddress())) {
+            final ICache cache = new RedisCache(getConfig(silent.getLocalPort()));
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+                for (int i = 0; i < 3; i++) {
+                    assertThrows(TimeoutException.class, () -> toChecked(cache.getData("silent").timeout(Duration.ofMillis(200))));
+                }
+            });
+            silent.setSoTimeout(200);
+            silent.accept().close();
+            // all three reads waited for one attempt
+            assertThrows(SocketTimeoutException.class, silent::accept);
+        }
+    }
+
+    @Test
+    public void aFailedFirstConnectionIsRepeated() throws Exception {
+        final int port;
+        try (ServerSocket free = new ServerSocket(0)) {
+            port = free.getLocalPort();
+        }
+        final ICache cache = new RedisCache(getConfig(port));
+        assertThrows(RedisConnectionFailureException.class, () -> cache.getData("late").block(Duration.ofSeconds(20)));
+        final RedisServer late = RedisServer.builder().port(port).setting("maxmemory 64m").build();
+        late.start();
+        try {
+            assertEquals(Boolean.TRUE, cache.cacheData("late", new byte[]{1}, 60).block(Duration.ofSeconds(20)));
+            assertArrayEquals(new byte[]{1}, cache.getData("late").block(Duration.ofSeconds(20)));
+        } finally {
+            cache.close();
+            late.stop();
+        }
+    }
+
+    private static void toChecked(final Mono<byte[]> read) throws Exception {
+        try {
+            read.toFuture().get(4, TimeUnit.SECONDS);
+        } catch (ExecutionException ex) {
+            throw (Exception) ex.getCause();
+        }
+    }
+
     private RedisConfigProperties getConfig() {
+        return getConfig(63793);
+    }
+
+    private RedisConfigProperties getConfig(final int port) {
         RedisConfigProperties config = new RedisConfigProperties();
         config.setMode(RedisModeEnum.STANDALONE.getName());
-        config.setUrl("127.0.0.1:63793");
+        config.setUrl("127.0.0.1:" + port);
         return config;
     }
 }
