@@ -83,6 +83,18 @@ class ProgressBodyTest {
         assertArrayEquals(FINAL.getBytes(StandardCharsets.UTF_8), body.getBody().toCompletableFuture().join());
     }
 
+    @ParameterizedTest
+    @CsvSource({"9007199254740992,9007199254740993", "1,1.00000000000000001", "0,1e-400"})
+    void preservesDistinctIncreasingProgress(final String first, final String second) throws Exception {
+        ProgressBody body = body();
+        String input = UPDATE.replace(":1,", ":" + first + ",") + UPDATE.replace(":1,", ":" + second + ",") + FINAL;
+        body.onNext(List.of(ByteBuffer.wrap(input.getBytes(StandardCharsets.UTF_8))));
+        body.onComplete();
+        assertArrayEquals(FINAL.getBytes(StandardCharsets.UTF_8), body.getBody().toCompletableFuture().join());
+        verify(progress).publish(RemoteMcpHttpSupport.JSON.readTree(first), null);
+        verify(progress).publish(RemoteMcpHttpSupport.JSON.readTree(second), null);
+    }
+
     @Test
     void deliversSplitUtf8AndCrLfBeforeCompletion() {
         ProgressBody body = body();
@@ -115,6 +127,16 @@ class ProgressBodyTest {
             case "count" -> java.util.stream.IntStream.range(0, 129).mapToObj(i -> UPDATE.replace(":1,", ":" + i + ",")).collect(java.util.stream.Collectors.joining());
             default -> (":" + "x".repeat(4096) + "\n\n").repeat(17);
         };
+        body.onNext(List.of(ByteBuffer.wrap(input.getBytes(StandardCharsets.UTF_8))));
+        verify(subscription).cancel();
+        assertThrows(CompletionException.class, () -> body.getBody().toCompletableFuture().join());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1.0", "0.99999999999999999", "1e400"})
+    void stillRejectsEqualDecreasingAndOutOfRangeProgress(final String second) {
+        ProgressBody body = body();
+        String input = UPDATE + UPDATE.replace(":1,", ":" + second + ",") + FINAL;
         body.onNext(List.of(ByteBuffer.wrap(input.getBytes(StandardCharsets.UTF_8))));
         verify(subscription).cancel();
         assertThrows(CompletionException.class, () -> body.getBody().toCompletableFuture().join());

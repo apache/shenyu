@@ -17,12 +17,14 @@
 
 package org.apache.shenyu.plugin.grpc.resolver;
 
+import io.grpc.LoadBalancer;
 import io.grpc.NameResolver;
 import io.grpc.Status;
 import io.grpc.SynchronizationContext;
 import io.grpc.internal.SharedResourceHolder;
 import org.apache.shenyu.common.dto.convert.selector.GrpcUpstream;
 import org.apache.shenyu.plugin.grpc.cache.ApplicationConfigCache;
+import org.apache.shenyu.plugin.grpc.loadbalance.SubChannels;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -278,6 +280,39 @@ public class ShenyuNameResolverTest {
         cache.handlerUpstream(APP_NAME, changed);
 
         verifySuccessfulResults(2);
+    }
+
+    @Test
+    public void testStatusChangePublishesAnotherResult() {
+        cache.handlerUpstream(APP_NAME, upstreams(2));
+        resolver.start(listener);
+        List<GrpcUpstream> changed = upstreams(2);
+        changed.get(1).setStatus(false);
+        cache.handlerUpstream(APP_NAME, changed);
+        cache.handlerUpstream(APP_NAME, upstreams(2));
+        cache.handlerUpstream(APP_NAME, upstreams(2));
+
+        ArgumentCaptor<NameResolver.ResolutionResult> results = verifySuccessfulResults(3);
+        assertEquals("false", statusOfSecondUpstream(results.getAllValues().get(1)));
+        assertEquals("true", statusOfSecondUpstream(results.getAllValues().get(2)));
+    }
+
+    @Test
+    public void testWeightChangePublishesAnotherResult() {
+        cache.handlerUpstream(APP_NAME, upstreams(2));
+        resolver.start(listener);
+        List<GrpcUpstream> changed = upstreams(2);
+        changed.get(0).setWeight(10);
+        Collections.reverse(changed);
+        cache.handlerUpstream(APP_NAME, changed);
+
+        verifySuccessfulResults(2);
+    }
+
+    private String statusOfSecondUpstream(final NameResolver.ResolutionResult result) {
+        LoadBalancer.Subchannel subchannel = mock(LoadBalancer.Subchannel.class);
+        when(subchannel.getAttributes()).thenReturn(result.getAddresses().get(1).getAttributes());
+        return SubChannels.getStatus(subchannel);
     }
 
     private ArgumentCaptor<NameResolver.ResolutionResult> verifySuccessfulResults(final int count) {

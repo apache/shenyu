@@ -374,6 +374,12 @@
                 <artifactId>fastjson2-extension</artifactId>
                 <version>${fastjson.version}</version>
             </dependency>
+            <!-- RocketMQ remoting still uses the Fastjson 1 API. Keep its compatibility module aligned with Fastjson 2. -->
+            <dependency>
+                <groupId>com.alibaba</groupId>
+                <artifactId>fastjson</artifactId>
+                <version>${fastjson.version}</version>
+            </dependency>
             <dependency>
                 <groupId>org.xerial.snappy</groupId>
                 <artifactId>snappy-java</artifactId>

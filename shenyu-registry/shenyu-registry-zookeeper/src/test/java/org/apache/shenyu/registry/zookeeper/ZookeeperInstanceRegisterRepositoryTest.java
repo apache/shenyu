@@ -38,6 +38,7 @@ import org.apache.shenyu.registry.api.path.InstancePathConstants;
 import org.apache.zookeeper.CreateMode;
 import org.apache.zookeeper.KeeperException;
 import org.apache.zookeeper.WatchedEvent;
+import org.apache.zookeeper.data.Stat;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedConstruction;
 
@@ -47,6 +48,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -54,6 +56,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -98,6 +102,44 @@ public final class ZookeeperInstanceRegisterRepositoryTest {
                 repository.close();
             }
         }
+    }
+
+    @Test
+    public void testInstanceNodeBelongsToTheCurrentSession() throws Exception {
+        try (TestingServer server = new TestingServer();
+                CuratorFramework oldSession = CuratorFrameworkFactory.newClient(server.getConnectString(), new ExponentialBackoffRetry(100, 3))) {
+            oldSession.start();
+            InstanceEntity instance = new InstanceEntity("session-test", "127.0.0.1", 9195);
+            String path = InstancePathConstants.buildInstanceParentPath(instance.getAppName()) + "/127.0.0.1:9195";
+            oldSession.create().creatingParentsIfNeeded().withMode(CreateMode.EPHEMERAL).forPath(path);
+            ZookeeperInstanceRegisterRepository repository = new ZookeeperInstanceRegisterRepository();
+            try {
+                repository.init(new RegisterConfig("zookeeper", server.getConnectString(), new Properties()));
+                repository.persistInstance(instance);
+                long session = oldSession.getZookeeperClient().getZooKeeper().getSessionId();
+                assertNotEquals(session, oldSession.checkExists().forPath(path).getEphemeralOwner());
+
+                // the node is again one of the other session when this client reconnects
+                oldSession.delete().forPath(path);
+                oldSession.create().withMode(CreateMode.EPHEMERAL).forPath(path);
+                server.restart();
+
+                assertTrue(oldSession.blockUntilConnected(10, TimeUnit.SECONDS));
+                for (int i = 0; i < 100 && isOwnedBy(oldSession, path, session); i++) {
+                    TimeUnit.MILLISECONDS.sleep(100);
+                }
+                assertFalse(isOwnedBy(oldSession, path, session));
+                oldSession.close();
+                assertEquals(1, repository.selectInstances(InstancePathConstants.buildInstanceParentPath(instance.getAppName())).size());
+            } finally {
+                repository.close();
+            }
+        }
+    }
+
+    private boolean isOwnedBy(final CuratorFramework client, final String path, final long session) throws Exception {
+        Stat stat = client.checkExists().forPath(path);
+        return Objects.isNull(stat) || stat.getEphemeralOwner() == session;
     }
 
     private void assertInstanceEvent(final BlockingQueue<Map.Entry<ChangedEventListener.Event, String>> events,

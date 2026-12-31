@@ -1,5 +1,13 @@
 ## 2.7.3
 
+### RPC form decoding
+
+- RPC parameter conversion now uses the charset declared in
+  `application/x-www-form-urlencoded` for both raw body bytes and percent-encoded
+  field names and values. UTF-8 remains the default when no charset is declared.
+  Clients sending UTF-8 with a different charset in `Content-Type` should correct
+  or omit the charset parameter to avoid garbled fields.
+
 ### Gateway Matching
 
 - Gateway deployments can set `shenyu.match-sort-first: true` to prefer a lower
@@ -34,6 +42,18 @@
   not changed by the upgrade, because a registration keeps an existing rule with the same name.
   Correct their condition, here to the path `/order/**` with the operator `pathPattern`, or delete
   them before the client registers again. (#9345)
+
+- Modify Response rules that rewrite response bodies now default to a 1 MiB
+  (1,048,576 bytes) buffering limit when `maxBodySize` is omitted. A body at
+  the limit can still be rewritten; a larger body is rejected with an empty
+  HTTP 413 response if the response has not been committed. Before upgrading,
+  inventory existing body-rewrite rules and configure a suitable positive byte
+  limit for routes that legitimately return larger bodies. Set `maxBodySize`
+  to `0` only when explicitly accepting the previous unbounded buffering
+  behavior and its memory risk. SSE responses bypass body rewriting, while
+  header and status rules remain effective. Rules without body modifications
+  are unaffected. Validate representative large responses and streaming routes
+  before rolling out across gateway replicas. (#9323)
 
 ## 2.7.2
 

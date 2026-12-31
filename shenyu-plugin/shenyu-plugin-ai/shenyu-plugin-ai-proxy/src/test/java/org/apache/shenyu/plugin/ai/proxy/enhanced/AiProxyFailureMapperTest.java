@@ -51,6 +51,7 @@ class AiProxyFailureMapperTest {
     void mapsEveryProxyFailureKind(final AiProxyException.Kind kind) {
         AiProxyFailureResponse response = mapper.map(new AiProxyException(kind, "proxy failure", null));
         HttpStatus expected = switch (kind) {
+            case ADMISSION -> HttpStatus.TOO_MANY_REQUESTS;
             case REQUEST -> HttpStatus.BAD_REQUEST;
             case ACCESS_DENIED -> HttpStatus.FORBIDDEN;
             case ROUTE_UNAVAILABLE -> HttpStatus.SERVICE_UNAVAILABLE;

@@ -58,6 +58,21 @@ configurations, their validation and their resources, including the opt-in
 an absent or excluded starter contributes no validator. Unused protocol entries
 are not validated. The gateway beat starter is a separate owner.
 
+When excluding an individual protocol starter's `*ClientConfiguration` (for example
+via `spring.autoconfigure.exclude`), its companion discovery and info-register
+auto-configurations (`ShenyuSpringMvcDiscoveryConfiguration`,
+`ShenyuSpringMvcClientInfoRegisterConfiguration`, `ShenyuGrpcDiscoveryConfiguration`
+and `ShenyuSpringWebSocketDiscoveryConfiguration`) activate only when that
+protocol's starter-defined `ClientRegisterConfig` bean name
+(`springMvcClientRegisterConfig`, `grpcClientRegisterConfig` or
+`webSocketClientRegisterConfig`) is present. If you exclude a `*ClientConfiguration`
+and supply a custom `ClientRegisterConfig` under a different bean name, register
+any required discovery or info-register beans explicitly (or retain the starter's
+bean name). The three `*DiscoveryConfiguration` classes rely on Spring Boot
+auto-configuration ordering (`@AutoConfigureAfter`) rather than re-importing
+`ShenyuClientCommonBeanConfiguration`; manual `@Import` setups outside
+auto-configuration must also import `ShenyuClientCommonBeanConfiguration`.
+
 ## Global and transport properties
 
 | Property | Existing default and meaning | Validation |

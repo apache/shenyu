@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
@@ -135,12 +136,22 @@ class RequestUrlUtilsTest {
 
     @ParameterizedTest
     @MethodSource("rewriteAttributes")
-    void testUsesRewrittenContextPathBeforeOriginalContextPath(final Map<String, String> attributes, final String expected) {
+    void testResolvesRewrittenRawPath(final Map<String, String> attributes, final String expected, final boolean hasRewrite) {
         MockServerWebExchange exchange = exchange("/gateway/a%2Fb?ignored=1");
         addContext(exchange, "/real%2Fpath");
         exchange.getAttributes().putAll(attributes);
 
         assertEquals(expected, RequestUrlUtils.getRewrittenRawPath(exchange));
+        assertEquals(hasRewrite, RequestUrlUtils.hasRewrittenRawPath(exchange));
+    }
+
+    @Test
+    void testPrefixesRealUrlEvenWhenItSharesTheContextPathPrefix() {
+        MockServerWebExchange exchange = exchange("/gateway/http/nested");
+        addContext(exchange, "/http/nested");
+        exchange.getAttributes().put(Constants.CONTEXT_PATH, "/http");
+
+        assertEquals("/http/http/nested", RequestUrlUtils.getRewrittenRawPath(exchange));
     }
 
     @Test
@@ -150,16 +161,20 @@ class RequestUrlUtilsTest {
         exchange.getAttributes().put(Constants.REWRITE_CONTEXT_PATH, "/new-context");
 
         assertEquals("/gateway/a%2Fb", RequestUrlUtils.getRewrittenRawPath(exchange));
+        assertFalse(RequestUrlUtils.hasRewrittenRawPath(exchange));
     }
 
     private static Stream<Arguments> rewriteAttributes() {
         return Stream.of(
                 Arguments.of(Map.of(Constants.REWRITE_CONTEXT_PATH, "/new", Constants.REWRITE_URI, "/rewritten",
-                        Constants.CONTEXT_PATH, "/old"), "/new/rewritten"),
+                        Constants.CONTEXT_PATH, "/old"), "/new/rewritten", true),
                 Arguments.of(Map.of(Constants.REWRITE_CONTEXT_PATH, "/new", Constants.REWRITE_URI, " ",
-                        Constants.CONTEXT_PATH, "/old"), "/new/real%2Fpath"),
-                Arguments.of(Map.of(Constants.REWRITE_CONTEXT_PATH, " ", Constants.CONTEXT_PATH, "/old"), "/old/real%2Fpath"),
-                Arguments.of(Map.of(Constants.REWRITE_URI, "/no-context-rewrite"), "/gateway/a%2Fb"));
+                        Constants.CONTEXT_PATH, "/old"), "/new/real%2Fpath", true),
+                Arguments.of(Map.of(Constants.REWRITE_CONTEXT_PATH, " ", Constants.CONTEXT_PATH, "/old"), "/old/real%2Fpath", false),
+                Arguments.of(Map.of(Constants.REWRITE_URI, "/no-context-rewrite"), "/no-context-rewrite", true),
+                Arguments.of(Map.of(Constants.REWRITE_CONTEXT_PATH, "/new", Constants.REWRITE_URI, "/new/rewritten",
+                        Constants.CONTEXT_PATH, "/old"), "/new/rewritten", true),
+                Arguments.of(Map.of(Constants.CONTEXT_PATH, "/old", Constants.REWRITE_URI, "/old/rewritten"), "/old/rewritten", true));
     }
 
     private static MockServerWebExchange exchange(final String uri) {

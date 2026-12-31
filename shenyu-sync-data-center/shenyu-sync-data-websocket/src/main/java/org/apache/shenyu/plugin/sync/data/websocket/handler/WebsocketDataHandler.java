@@ -52,7 +52,7 @@ public class WebsocketDataHandler {
     /**
      * Latest payload per group for the current connection.
      * Admin can resend the entire group payload, so an identical delivery can share a pending application
-     * or be skipped after success. Failed rule and selector updates and deletes stay replayable.
+     * or be skipped after success. An observed failure leaves the payload eligible for replay.
      */
     private final Map<ConfigGroupEnum, PayloadApplication> lastApplications = new ConcurrentHashMap<>();
 
@@ -130,10 +130,8 @@ public class WebsocketDataHandler {
     }
 
     private CompletableFuture<Boolean> apply(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId) {
-        DataHandler handler = handlers.get(type);
-        final boolean ruleOrSelector = ConfigGroupEnum.RULE == type || ConfigGroupEnum.SELECTOR == type;
-        if (ruleOrSelector && (DataEventTypeEnum.UPDATE.name().equals(eventType) || DataEventTypeEnum.DELETE.name().equals(eventType))) {
-            CompletableFuture<Void> completion = InitialSyncApplication.observe(() -> handler.handle(json, eventType));
+        if (shouldObserveApplication(type, eventType)) {
+            CompletableFuture<Void> completion = InitialSyncApplication.observe(() -> dispatch(type, json, eventType, namespaceId));
             if (InitialSyncApplication.isActive() && completion.isCompletedExceptionally()) {
                 // Preserve immediate failure handling during the initial sync attempt.
                 completion.join();
@@ -141,12 +139,25 @@ public class WebsocketDataHandler {
             // A subscriber can report failure without throwing, including after the callback returns.
             return completion.handle((ignored, failure) -> Objects.isNull(failure));
         }
+        dispatch(type, json, eventType, namespaceId);
+        return APPLIED;
+    }
+
+    private static boolean shouldObserveApplication(final ConfigGroupEnum type, final String eventType) {
+        final boolean ruleOrSelector = ConfigGroupEnum.RULE == type || ConfigGroupEnum.SELECTOR == type;
+        if (DataEventTypeEnum.UPDATE.name().equals(eventType)) {
+            return ruleOrSelector || ConfigGroupEnum.PLUGIN == type;
+        }
+        return ruleOrSelector && DataEventTypeEnum.DELETE.name().equals(eventType);
+    }
+
+    private void dispatch(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId) {
+        DataHandler handler = handlers.get(type);
         if (handler instanceof PluginDataHandler plugin && Objects.nonNull(namespaceId)) {
             plugin.handleNamespace(json, eventType, namespaceId);
         } else {
             handler.handle(json, eventType);
         }
-        return APPLIED;
     }
 
     private static String fingerprintOf(final String json, final String eventType) {

@@ -19,6 +19,8 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced;
 
 import io.netty.channel.ChannelOption;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.dto.ProxyApiKeyData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
@@ -27,7 +29,9 @@ import org.apache.shenyu.common.metrics.AiAttemptEvent;
 import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AiCallOutcome;
 import org.apache.shenyu.common.metrics.AiTerminalEvent;
+import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiStreamRetirement;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiChat;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProviderFactory;
@@ -35,15 +39,19 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAi;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.config.AiProxyConfigService;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.subscriber.CommonAiProxyApiKeyDataSubscriber;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransportProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.NettyAiProxyTransport;
-import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.http.server.reactive.ReactorHttpHandlerAdapter;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 import org.springframework.web.server.adapter.WebHttpHandlerBuilder;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
@@ -69,6 +77,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -78,7 +87,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyTestUtils.protocolRouteResolver;
 
 /**
- * Real downstream disconnect classification across the AI proxy terminal boundary.
+ * Downstream disconnect and configuration retirement across the AI proxy terminal boundary.
  *
  * <p>Every case runs a real WebClient client against a real WebFlux gateway whose response writer
  * proxies a real Reactor Netty SSE upstream, so a peer disconnect is a socket fact instead of a
@@ -99,6 +108,167 @@ class AiProxyDownstreamDisconnectHttpTest {
     private static final String TERMINAL_CHUNK = "data: [DONE]\n\n";
 
     private static final String REQUEST_BODY = "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true}";
+
+    @Test
+    void anotherNamespacesDefaultsCannotRedirectOrInterruptTheStream() {
+        Sinks.One<String> finish = Sinks.one();
+        try (AiStreamRetirement retirement = new AiStreamRetirement(Duration.ZERO, 1);
+                Probe probe = new Probe(Flux.just(FIRST_CHUNK).concatWith(finish.asMono()), null, null, retirement)) {
+            PluginData original = PluginData.builder().namespaceId("test").enabled(true).config(probe.selector.getHandle()).build();
+            probe.handler.handlerPlugin(original);
+            probe.selector.setHandle("{}");
+            probe.handler.handlerSelector(probe.selector);
+            PluginData other = PluginData.builder().namespaceId("other").enabled(true).config("{\"model\":\"other\"}").build();
+            probe.handler.handlerPlugin(other);
+            StepVerifier.create(probe.events())
+                    .expectNextMatches(event -> event.contains("hello"))
+                    .then(() -> {
+                        other.setConfig("{\"model\":\"updated\"}");
+                        probe.handler.handlerPlugin(other);
+                        probe.handler.handlerPlugin(original);
+                        assertEquals(1, retirement.size());
+                        finish.tryEmitValue(TERMINAL_CHUNK);
+                    })
+                    .expectNext("[DONE]").expectComplete().verify(TIMEOUT);
+            probe.awaitTerminal();
+            assertEquals(AiCallOutcome.SUCCESS, probe.terminal().outcome());
+            assertEquals(1, probe.upstreamCalls());
+            await().atMost(TIMEOUT).until(() -> retirement.size() == 0);
+        }
+    }
+
+    @Test
+    void replacementRoutesNewRequestsWhileTheOriginalStreamFinishes() {
+        Sinks.One<String> finish = Sinks.one();
+        DisposableServer replacement = HttpServer.create().host("127.0.0.1").port(0)
+                .handle((request, response) -> response.header("Content-Type", "text/event-stream")
+                        .sendString(Flux.just(FIRST_CHUNK.replace("hello", "new"), TERMINAL_CHUNK))).bindNow();
+        try (AiStreamRetirement retirement = new AiStreamRetirement(Duration.ofMinutes(1), 2);
+                Probe probe = new Probe(Flux.just(FIRST_CHUNK).concatWith(finish.asMono()), null, null, retirement)) {
+            StepVerifier.create(probe.events())
+                    .expectNextMatches(event -> event.contains("hello"))
+                    .then(() -> {
+                        probe.publish(replacement.port(), "new-model");
+                        assertEquals(1, retirement.snapshot().retiring());
+                        assertTrue(retirement.snapshot().remainingMillis() > 0);
+                        StepVerifier.create(probe.events()).expectNextMatches(event -> event.contains("new"))
+                                .expectNext("[DONE]").expectComplete().verify(TIMEOUT);
+                        assertEquals(1, retirement.snapshot().retiring());
+                        finish.tryEmitValue(TERMINAL_CHUNK);
+                    })
+                    .expectNext("[DONE]").expectComplete().verify(TIMEOUT);
+            assertEquals(1, probe.upstreamCalls());
+            await().atMost(TIMEOUT).until(() -> retirement.size() == 0 && probe.terminals().size() == 2);
+            probe.terminals().forEach(event -> assertEquals(AiCallOutcome.SUCCESS, event.outcome()));
+        } finally {
+            replacement.disposeNow();
+        }
+    }
+
+    @Test
+    void repeatedReloadCannotExtendGraceOrReplayCommittedOutput() {
+        try (AiStreamRetirement retirement = new AiStreamRetirement(Duration.ofSeconds(1), 1);
+                Probe probe = new Probe(Flux.just(FIRST_CHUNK).concatWith(Flux.never()), null, null, retirement)) {
+            StepVerifier.create(probe.events())
+                    .expectNextMatches(event -> event.contains("hello"))
+                    .then(() -> probe.publish(probe.upstream.port(), "second"))
+                    .expectNoEvent(Duration.ofMillis(150))
+                    .then(() -> {
+                        long remaining = retirement.snapshot().remainingMillis();
+                        assertTrue(remaining > 0);
+                        probe.publish(probe.upstream.port(), "third");
+                        assertEquals(1, retirement.snapshot().retiring());
+                        assertTrue(retirement.snapshot().remainingMillis() <= remaining);
+                    })
+                    .expectError().verify(TIMEOUT);
+            assertNotSuccess(probe);
+            assertTrue(probe.awaitUpstreamCancelled());
+            assertEquals(0, retirement.size());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void ruleDeletionInterruptsAStreamAlreadyInGrace(final boolean nativeMode) {
+        AiProxyTransportProperties nativeProperties = nativeMode ? new AiProxyTransportProperties() : null;
+        try (AiStreamRetirement retirement = new AiStreamRetirement(Duration.ofMinutes(1), 1);
+                Probe probe = new Probe(Flux.just(FIRST_CHUNK).concatWith(Flux.never()), nativeProperties, null, retirement)) {
+            StepVerifier.create(probe.events())
+                    .expectNextMatches(event -> event.contains("hello"))
+                    .then(() -> {
+                        probe.publish(probe.upstream.port(), "second");
+                        assertEquals(1, retirement.snapshot().retiring());
+                        probe.handler.removeRule(probe.rule);
+                    })
+                    .expectError().verify(TIMEOUT);
+            assertNotSuccess(probe);
+            assertTrue(probe.awaitUpstreamCancelled());
+            assertEquals(0, retirement.size());
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void deletingProxyKeyStopsCommittedOutputAndRejectsNewAdmission(final boolean bearer) {
+        try (AiStreamRetirement retirement = new AiStreamRetirement(Duration.ofMinutes(1), 2);
+                Probe probe = new Probe(Flux.just(FIRST_CHUNK).concatWith(Flux.never()), null, null, retirement)) {
+            final CommonAiProxyApiKeyDataSubscriber keys = new CommonAiProxyApiKeyDataSubscriber(retirement);
+            final ProxyApiKeyData key = ProxyApiKeyData.builder().id("mapping").selectorId(probe.selectorId).namespaceId("test")
+                    .proxyApiKey("client-key").realApiKey("provider-key").enabled(true).build();
+            probe.handle.setProxyEnabled("true");
+            probe.handle.setProxyBearerEnabled(bearer);
+            probe.publish(probe.upstream.port(), "protected");
+            WebClient client = WebClient.builder().defaultHeader(bearer ? HttpHeaders.AUTHORIZATION : Constants.X_API_KEY,
+                    bearer ? "Bearer " + key.getProxyApiKey() : key.getProxyApiKey()).build();
+            keys.onSubscribe(key);
+            try {
+                StepVerifier.create(probe.post(client).bodyToFlux(String.class))
+                        .expectNextMatches(event -> event.contains("hello"))
+                        .then(() -> keys.unSubscribe(key))
+                        .expectError().verify(TIMEOUT);
+                assertTrue(probe.awaitUpstreamCancelled());
+                StepVerifier.create(probe.post(client).bodyToFlux(String.class))
+                        .expectError(WebClientResponseException.Unauthorized.class).verify(TIMEOUT);
+                assertEquals(1, probe.upstreamCalls());
+                await().atMost(TIMEOUT).until(() -> retirement.size() == 0);
+            } finally {
+                keys.unSubscribe(key);
+            }
+        }
+    }
+
+    @Test
+    void disconnectDuringGraceReleasesTrackingAndCancelsTheOriginalCall() {
+        try (AiStreamRetirement retirement = new AiStreamRetirement(Duration.ofMinutes(1), 1);
+                Probe probe = new Probe(Flux.just(FIRST_CHUNK).concatWith(Flux.never()), null, null, retirement)) {
+            StepVerifier.create(probe.events())
+                    .expectNextMatches(event -> event.contains("hello"))
+                    .then(() -> {
+                        probe.publish(probe.upstream.port(), "second");
+                        assertEquals(1, retirement.snapshot().retiring());
+                    })
+                    .thenCancel().verify(TIMEOUT);
+            assertInterrupted(probe);
+            assertEquals(0, retirement.size());
+        }
+    }
+
+    @Test
+    void pendingCallOccupiesCapacityAndCanBeRevokedBeforeTheFirstEvent() {
+        try (AiStreamRetirement retirement = new AiStreamRetirement(Duration.ofMinutes(1), 1);
+                Probe probe = new Probe(Flux.never(), null, null, retirement)) {
+            StepVerifier.create(probe.events())
+                    .then(() -> {
+                        assertTrue(Probe.await(probe.upstreamStarted));
+                        StepVerifier.create(probe.events()).expectError(WebClientResponseException.ServiceUnavailable.class).verify(TIMEOUT);
+                        probe.handler.removeRule(probe.rule);
+                    })
+                    .expectError(WebClientResponseException.ServiceUnavailable.class).verify(TIMEOUT);
+            assertTrue(probe.awaitUpstreamCancelled());
+            assertEquals(1, probe.upstreamCalls());
+            await().atMost(TIMEOUT).until(() -> retirement.size() == 0);
+        }
+    }
 
     @Test
     void clientDisconnectBeforeFirstChunkIsReportedAsCancelled() {
@@ -293,6 +463,14 @@ class AiProxyDownstreamDisconnectHttpTest {
 
         private final String selectorId;
 
+        private final AiProxyPluginHandler handler;
+
+        private final AiProxyHandle handle = new AiProxyHandle();
+
+        private final RuleData rule;
+
+        private volatile SelectorData selector;
+
         private final String path;
 
         private final DisposableServer upstream;
@@ -327,7 +505,13 @@ class AiProxyDownstreamDisconnectHttpTest {
 
         Probe(final Flux<String> upstreamBody, final AiProxyTransportProperties nativeProperties,
               final AiProxyTransportProperties transportProperties) {
+            this(upstreamBody, nativeProperties, transportProperties, null);
+        }
+
+        Probe(final Flux<String> upstreamBody, final AiProxyTransportProperties nativeProperties,
+              final AiProxyTransportProperties transportProperties, final AiStreamRetirement retirement) {
             this.selectorId = "downstream-disconnect-" + SEQUENCE.incrementAndGet();
+            this.rule = new RuleData().setId("chat").setSelectorId(selectorId).setNamespaceId("test").setEnabled(true);
             this.path = Objects.isNull(nativeProperties) ? "/chat" : "/v1/chat/completions";
             this.upstream = HttpServer.create().host("127.0.0.1").port(0)
                     .handle((request, response) -> {
@@ -357,12 +541,9 @@ class AiProxyDownstreamDisconnectHttpTest {
                     metricOutcomes.add(outcome);
                 }
             };
-            AiProxyHandle handle = new AiProxyHandle();
             handle.setProvider("OpenAI");
-            handle.setBaseUrl("http://127.0.0.1:" + upstream.port());
             handle.setApiKey("fixture-key");
             handle.setStream(true);
-            handle.setModel("fixture-model");
             NettyAiProxyTransport transport = new NettyAiProxyTransport(HttpClient.create(),
                     Objects.requireNonNullElseGet(transportProperties, AiProxyTransportProperties::new));
             if (Objects.nonNull(nativeProperties)) {
@@ -371,20 +552,18 @@ class AiProxyDownstreamDisconnectHttpTest {
                         .doOnRequest((request, connection) -> connection.channel().closeFuture().addListener(ignored -> vendorConnectionClosed.countDown()));
                 transport = new NettyAiProxyTransport(client, nativeProperties);
             }
-            AiProxyPluginHandler handler = new AiProxyPluginHandler();
-            handler.getSelectorCachedHandle().cachedHandle(CacheKeyUtils.INST.getKey(selectorId, Constants.DEFAULT_RULE), handle);
-            AiProxyEngine engine = AiProxyEngine.builder(new AiProxyProtocolFactory(List.of(new OpenAiChat())),
-                    new AiProxyProviderFactory(List.of(new OpenAi())), protocolRouteResolver(),
-                    transport)
+            AiProxyProtocolFactory protocols = new AiProxyProtocolFactory(List.of(new OpenAiChat()));
+            AiProxyProviderFactory providers = new AiProxyProviderFactory(List.of(new OpenAi()));
+            this.handler = new AiProxyPluginHandler(providers, protocols, null, retirement);
+            publish(upstream.port(), "fixture-model");
+            AiProxyEngine engine = AiProxyEngine.builder(protocols, providers, protocolRouteResolver(), transport)
                     .retryProperties(new AiProxyRetryProperties(3, 1, Duration.ZERO))
                     .observer(observer)
                     .build();
             AiProxyPlugin plugin = new AiProxyPlugin(new AiProxyConfigService(handler), engine, handler, observer);
-            SelectorData selector = new SelectorData();
-            selector.setId(selectorId);
             ReactorHttpHandlerAdapter adapter = new ReactorHttpHandlerAdapter(WebHttpHandlerBuilder.webHandler(exchange -> {
                 exchange.getAttributes().put(AgentRuntimeMetrics.KEY, metrics);
-                return plugin.doExecute(exchange, ignored -> Mono.empty(), selector, new RuleData());
+                return plugin.doExecute(exchange, ignored -> Mono.empty(), selector, rule);
             }).build());
             final DisposableServer bound;
             try {
@@ -398,6 +577,22 @@ class AiProxyDownstreamDisconnectHttpTest {
                 throw error;
             }
             this.gateway = bound;
+        }
+
+        void publish(final int port, final String model) {
+            handle.setBaseUrl("http://127.0.0.1:" + port);
+            handle.setModel(model);
+            SelectorData updated = new SelectorData();
+            updated.setId(selectorId);
+            updated.setNamespaceId(rule.getNamespaceId());
+            updated.setEnabled(true);
+            updated.setHandle(GsonUtils.getInstance().toJson(handle));
+            handler.handlerSelector(updated);
+            selector = updated;
+        }
+
+        Flux<String> events() {
+            return post(WebClient.create()).bodyToFlux(String.class);
         }
 
         void disconnectBeforeFirstChunk() {
@@ -471,10 +666,14 @@ class AiProxyDownstreamDisconnectHttpTest {
         }
 
         private Flux<DataBuffer> incoming(final WebClient downstream) {
+            return post(downstream).bodyToFlux(DataBuffer.class);
+        }
+
+        private WebClient.ResponseSpec post(final WebClient downstream) {
             return downstream.post().uri("http://127.0.0.1:" + gateway.port() + path)
                     .header("Content-Type", "application/json")
                     .bodyValue(REQUEST_BODY)
-                    .retrieve().bodyToFlux(DataBuffer.class);
+                    .retrieve();
         }
 
         int statusForChunkedUpload() {

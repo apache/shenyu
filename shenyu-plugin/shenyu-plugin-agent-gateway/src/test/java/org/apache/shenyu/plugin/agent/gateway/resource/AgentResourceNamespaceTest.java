@@ -63,6 +63,19 @@ public final class AgentResourceNamespaceTest {
     }
 
     @Test
+    void onlyUniqueVariableBoundariesCanBeReversed() {
+        String template = "library://books/{category}/{title}/{edition}.json";
+        String exposed = AgentResourceNamespace.expose("library", template, true)
+                .replace("{category}", "fiction").replace("{title}", "Dune").replace("{edition}", "1");
+        assertEquals("library://books/fiction/Dune/1.json", AgentResourceNamespace.original("library", exposed, template));
+        assertThrows(IllegalArgumentException.class, () -> AgentResourceNamespace.original("library", exposed.replace("Dune", "a%2Fb"), template));
+        assertThrows(IllegalArgumentException.class, () -> AgentResourceNamespace.original("library", exposed.replace("Dune%2F", ""), template));
+        String adjacent = "library://books/{first}{second}";
+        String joined = AgentResourceNamespace.expose("library", adjacent, true).replace("{first}{second}", "abc");
+        assertThrows(IllegalArgumentException.class, () -> AgentResourceNamespace.original("library", joined, adjacent));
+    }
+
+    @Test
     public void testOriginalTemplatePreservesSingleEncodedVariables() {
         String template = "library://books/{title}";
         String exposedTemplate = AgentResourceNamespace.expose("library", template, true);

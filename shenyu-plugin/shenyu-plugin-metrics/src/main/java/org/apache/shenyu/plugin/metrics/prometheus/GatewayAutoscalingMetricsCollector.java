@@ -20,6 +20,8 @@ package org.apache.shenyu.plugin.metrics.prometheus;
 import io.prometheus.client.Collector;
 import io.prometheus.client.CounterMetricFamily;
 import io.prometheus.client.GaugeMetricFamily;
+import org.apache.shenyu.common.metrics.AiStreamRetirementMetrics;
+import org.apache.shenyu.common.metrics.AiStreamRetirementMetrics.Snapshot;
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics.ThreadPoolSnapshot;
 import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics;
@@ -49,6 +51,8 @@ public final class GatewayAutoscalingMetricsCollector extends Collector implemen
 
     private static final String PROTOCOL_WEBSOCKET = "websocket";
 
+    private static final double MILLIS_PER_SECOND = 1000.0;
+
     @Override
     public List<MetricFamilySamples> collect() {
         return buildSamples(GatewayRuntimeMetrics.threadPoolSnapshots(), HttpClientPoolAutoscalingMetrics.snapshots(), true);
@@ -64,6 +68,7 @@ public final class GatewayAutoscalingMetricsCollector extends Collector implemen
                                                    final boolean includeLiveValues) {
         List<MetricFamilySamples> families = new ArrayList<>();
         addCoreSamples(families, includeLiveValues);
+        addRetirementSamples(families, includeLiveValues ? AiStreamRetirementMetrics.snapshots() : List.of());
         addThreadPoolSamples(families, threadPools);
         addHttpPoolSamples(families, httpPools);
         return families;
@@ -87,6 +92,16 @@ public final class GatewayAutoscalingMetricsCollector extends Collector implemen
                 LabelNames.GATEWAY_DRAINING,
                 "Whether the gateway instance is draining (1) or serving (0)",
                 includeLiveValues && GatewayRuntimeMetrics.isDraining() ? 1.0 : 0.0));
+    }
+
+    private void addRetirementSamples(final List<MetricFamilySamples> families, final List<Snapshot> snapshots) {
+        long retiring = snapshots.stream().mapToLong(Snapshot::retiring).sum();
+        long remainingMillis = snapshots.stream().filter(snapshot -> snapshot.retiring() > 0)
+                .mapToLong(Snapshot::remainingMillis).min().orElse(0L);
+        families.add(new GaugeMetricFamily(LabelNames.AI_PROXY_STREAMS_RETIRING,
+                "AI Proxy subscriptions retiring after configuration replacement", retiring));
+        families.add(new GaugeMetricFamily(LabelNames.AI_PROXY_STREAM_RETIREMENT_GRACE_REMAINING_SECONDS,
+                "Seconds until the first retiring AI Proxy subscription expires, zero when idle", remainingMillis / MILLIS_PER_SECOND));
     }
 
     private void addThreadPoolSamples(final List<MetricFamilySamples> families,

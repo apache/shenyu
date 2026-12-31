@@ -46,9 +46,12 @@ import reactor.test.StepVerifier;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -76,6 +79,7 @@ class AgentMcpResourceIntegrationTest {
         AgentMcpHttpHandler handler = handler(input -> Mono.deferContextual(context -> {
             AgentMcpExecutionContext trusted = context.get(AgentMcpExecutionContext.class);
             assertEquals("tenant-a", trusted.getTenant().orElseThrow());
+            assertEquals("tenant-a", input.getContext().getTenant().orElseThrow());
             assertEquals("trusted-owner", input.getContext().getSubject());
             assertEquals("trusted-owner", trusted.getSubject());
             assertTrue(trusted.getAllowedTools().isEmpty());
@@ -89,6 +93,62 @@ class AgentMcpResourceIntegrationTest {
         assertEquals(200, exchange.getResponse().getStatusCode().value());
         assertTrue(exchange.getResponse().getBodyAsString().block().contains("tenant-resource"));
         verify(tool, never()).invoke(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"json", "sse"})
+    void localResourceReadPropagatesTenantAcrossTemplatesHttpToolsAndUnscopedIdentities(final String mode) {
+        AgentMcpIdentity tenantIdentity = new AgentMcpIdentity("tenant-a", "trusted-owner", Set.of("lookup"), Set.of(), Set.of("status", "item"));
+        AtomicReference<Optional<String>> directTenant = new AtomicReference<>();
+        AtomicReference<Optional<String>> templateTenant = new AtomicReference<>();
+        AtomicReference<Map<String, String>> templateVariables = new AtomicReference<>();
+        AgentResourceProvider directProvider = provider("status", "test://status", false, input -> Mono.deferContextual(context -> {
+            AgentMcpExecutionContext trusted = context.get(AgentMcpExecutionContext.class);
+            assertEquals(Optional.of("tenant-a"), trusted.getTenant());
+            directTenant.set(input.getContext().getTenant());
+            return Mono.just(List.of(AgentResourceContent.text(input.getUri(), "text/plain",
+                    input.getContext().getTenant().orElse("missing") + ":status")));
+        }));
+        AgentResourceProvider templateProvider = provider("item", "test://items/{id}", true, input -> Mono.deferContextual(context -> {
+            AgentMcpExecutionContext trusted = context.get(AgentMcpExecutionContext.class);
+            assertEquals(Optional.of("tenant-a"), trusted.getTenant());
+            templateTenant.set(input.getContext().getTenant());
+            templateVariables.set(input.getVariables());
+            return Mono.just(List.of(AgentResourceContent.text(input.getUri(), "text/plain",
+                    input.getContext().getTenant().orElse("missing") + ":" + input.getVariables().get("id"))));
+        }));
+        AgentMcpDispatcher dispatcher = new AgentMcpDispatcher(new AgentToolRegistry(List.of()), "server", "1", null,
+                new AgentResourceRegistry(List.of(directProvider, templateProvider)));
+        AgentMcpHttpHandler tenantHandler = new AgentMcpHttpHandler(dispatcher, exchange -> Mono.just(tenantIdentity));
+        AgentGatewayMcpConfig settings = AgentGatewayMcpConfig.parse(JsonParser.parseString(
+                "{\"allowedResources\":[\"status\",\"item\"],\"responseMode\":\"" + mode + "\","
+                        + "\"allowedTools\":[\"lookup\"],\"httpTools\":{\"lookup\":{\"description\":\"Lookup\","
+                        + "\"inputSchema\":{\"type\":\"object\",\"properties\":{}},"
+                        + "\"requestConfig\":{\"requestTemplate\":{\"method\":\"GET\",\"url\":\"/status\"},\"argsPosition\":{}}}}}"), true);
+
+        MockServerWebExchange directExchange = exchange("resources/read", "test://status");
+        tenantHandler.handle(directExchange, settings, traffic("tenant-direct"), 1).block(Duration.ofSeconds(3));
+        assertEquals(200, directExchange.getResponse().getStatusCode().value());
+        assertEquals(Optional.of("tenant-a"), directTenant.get());
+        assertTrue(directExchange.getResponse().getBodyAsString().block().contains("tenant-a:status"));
+
+        MockServerWebExchange templateExchange = exchange("resources/read", "test://items/42");
+        tenantHandler.handle(templateExchange, settings, traffic("tenant-template"), 1).block(Duration.ofSeconds(3));
+        assertEquals(200, templateExchange.getResponse().getStatusCode().value());
+        assertEquals(Optional.of("tenant-a"), templateTenant.get());
+        assertEquals(Map.of("id", "42"), templateVariables.get());
+        assertTrue(templateExchange.getResponse().getBodyAsString().block().contains("tenant-a:42"));
+
+        AtomicReference<Optional<String>> unscopedTenant = new AtomicReference<>();
+        AgentMcpHttpHandler unscopedHandler = handler(input -> {
+            unscopedTenant.set(input.getContext().getTenant());
+            return Mono.just(List.of(AgentResourceContent.text(input.getUri(), "text/plain", "unscoped-ok")));
+        }, Set.of("status"));
+        MockServerWebExchange unscopedExchange = exchange("resources/read", "test://status");
+        unscopedHandler.handle(unscopedExchange, config(mode), traffic("unscoped-direct"), 1).block(Duration.ofSeconds(3));
+        assertEquals(200, unscopedExchange.getResponse().getStatusCode().value());
+        assertEquals(Optional.empty(), unscopedTenant.get());
+        assertTrue(unscopedExchange.getResponse().getBodyAsString().block().contains("unscoped-ok"));
     }
 
     @ParameterizedTest
@@ -199,10 +259,17 @@ class AgentMcpResourceIntegrationTest {
 
     private AgentMcpHttpHandler handler(final Function<AgentResourceInvocation, Mono<List<AgentResourceContent>>> reads,
                                        final AgentMcpIdentity identity, final AgentToolProvider... tools) {
-        AgentResourceProvider provider = new AgentResourceProvider() {
+        AgentResourceProvider provider = provider("status", "test://status", false, reads);
+        AgentMcpDispatcher dispatcher = new AgentMcpDispatcher(new AgentToolRegistry(List.of(tools)), "server", "1", null, new AgentResourceRegistry(List.of(provider)));
+        return new AgentMcpHttpHandler(dispatcher, exchange -> Mono.just(identity));
+    }
+
+    private AgentResourceProvider provider(final String name, final String uri, final boolean template,
+                                           final Function<AgentResourceInvocation, Mono<List<AgentResourceContent>>> reads) {
+        return new AgentResourceProvider() {
             @Override
             public AgentResourceDefinition getDefinition() {
-                return new AgentResourceDefinition("status", "test://status", "Status", "text/plain", false);
+                return new AgentResourceDefinition(name, uri, name, "text/plain", template);
             }
 
             @Override
@@ -210,8 +277,6 @@ class AgentMcpResourceIntegrationTest {
                 return reads.apply(invocation);
             }
         };
-        AgentMcpDispatcher dispatcher = new AgentMcpDispatcher(new AgentToolRegistry(List.of(tools)), "server", "1", null, new AgentResourceRegistry(List.of(provider)));
-        return new AgentMcpHttpHandler(dispatcher, exchange -> Mono.just(identity));
     }
 
     private AgentGatewayMcpConfig config(final String mode) {

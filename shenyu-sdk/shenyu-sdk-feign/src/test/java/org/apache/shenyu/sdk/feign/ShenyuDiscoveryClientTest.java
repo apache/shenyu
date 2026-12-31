@@ -26,9 +26,11 @@ import org.apache.shenyu.registry.api.entity.InstanceEntity;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.BeanFactory;
+import org.springframework.cloud.client.ServiceInstance;
 
 import java.io.IOException;
 import java.util.List;
@@ -46,6 +48,17 @@ import static org.mockito.Mockito.when;
  * Test cases for {@link ShenyuDiscoveryClient}.
  */
 class ShenyuDiscoveryClientTest {
+
+    @ParameterizedTest
+    @ValueSource(strings = {" 127.0.0.1:9195 ", " http://127.0.0.1:9195 ", " , 127.0.0.1:9195 , "})
+    void testGetInstanceWithWhitespaceInLocalServerList(final String servers) {
+        ShenyuDiscoveryClient client = new ShenyuDiscoveryClient(new RegisterConfig("local", servers, new Properties()));
+
+        ServiceInstance instance = client.getInstance("gateway");
+
+        assertEquals("127.0.0.1", instance.getHost());
+        assertEquals(9195, instance.getPort());
+    }
 
     @ParameterizedTest
     @CsvSource({

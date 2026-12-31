@@ -19,6 +19,7 @@ package org.apache.shenyu.admin.mode.cluster.service;
 
 import org.apache.shenyu.admin.config.properties.ClusterProperties;
 import org.apache.shenyu.admin.scale.scaler.ScaleLifecycleService;
+import org.apache.shenyu.admin.service.DiscoveryService;
 import org.apache.shenyu.admin.service.impl.InstanceCheckService;
 import org.apache.shenyu.admin.service.impl.UpstreamCheckService;
 import org.junit.jupiter.api.AfterEach;
@@ -69,6 +70,9 @@ public final class ShenyuClusterServiceTest {
     private InstanceCheckService instanceCheckService;
 
     @Mock
+    private DiscoveryService discoveryService;
+
+    @Mock
     private ScaleLifecycleService scaleLifecycleService;
 
     private ShenyuClusterService clusterService;
@@ -79,6 +83,7 @@ public final class ShenyuClusterServiceTest {
         properties.setSelectPeriod(1L);
         clusterService = new ShenyuClusterService(
                 clusterSelectMasterService, upstreamCheckService, instanceCheckService, scaleLifecycleService, properties);
+        ReflectionTestUtils.setField(clusterService, "discoveryService", discoveryService);
     }
 
     @AfterEach
@@ -103,6 +108,8 @@ public final class ShenyuClusterServiceTest {
         order.verify(upstreamCheckService).setup();
         order.verify(instanceCheckService).setup();
         order.verify(scaleLifecycleService).start();
+        verify(discoveryService).startEurekaDiscovery(true);
+        verify(discoveryService).stopEurekaDiscovery();
         order.verify(scaleLifecycleService).stop();
         verify(clusterSelectMasterService).releaseMaster();
     }
@@ -125,6 +132,7 @@ public final class ShenyuClusterServiceTest {
         final int afterShutdown = attempts.get();
         Thread.sleep(2500L);
         assertEquals(afterShutdown, attempts.get(), "no election attempt may happen after completed shutdown");
+        verify(discoveryService, never()).startEurekaDiscovery(true);
         verify(scaleLifecycleService, never()).start();
 
         assertDoesNotThrow(clusterService::shutdown);

@@ -58,7 +58,20 @@ public class AiProxyConfigService {
      * @return the primary AiCommonConfig
      */
     public AiCommonConfig resolvePrimaryConfig(final AiProxyHandle handle) {
-        final AiCommonConfig globalConfig = pluginHandler.getGlobalConfig();
+        return mergePrimaryConfig(pluginHandler.getGlobalConfig(), handle);
+    }
+
+    /**
+     * Apply selector settings over the defaults in the selector's namespace.
+     * @param namespaceId matched namespace
+     * @param handle selector handle
+     * @return request-local primary configuration
+     */
+    public AiCommonConfig resolvePrimaryConfig(final String namespaceId, final AiProxyHandle handle) {
+        return mergePrimaryConfig(pluginHandler.getGlobalConfig(namespaceId), handle);
+    }
+
+    private AiCommonConfig mergePrimaryConfig(final AiCommonConfig globalConfig, final AiProxyHandle handle) {
         final AiCommonConfig primaryConfig = new AiCommonConfig();
 
         if (Objects.nonNull(globalConfig)) {

@@ -65,13 +65,20 @@ The Agent Gateway rule must separately enable the intended tools. Both
 `tools/list` and `tools/call` use this same permission snapshot, for JSON and SSE.
 Unauthorized calls are rejected before tool execution; listing does not grant
 permission. Existing tool registration, target restrictions and result filtering
-remain in effect. The adapter adds no prompts/resources authorization.
+remain in effect. The example grants tools only. Bindings can grant
+[prompts](agent-gateway-prompts.md) and
+[resources](../shenyu-plugin/shenyu-plugin-agent-gateway/README.md#explicit-resource-grants-in-built-in-adapters)
+separately.
 
 ## Isolation, conflicts and changes
 
 - Authentication is a credential-free, immutable reference in the request-bound
   Reactor Context. A different exchange cannot borrow it; disabled or unmatched
   key-auth execution cannot inherit an earlier authentication result.
+- When key-auth rejects a missing or invalid credential before the MCP handler
+  runs, the configured response writer can return HTTP 200 with a ShenYu error
+  body containing `code: 401`. Check the response envelope as well as the HTTP
+  status before treating a call as successful.
 - Missing authentication, an unbound reference or an existing principal produces
   no trusted identity and the MCP handler responds with HTTP 401. An existing
   principal is rejected conservatively, even if it names the same subject. The

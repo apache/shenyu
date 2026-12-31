@@ -33,7 +33,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.util.Collections;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -42,6 +41,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 /**
  * ShenyuNameResolver.
@@ -204,12 +204,25 @@ public class ShenyuNameResolver extends NameResolver implements Consumer<Object>
                 return true;
             }
             // Avoid allocating a set for repeated notifications with equal lists in the same order.
-            if (this.savedInstanceList.equals(newInstanceList)) {
+            if (IntStream.range(0, newInstanceList.size()).allMatch(i -> isUnchanged(this.savedInstanceList.get(i), newInstanceList.get(i)))) {
                 return false;
             }
-            // Membership equivalence with List.contains relies on consistent GrpcUpstream.equals/hashCode.
-            final Set<GrpcUpstream> newInstances = new HashSet<>(newInstanceList);
-            return !newInstances.containsAll(this.savedInstanceList);
+            final Set<UpstreamState> newInstances = newInstanceList.stream().map(UpstreamState::of).collect(Collectors.toSet());
+            return !this.savedInstanceList.stream().map(UpstreamState::of).allMatch(newInstances::contains);
+        }
+
+        private boolean isUnchanged(final GrpcUpstream saved, final GrpcUpstream current) {
+            return saved.equals(current) && saved.isStatus() == current.isStatus() && saved.getWeight() == current.getWeight();
+        }
+    }
+
+    /**
+     * The equality of an upstream does not include its status and its weight, but the load balancer has to know when they change.
+     */
+    private record UpstreamState(GrpcUpstream upstream, boolean status, int weight) {
+
+        private static UpstreamState of(final GrpcUpstream upstream) {
+            return new UpstreamState(upstream, upstream.isStatus(), upstream.getWeight());
         }
     }
 }

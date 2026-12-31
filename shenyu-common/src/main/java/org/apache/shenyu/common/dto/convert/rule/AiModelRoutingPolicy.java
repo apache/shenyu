@@ -23,6 +23,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -39,8 +40,10 @@ import java.util.regex.Pattern;
  * @param revision monotonically increasing operator revision
  * @param targets target definitions owned by this selector
  * @param tenants explicit per-tenant alias grants
+ * @param proxyKeyIdentities explicit proxy-key identity bindings
  */
-public record AiModelRoutingPolicy(long revision, Map<String, Target> targets, Map<String, Map<String, Map<String, Integer>>> tenants) {
+public record AiModelRoutingPolicy(long revision, Map<String, Target> targets, Map<String, Map<String, Map<String, Integer>>> tenants,
+                                   Map<String, ProxyKeyIdentity> proxyKeyIdentities) {
 
     public static final long MAX_COOLDOWN_MILLIS = 300000L;
 
@@ -48,7 +51,11 @@ public record AiModelRoutingPolicy(long revision, Map<String, Target> targets, M
 
     private static final int MAX_WEIGHT = 10000;
 
+    private static final String PROXY_KEY_IDENTITIES = "proxyKeyIdentities";
+
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z0-9_./:-]{1,128}");
+
+    private static final Pattern SUBJECT = Pattern.compile("[A-Za-z0-9_./:@+=~-]{1,128}");
 
     private static final Pattern TARGET_ID = Pattern.compile("[A-Za-z0-9_-]{1,48}");
 
@@ -73,6 +80,19 @@ public record AiModelRoutingPolicy(long revision, Map<String, Target> targets, M
         targets = Map.copyOf(targets);
         targets.keySet().forEach(id -> require(matches(TARGET_ID, id)));
         tenants = copyGrants(tenants, targets);
+        proxyKeyIdentities = copyIdentities(proxyKeyIdentities, tenants.keySet());
+    }
+
+    /**
+     * Preserve source compatibility for callers that do not configure key identities.
+     *
+     * @param revision policy revision
+     * @param targets target definitions
+     * @param tenants tenant grants
+     */
+    public AiModelRoutingPolicy(final long revision, final Map<String, Target> targets,
+                                final Map<String, Map<String, Map<String, Integer>>> tenants) {
+        this(revision, targets, tenants, Map.of());
     }
 
     /**
@@ -93,9 +113,24 @@ public record AiModelRoutingPolicy(long revision, Map<String, Target> targets, M
             }
             require(policy.isObject() && handle.getBytes(StandardCharsets.UTF_8).length <= MAX_HANDLE_BYTES);
             validateRouteOptions(root);
+            validateBindings(root, (ObjectNode) policy);
             return MAPPER.treeToValue(policy, AiModelRoutingPolicy.class);
         } catch (JsonProcessingException | RuntimeException invalid) {
             throw invalidPolicy();
+        }
+    }
+
+    private static void validateBindings(final JsonNode root, final ObjectNode policy) {
+        JsonNode bindings = policy.path(PROXY_KEY_IDENTITIES);
+        if (bindings.isMissingNode()) {
+            // Keep missing-field checks strict for all required policy and target properties.
+            policy.putObject(PROXY_KEY_IDENTITIES);
+            return;
+        }
+        require(bindings.isObject());
+        if (!bindings.isEmpty()) {
+            require(Boolean.parseBoolean(root.path("proxyEnabled").asText()));
+            bindings.forEach(binding -> require(binding.path("tenant").isTextual() && binding.path("subject").isTextual()));
         }
     }
 
@@ -124,6 +159,13 @@ public record AiModelRoutingPolicy(long revision, Map<String, Target> targets, M
             grants.put(tenant, Map.copyOf(copy));
         });
         return Map.copyOf(grants);
+    }
+
+    private static Map<String, ProxyKeyIdentity> copyIdentities(final Map<String, ProxyKeyIdentity> identities, final Set<String> tenants) {
+        // Gson supplies null for an absent record component on legacy selectors.
+        Map<String, ProxyKeyIdentity> copy = Objects.isNull(identities) ? Map.of() : Map.copyOf(identities);
+        copy.forEach((id, identity) -> require(matches(IDENTIFIER, id) && tenants.contains(identity.tenant())));
+        return copy;
     }
 
     private static boolean validWeight(final Integer weight) {
@@ -192,6 +234,19 @@ public record AiModelRoutingPolicy(long revision, Map<String, Target> targets, M
         @Override
         public String toString() {
             return "AiModelRoutingPolicy.Target[provider=" + provider + "]";
+        }
+    }
+
+    /**
+     * Trusted identity assigned to one selector-local proxy-key mapping.
+     *
+     * @param tenant tenant used by model grants
+     * @param subject caller subject used for audit and policy binding
+     */
+    public record ProxyKeyIdentity(String tenant, String subject) {
+
+        public ProxyKeyIdentity {
+            require(matches(IDENTIFIER, tenant) && matches(SUBJECT, subject));
         }
     }
 }

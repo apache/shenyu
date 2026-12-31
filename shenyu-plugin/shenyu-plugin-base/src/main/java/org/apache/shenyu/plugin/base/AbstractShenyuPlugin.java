@@ -110,7 +110,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
     @Override
     public Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
         initMatchConfig();
-        final String pluginName = named();
+        final String pluginName = matchPluginName();
         PluginData pluginData = useReadOnlyConfiguration() ? BaseDataCache.getInstance().readOnly().obtainPluginData(pluginName)
                 : BaseDataCache.getInstance().obtainPluginData(pluginName);
         // early exit
@@ -322,6 +322,15 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         }
     }
 
+    /**
+     * Plugin name used for plugin data, selector, rule and match-cache lookups.
+     *
+     * @return matching plugin name, defaults to {@link #named()}
+     */
+    protected String matchPluginName() {
+        return named();
+    }
+    
     protected String getRawPath(final ServerWebExchange exchange) {
         return RequestUrlUtils.getRewrittenRawPath(exchange);
     }
@@ -330,8 +339,8 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         if (Objects.isNull(matchSortFirst) || Objects.isNull(selectorMatchConfig) || Objects.isNull(ruleMatchConfig)) {
             ShenyuConfig shenyuConfig = SpringBeanUtils.getInstance().getBean(ShenyuConfig.class);
             if (useReadOnlyConfiguration()) {
-                frozenEmptySelector = DtoSnapshots.freeze(SelectorData.builder().pluginName(named()).build());
-                frozenEmptyRule = DtoSnapshots.freeze(RuleData.builder().pluginName(named()).build());
+                frozenEmptySelector = DtoSnapshots.freeze(SelectorData.builder().pluginName(matchPluginName()).build());
+                frozenEmptyRule = DtoSnapshots.freeze(RuleData.builder().pluginName(matchPluginName()).build());
             }
             selectorMatchConfig = shenyuConfig.getSelectorMatchCache();
             ruleMatchConfig = shenyuConfig.getRuleMatchCache();
@@ -345,8 +354,8 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         if (!selectorCacheEnabled(keys)) {
             return null;
         }
-        return useReadOnlyConfiguration() ? MatchDataCache.getInstance().readOnly().obtainSelectorData(named(), keys.path())
-                : MatchDataCache.getInstance().obtainSelectorData(named(), keys.selectorKey());
+        return useReadOnlyConfiguration() ? MatchDataCache.getInstance().readOnly().obtainSelectorData(matchPluginName(), keys.path())
+                : MatchDataCache.getInstance().obtainSelectorData(matchPluginName(), keys.selectorKey());
     }
 
     private RuleData obtainRuleDataCacheIfEnabled(final String selectorId, final MatchCacheKeys keys) {
@@ -355,8 +364,8 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         }
         // The read-only view keeps its conservative (plugin, path) key; the legacy cache keys rule
         // entries by selector id as well, so both the selector and the path have to be passed on.
-        return useReadOnlyConfiguration() ? MatchDataCache.getInstance().readOnly().obtainRuleData(named(), keys.path())
-                : MatchDataCache.getInstance().obtainRuleData(named(), selectorId, keys.ruleKey());
+        return useReadOnlyConfiguration() ? MatchDataCache.getInstance().readOnly().obtainRuleData(matchPluginName(), keys.path())
+                : MatchDataCache.getInstance().obtainRuleData(matchPluginName(), selectorId, keys.ruleKey());
     }
 
     private boolean selectorCacheEnabled(final MatchCacheKeys keys) {
@@ -605,7 +614,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             // enabled candidate is decided by the path.
             if (matchSelectorPair.getLeft() && pathOnlySelectorSet(allSelectors)) {
                 SelectorData emptySelectorData = useReadOnlyConfiguration() ? frozenEmptySelector
-                        : SelectorData.builder().pluginName(named()).build();
+                        : SelectorData.builder().pluginName(matchPluginName()).build();
                 cacheSelectorData(cacheKey, emptySelectorData, allSelectors);
             }
             return null;
@@ -647,7 +656,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             if (matchRulePair.getLeft() && pathOnlyRuleSet(rules)
                     && (!useReadOnlyConfiguration() || pathOnlySelectorSet(selectors))) {
                 RuleData emptyRuleData = useReadOnlyConfiguration() ? frozenEmptyRule
-                        : RuleData.builder().pluginName(named()).selectorId(selectorId).build();
+                        : RuleData.builder().pluginName(matchPluginName()).selectorId(selectorId).build();
                 cacheRuleData(selectorId, cacheKey, emptyRuleData, selectors, rules);
             }
             return null;

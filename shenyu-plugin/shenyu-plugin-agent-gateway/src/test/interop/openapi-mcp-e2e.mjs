@@ -818,7 +818,8 @@ async function main() {
 
     const gitDirty = execFileSync('git', ['--no-optional-locks', 'status', '--porcelain'], { cwd: repoRoot, encoding: 'utf8' }).length > 0;
     const javaProbe = spawnSync('java', ['-version'], { encoding: 'utf8' });
-    const javaVersion = ((javaProbe.stderr || javaProbe.stdout || '').trim().split(/\r?\n/)[0]) || 'unknown';
+    const javaVersion = [javaProbe.stderr, javaProbe.stdout].join('\n').split(/\r?\n/)
+        .find(line => /^(?:openjdk|java) version "/i.test(line)) ?? 'unknown';
     const failures = [];
     if (adminExit?.signal === 'TIMEOUT') {
         failures.push('Admin process termination timed out');
