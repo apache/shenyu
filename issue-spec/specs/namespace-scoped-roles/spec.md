@@ -97,42 +97,82 @@ Source SPEC comments:
 
 ### Requirement: Namespace resource operations are authorized in the namespace of the object
 
-Namespace plugin relations, metadata, application authorizations and discovery definitions MUST require the same permission as before this change, held through the global roles or through the roles bound in the namespace of the object. A create, a paged list and the sync of every plugin of a namespace MUST be authorized in the namespace the request names. A detail, update, delete, state change, path or secret change, and the sync of one namespace plugin relation, MUST be authorized in the namespace the object is stored in, whichever namespace the request names. An update that names another namespace than the one the object is stored in MUST be rejected after authorization, without writing or publishing anything. A batch MUST be permitted in every namespace whose objects it changes and MUST otherwise be refused as a whole without writing anything. A batch of namespace plugin relations or metadata MUST keep changing only the objects of the namespace the request names. An object that does not exist, an application authorization delete that names no id, and an operation that spans every namespace MUST only be permitted through a grant of a global role. The operations that span every namespace are the metadata findAll, findAllGroup and syncData and the application authorization syncData. Gateway connections, client registration and configuration import MUST keep calling these services without a logged-in user.
+Admin MUST accept the required action grant from a global role or a role bound in the target namespace for namespace plugin relations, metadata, application authorizations and discovery writes. Existing action permissions MUST be preserved. Creates, paged lists and user-initiated syncs of all plugins in a namespace MUST use the requested namespace.
+
+GET /namespace-plugin, /namespace-plugin/all/{namespaceId}, /namespace-plugin/snapshot/active and /namespace-plugin/listByNamespace MUST require system:plugin:list in the requested namespace. POST /appAuth/list/search and /appAuth/list/search/adaptor MUST require system:authen:list in the namespace specified by condition.namespaceId. An omitted, null or blank condition.namespaceId MUST require the global list grant.
+
+Details, updates, discovery deletion, application authorization path and secret changes and syncs of a single plugin relation MUST use the stored namespace. If the object cannot be resolved, Admin MUST require a global grant. After authorization, Admin MUST reject an update naming a different namespace without writing or publishing changes.
+
+Metadata updates MUST check system:meta:edit before reporting an unknown ID or a namespace mismatch. Once authorized, Admin MUST return result code 404 for an unknown ID and 400 for a namespace mismatch. An update affecting no row MUST report failure and MUST NOT publish a change.
+
+Admin MUST authorize every namespace a batch can change before writing anything. A denied batch MUST leave all records unchanged. Plugin relation and metadata batches MUST check and affect only the requested namespace. Application authorization batches MUST use the stored namespaces of all selected records. An application authorization batch containing an unresolved ID or an application authorization delete with no IDs MUST require a global grant.
+
+Metadata findAll, findAllGroup and syncData and application authorization syncData MUST retain their global permission checks. Gateway sync, client registration, metadata cleanup for API documents and the internal steps of an authorized configuration import MUST continue to work without a dashboard user's namespace grants.
 
 #### Scenario: Operations limited to the bound namespace
 
-- **WHEN** a user has no global role, an editor role bound in namespace A, a read-only role bound in namespace B and no role in namespace C, and creates, updates, enables and deletes namespace plugin relations, metadata, application authorizations and discovery definitions in each namespace
-- **THEN** the writes succeed in A and are refused in B and C with no change, and the metadata and application authorization lists succeed in A and B and are refused in C
+- **WHEN** a user has write grants only in A, metadata and application authorization list grants in A and B, and membership without grants in C
+- **THEN** the user can write only in A and can list metadata and application authorizations in A and B only
+
+#### Scenario: Namespace plugin reads
+
+- **WHEN** a user with system:plugin:list only in A requests the paged plugin list, all plugins, the active snapshot or the list by namespace in A and B
+- **THEN** each read succeeds in A and is refused in B, and the paged list returns the requested page of plugins in A
+
+#### Scenario: Application authorization searches
+
+- **WHEN** a user with system:authen:list only in A calls either search endpoint for A and then B
+- **THEN** the search in A returns only records and a total for A, and the search in B is refused
+
+#### Scenario: Search without a namespace
+
+- **WHEN** either search receives a valid condition object with namespaceId omitted, null, empty or whitespace-only
+- **THEN** a namespace-only grant is insufficient, and a user with global system:authen:list or the built-in administrator passes the permission check
 
 #### Scenario: Object stored in another namespace
 
-- **WHEN** the same user names namespace A in a request that reads, updates, deletes or syncs a namespace plugin relation, metadata, application authorization or discovery definition stored in B
-- **THEN** the request is refused and the object is unchanged
+- **WHEN** a user with the required action grant only in A requests details of a plugin relation, metadata or application authorization stored in B, attempts to update an object in B, deletes a discovery definition in B or syncs a plugin relation in B
+- **THEN** Admin refuses the request even if it names A, and the object is unchanged
 
 #### Scenario: Update naming another namespace
 
-- **WHEN** the same user updates an application authorization, metadata or discovery definition stored in A with a request that names namespace B
-- **THEN** the request is rejected, the object is unchanged and nothing is published to the gateways of either namespace
+- **WHEN** a user authorized to update a plugin relation, metadata, application authorization or discovery definition stored in A submits an update naming B
+- **THEN** Admin rejects the update without changing the object or publishing an event to either namespace
+
+#### Scenario: Metadata update errors
+
+- **WHEN** an otherwise valid metadata update names an unknown record ID or a namespace different from the stored namespace
+- **THEN** a caller without the required permission receives a permission denial, and an authorized caller receives result code 404 for the unknown ID or 400 for the mismatch
+
+#### Scenario: Metadata update affects no row
+
+- **WHEN** authorization succeeds and the metadata record was found, but the update affects no row
+- **THEN** Admin reports failure and publishes no update
 
 #### Scenario: Application authorization batch across namespaces
 
-- **WHEN** the same user enables, opens or deletes in one batch application authorizations stored in A and in B, or deletes a batch that names an id that does not exist
-- **THEN** the batch is refused and no application authorization changes
+- **WHEN** a user authorized only in A tries to enable, open or delete application authorizations in a batch containing a record in A and either a record in B or an unknown ID
+- **THEN** Admin refuses the entire batch and changes no records
+
+#### Scenario: Plugin relation and metadata batches
+
+- **WHEN** an authorized batch targets namespace A and includes plugin relation or metadata IDs from both A and B
+- **THEN** only matching records in A are changed
 
 #### Scenario: Operations that span every namespace
 
-- **WHEN** a user whose roles are only bound in namespaces calls the metadata findAll, findAllGroup or syncData, or the application authorization syncData
-- **THEN** the request is refused, and a user with the global grant is permitted as before
+- **WHEN** a user whose roles are only bound in namespaces calls metadata findAll, findAllGroup or syncData or application authorization syncData
+- **THEN** the request is refused, and a user with the required global grant passes the permission check
 
 #### Scenario: Global grants still apply everywhere
 
-- **WHEN** a user holds a global editor role, or is the built-in administrator
-- **THEN** every operation of this requirement is permitted in every namespace as before
+- **WHEN** a user holds the required global grant or is the built-in administrator
+- **THEN** the permission check succeeds in every namespace and the same input and consistency checks still apply
 
-#### Scenario: Callers without a user
+#### Scenario: Internal callers
 
 - **WHEN** a gateway connects, a client registers metadata, discovery or API documents, or a user with the global import grant imports a configuration
-- **THEN** the services they call perform no namespace permission check and behave as before
+- **THEN** the internal calls require no additional dashboard namespace grants
 
 Source SPEC comments:
 - https://github.com/apache/shenyu/issues/8729#issuecomment-7411354809
