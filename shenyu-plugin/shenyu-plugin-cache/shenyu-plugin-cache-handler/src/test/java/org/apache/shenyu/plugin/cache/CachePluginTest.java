@@ -50,6 +50,7 @@ import org.springframework.core.io.buffer.NettyDataBufferFactory;
 import org.springframework.http.MediaType;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.CoreSubscriber;
 import reactor.core.Scannable;
@@ -63,7 +64,9 @@ import reactor.util.context.Context;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -234,6 +237,23 @@ public class CachePluginTest {
         Assertions.assertEquals(2, warnings.size());
         Assertions.assertTrue(warnings.get(0).contains("first-selector (readTimeoutMillis=1500)"), warnings.get(0));
         Assertions.assertTrue(warnings.get(1).contains("second-selector (readTimeoutMillis=1500)"), warnings.get(1));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void testAnOldReadWarningIsNotKept() {
+        final ICache unavailable = mock(ICache.class);
+        when(unavailable.getData(any())).thenReturn(Mono.error(new IllegalStateException("cache is down")));
+        final CachePlugin plugin = new CachePlugin();
+        final Map<String, Long> warnings = (Map<String, Long>) ReflectionTestUtils.getField(plugin, "lastReadWarnings");
+        servedBody(plugin, unavailable, new CacheConfig(), "deleted-selector");
+        servedBody(plugin, unavailable, new CacheConfig(), "first-selector");
+        Assertions.assertEquals(Set.of("deleted-selector", "first-selector"), warnings.keySet());
+
+        warnings.computeIfPresent("deleted-selector", (id, last) -> last - Duration.ofMinutes(1).toNanos());
+        servedBody(plugin, unavailable, new CacheConfig(), "second-selector");
+
+        Assertions.assertEquals(Set.of("first-selector", "second-selector"), warnings.keySet());
     }
 
     private static byte[] cachedPacket() {

@@ -156,7 +156,12 @@ public class CachePlugin extends AbstractShenyuPlugin {
     private boolean claimReadWarning(final String selectorId) {
         final long now = System.nanoTime();
         final Long last = lastReadWarnings.putIfAbsent(selectorId, now);
-        return Objects.isNull(last) || now - last >= WARN_INTERVAL_NANOS && lastReadWarnings.replace(selectorId, last, now);
+        final boolean claimed = Objects.isNull(last) || now - last >= WARN_INTERVAL_NANOS && lastReadWarnings.replace(selectorId, last, now);
+        if (claimed) {
+            // the other selectors may have been deleted in the meantime
+            lastReadWarnings.values().removeIf(other -> now - other >= WARN_INTERVAL_NANOS);
+        }
+        return claimed;
     }
 
     private Mono<Void> fillCache(final ServerWebExchange exchange, final ShenyuPluginChain chain, final CacheRequest request) {
