@@ -462,6 +462,76 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         return Pair.of(unique, best);
     }
 
+    /**
+     * Match the rules and report the winner and whether the match is unique.
+     *
+     * <p>{@code candidates} is the set the winner is chosen from, and
+     * {@code allRules} is the plugin's complete rule list. The two differ when the
+     * rule index narrows the candidates: the uniqueness has to consider every rule,
+     * because a rule outside the candidates can match the same request and would then
+     * make the match ambiguous.
+     *
+     * <p>When both sets are the same list, the single-collection path is taken, so a
+     * gateway that does not use the rule index scans the rules once and not twice.
+     * The sort order is read once, at the start of the scan, and the same value
+     * decides every comparison of that scan.</p>
+     *
+     * @param exchange the exchange
+     * @param candidates the candidates the winner is chosen from
+     * @param allRules the plugin's complete rule list
+     * @return the pair of the uniqueness and the winner
+     */
+    private Pair<Boolean, RuleData> matchRule(final ServerWebExchange exchange,
+                                               final Collection<RuleData> candidates,
+                                               final Collection<RuleData> allRules) {
+        if (candidates == allRules) {
+            return matchRule(exchange, candidates);
+        }
+        final boolean sortFirst = Boolean.TRUE.equals(matchSortFirst);
+        RuleData best = null;
+        int bestSpecificity = -1;
+        for (RuleData rule : candidates) {
+            if (!filterRule(rule, exchange)) {
+                continue;
+            }
+            if (Objects.nonNull(best) && best.equals(rule)) {
+                continue;
+            }
+            int specificity = MatchModeEnum.match(rule.getMatchMode(), MatchModeEnum.AND) ? CollectionUtils.size(rule.getConditionDataList()) : 0;
+            if (Objects.isNull(best) || outranks(sortFirst, rule, specificity, best, bestSpecificity)) {
+                best = rule;
+                bestSpecificity = specificity;
+            }
+        }
+        return Pair.of(uniqueMatch(exchange, allRules), best);
+    }
+
+    /**
+     * Whether at most one distinct rule matches the request.
+     *
+     * <p>The matching rules are compared with {@link RuleData#equals(Object)}, so the
+     * same rule that the configuration lists twice counts once: the same rule matched
+     * twice is one match and not two.</p>
+     *
+     * @param exchange the exchange
+     * @param rules the rules to count the matches in
+     * @return {@code true} when at most one distinct rule matches
+     */
+    private boolean uniqueMatch(final ServerWebExchange exchange, final Collection<RuleData> rules) {
+        RuleData first = null;
+        for (RuleData rule : rules) {
+            if (!filterRule(rule, exchange)) {
+                continue;
+            }
+            if (Objects.isNull(first)) {
+                first = rule;
+            } else if (!first.equals(rule)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static boolean outranks(final boolean sortFirst, final BaseData candidate, final int specificity, final BaseData best, final int bestSpecificity) {
         if (sortFirst) {
             int sortOrder = Integer.compare(candidate.getSort(), best.getSort());
@@ -560,7 +630,29 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
      * @return the matching rule, or {@code null}
      */
     private RuleData defaultMatchRule(final ServerWebExchange exchange, final List<RuleData> rules, final String selectorId, final MatchCacheKeys keys) {
-        Pair<Boolean, RuleData> matchRulePair = matchRule(exchange, rules);
+        return defaultMatchRule(exchange, rules, rules, selectorId, keys);
+    }
+
+    /**
+     * Match the rules and cache the result when the match is decided by the path.
+     *
+     * <p>{@code candidates} is the set the winner is chosen from, and
+     * {@code allRules} is the plugin's complete rule list. The two differ when the
+     * rule index narrows the candidates: the cache eligibility checks below must
+     * consider every rule, because they decide whether the match is decided by the
+     * path alone. A rule outside the candidates that is not decided by the path makes
+     * the path a bad cache key, whether or not it matched this request.</p>
+     *
+     * @param exchange the exchange
+     * @param candidates the candidates the winner is chosen from
+     * @param allRules the plugin's complete rule list
+     * @param selectorId the selector id
+     * @param keys the match cache keys of this request
+     * @return the matching rule, or {@code null}
+     */
+    private RuleData defaultMatchRule(final ServerWebExchange exchange, final List<RuleData> candidates,
+                                      final List<RuleData> allRules, final String selectorId, final MatchCacheKeys keys) {
+        Pair<Boolean, RuleData> matchRulePair = matchRule(exchange, candidates, allRules);
         RuleData ruleData = matchRulePair.getRight();
         if (Boolean.FALSE.equals(ruleMatchConfig.getCache().getEnabled())) {
             return ruleData;
@@ -568,14 +660,14 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         final String cacheKey = keys.ruleKey();
         if (Objects.nonNull(ruleData)) {
             // cache rule data
-            if (matchRulePair.getLeft() && rules.stream().filter(RuleData::getEnabled)
+            if (matchRulePair.getLeft() && allRules.stream().filter(RuleData::getEnabled)
                     .allMatch(rule -> !Boolean.TRUE.equals(rule.getMatchRestful()) && pathOnlyConditions(rule.getConditionDataList()))) {
                 cacheRuleData(selectorId, cacheKey, ruleData);
             }
             return ruleData;
         } else {
             // Selector identity is in the key; all rule candidates must still be path-only.
-            if (matchRulePair.getLeft() && pathOnlyRuleSet(rules)) {
+            if (matchRulePair.getLeft() && pathOnlyRuleSet(allRules)) {
                 RuleData emptyRuleData = RuleData.builder().pluginName(named()).selectorId(selectorId).build();
                 cacheRuleData(selectorId, cacheKey, emptyRuleData);
             }
