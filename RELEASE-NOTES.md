@@ -1,5 +1,65 @@
 ## 2.7.3
 
+### Upgrading from 2.7.2
+
+- Stop all Admin writers and back up the database before running the one-time
+  [upgrade script](db/upgrade/) for your database. Choose
+  `2.7.2-upgrade-2.7.3-{h2,mysql,ob,og,oracle,pg}.sql` and run only the
+  matching file. For a new installation, use the [initial schema](db/init/).
+- The migration handles both fresh 2.7.2 installations and databases upgraded
+  from 2.7.1. It consolidates duplicate instance records before enforcing
+  uniqueness. Check the retained instance addresses and heartbeat timestamps
+  before resuming traffic. Restoring an older binary cannot undo row
+  consolidation. Keep the pre-upgrade backup for rollback. (#9466)
+- Review custom plugin ordering. The migration moves Agent Gateway ahead of
+  the AI governance chain when the old default order is still in use. See
+  [the execution order](docs/agent-gateway-governance-order.md) and
+  [the plugin graph](docs/plugin-graph-orchestration.md). (#9440)
+
+### Admin, discovery and synchronization
+
+- Admin restores persisted Eureka watches and refreshes upstreams on
+  standalone startup or master election, even when Bootstrap is disconnected.
+  The previous owner releases its Eureka clients and ignores late callbacks
+  when it steps down. (#9521)
+- Admin updates the selector handle when gRPC or WebSocket instances go
+  offline. Node-based sync listeners separate mixed-namespace updates and
+  deletes. HTTP long polling cleans up requests that terminate during
+  registration. (#9593, #9546, #9407)
+- Admin publishes application authorization changes after configuration
+  import. WebSocket sync can reapply a plugin update that was previously
+  rejected. (#9542, #9549)
+- Administrators can scope role bindings for selector and rule writes to a
+  namespace. Review existing global role assignments during rollout. (#8737)
+
+### AI Proxy and Agent Gateway
+
+- AI Proxy selectors can opt in to Bearer proxy keys and bind a key mapping
+  to a tenant and subject for virtual-model routing. The default header
+  remains `X-API-KEY`. (#9492, #9496)
+- [Concurrency admission](shenyu-plugin/shenyu-plugin-ai/AI_CONCURRENCY_ADMISSION.md)
+  adds per-gateway tenant and model limits. Enable it with
+  `shenyu.plugins.ai.proxy.admission.enabled=true`. Requests rejected by
+  admission return HTTP 429. (#8440)
+- Set `shenyu.plugins.ai.proxy.stream-retirement.enabled=true` to bound the
+  lifetime of old SSE streams after a configuration reload. The default grace
+  period is 30 seconds and the default limit is 1,024 pending or streaming
+  sessions per gateway. Explicit withdrawal cancels affected calls immediately.
+  Both admission and stream retirement are disabled by default. (#9520)
+- Agent Gateway supports configurable remote MCP payload limits and passes
+  the authenticated tenant to local MCP resource providers. MCP tool calls
+  and results preserve exact decimal values. (#8411, #9551, #9556)
+
+### Protocols, clients and packaging
+
+- The MQTT proxy now responds to PUBREC with PUBREL for QoS 2 deliveries.
+  The gRPC load balancer reacts to upstream status changes. (#9569, #9534)
+- SDK and Feign local gateway lists trim whitespace and skip blank entries.
+  SDK methods returning `String` can consume JSON object bodies. (#9280, #9539)
+- The distribution uses Fastjson's 2.0.66 compatibility module for RocketMQ
+  remoting. Admin bundles Tomcat 10.1.62. The Reactor Netty version is pinned
+  to 1.2.17 for HTTP keep-alive compatibility. (#9589, #9309, #9405)
+
 ### RPC form decoding
 
 - RPC parameter conversion now uses the charset declared in
@@ -21,10 +81,12 @@
 
 ### Removed Modules
 
-- The Apollo registry, sync data and admin listener artifacts leave the reactor
-  (#7599). The `apollo` type, stored keys and `ApolloPathConstants` compatibility
-  shim are retained, and the replacement artifacts ship from the
-  shenyu-plugin-store. See [the migration guide](docs/plugin-store-apollo.md).
+- The four Apollo modules deprecated in 2.7.2 are no longer built by this
+  repository. Deployments using Apollo must verify the availability and
+  compatibility of the registry, sync adapter, Admin listener and sync starter
+  before upgrading. The `apollo` type, stored keys and `ApolloPathConstants`
+  remain supported. See the [migration guide](docs/plugin-store-apollo.md).
+  (#7599, #7628)
 
 ### Behavior Changes
 
