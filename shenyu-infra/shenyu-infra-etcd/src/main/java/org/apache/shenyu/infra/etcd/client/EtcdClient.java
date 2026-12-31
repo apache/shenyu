@@ -369,7 +369,8 @@ public class EtcdClient {
     }
 
     /**
-     * watchKeyChanges.
+     * Watches changes under a key prefix for the etcd instance registry.
+     * Requests previous key-values when available on all events, including PUTs, increasing watch response size.
      *
      * @param key      key
      * @param listener listener
