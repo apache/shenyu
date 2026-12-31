@@ -32,6 +32,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -164,7 +165,47 @@ public final class ShenyuLoaderServiceHandlerTest {
         }
     }
 
+    @Test
+    public void testFailedReplacementKeepsPreviousPluginAndLoadsNextJar() {
+        ShenyuPluginClassLoaderHolder holder = ShenyuPluginClassLoaderHolder.getSingleton();
+        PluginJarParser.PluginJar previous = createJar("Previous", "ext-previous");
+        PluginJarParser.PluginJar next = createJar("Next", "ext-next");
+        PluginJarParser.PluginJar broken = new PluginJarParser.PluginJar();
+        broken.setAbsolutePath(previous.getAbsolutePath());
+        broken.setVersion("2.0");
+        broken.setClazzMap(Map.of());
+        ApplicationContext original = SpringBeanUtils.getInstance().getApplicationContext();
+        try (GenericApplicationContext context = new GenericApplicationContext();
+                MockedStatic<ShenyuExtPathPluginJarLoader> loader = mockStatic(ShenyuExtPathPluginJarLoader.class)) {
+            context.refresh();
+            SpringBeanUtils.getInstance().setApplicationContext(context);
+            ShenyuConfig config = new ShenyuConfig();
+            config.getExtPlugin().setEnabled(false);
+            webHandler = new ShenyuWebHandler(List.of(), null, config);
+            service = new ShenyuLoaderService(webHandler, subscriber, config);
+            ShenyuExtPathPluginJarLoader.ExtPluginLoadResult scan = mock(ShenyuExtPathPluginJarLoader.ExtPluginLoadResult.class);
+            when(scan.getPluginJars()).thenReturn(List.of(previous)).thenReturn(List.of(broken, next));
+            loader.when(() -> ShenyuExtPathPluginJarLoader.loadExtendPlugins(any(), any())).thenReturn(scan);
+
+            service.loadExtOrUploadPlugins(null);
+            assertTrue(holder.hasPluginClassLoader(previous.getAbsolutePath(), "1.0"));
+            service.loadExtOrUploadPlugins(null);
+
+            assertTrue(holder.hasPluginClassLoader(previous.getAbsolutePath(), "1.0"));
+            assertTrue(holder.hasPluginClassLoader(next.getAbsolutePath(), "1.0"));
+            assertEquals(List.of("ext-next", "ext-previous"), webHandler.getPlugins().stream().map(ShenyuPlugin::named).sorted().toList());
+        } finally {
+            holder.removePluginClassLoader(previous.getAbsolutePath());
+            holder.removePluginClassLoader(next.getAbsolutePath());
+            SpringBeanUtils.getInstance().setApplicationContext(original);
+        }
+    }
+
     private ShenyuPluginClassLoader createLoader(final String prefix, final String pluginName) {
+        return new ShenyuPluginClassLoader(createJar(prefix, pluginName));
+    }
+
+    private PluginJarParser.PluginJar createJar(final String prefix, final String pluginName) {
         String pluginClass = "fixture.directory." + prefix + "Plugin";
         final byte[] pluginBytes = new ByteBuddy().subclass(Object.class).name(pluginClass).implement(ShenyuPlugin.class)
                 .method(named("named")).intercept(FixedValue.value(pluginName))
@@ -176,7 +217,8 @@ public final class ShenyuLoaderServiceHandlerTest {
         PluginJarParser.PluginJar jar = new PluginJarParser.PluginJar();
         jar.setAbsolutePath(prefix);
         jar.setClazzMap(Map.of(pluginClass, pluginBytes, handlerClass, handlerBytes));
-        return new ShenyuPluginClassLoader(jar);
+        jar.setVersion("1.0");
+        return jar;
     }
 
     private PluginDataHandler handler() {
