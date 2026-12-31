@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.api.utils;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.convert.rule.RedirectHandle;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.springframework.web.server.ServerWebExchange;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -92,6 +93,13 @@ public final class RequestUrlUtils {
      * @return the rewritten raw path
      */
     public static String getRewrittenRawPath(final ServerWebExchange exchange) {
+        RedirectHandle redirectHandle = (RedirectHandle) exchange.getAttributes().get(Constants.REDIRECT_HANDLE);
+        if (Objects.nonNull(redirectHandle)) {
+            String redirectUri = redirectHandle.getRedirectURI();
+            if (StringUtils.isNotBlank(redirectUri) && redirectUri.startsWith(Constants.URI_ROOT_PATH_PREFIX)) {
+                return redirectUri;
+            }
+        }
         // match the new selector/rule of RewritePlugin
         ShenyuContext shenyuContext = exchange.getAttribute(Constants.CONTEXT);
         if (Objects.nonNull(shenyuContext)) {
@@ -135,5 +143,20 @@ public final class RequestUrlUtils {
         }
         return StringUtils.isNotBlank(exchange.getAttribute(Constants.REWRITE_URI))
                 || StringUtils.isNotBlank(exchange.getAttribute(Constants.REWRITE_CONTEXT_PATH));
+    }
+
+    /**
+     * Whether the redirect plugin stashed a handle that redispatches a root path.
+     *
+     * @param exchange the current server exchange
+     * @return true when a root-path redirect awaits redispatch
+     */
+    public static boolean hasRootRedirectUri(final ServerWebExchange exchange) {
+        RedirectHandle redirectHandle = (RedirectHandle) exchange.getAttributes().get(Constants.REDIRECT_HANDLE);
+        if (Objects.isNull(redirectHandle)) {
+            return false;
+        }
+        String redirectUri = redirectHandle.getRedirectURI();
+        return StringUtils.isNotBlank(redirectUri) && redirectUri.startsWith(Constants.URI_ROOT_PATH_PREFIX);
     }
 }

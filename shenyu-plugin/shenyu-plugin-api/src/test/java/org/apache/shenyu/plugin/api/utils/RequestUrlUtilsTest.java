@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.api.utils;
 
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.convert.rule.RedirectHandle;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -34,6 +35,8 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tests request target assembly and path selection after a rewrite.
@@ -164,6 +167,65 @@ class RequestUrlUtilsTest {
         assertFalse(RequestUrlUtils.hasRewrittenRawPath(exchange));
     }
 
+    @Test
+    void testUsesRootRedirectUriBeforeRewriteUriAndKeepsHandle() {
+        MockServerWebExchange exchange = exchange("/gateway/a%2Fb?ignored=1");
+        addContext(exchange, "/real%2Fpath");
+        exchange.getAttributes().put(Constants.REWRITE_URI, "/rewritten");
+        RedirectHandle redirectHandle = redirectHandle("/redirected/path");
+        exchange.getAttributes().put(Constants.REDIRECT_HANDLE, redirectHandle);
+
+        assertEquals("/redirected/path", RequestUrlUtils.getRewrittenRawPath(exchange));
+        assertTrue(RequestUrlUtils.hasRootRedirectUri(exchange));
+        assertSame(redirectHandle, exchange.getAttribute(Constants.REDIRECT_HANDLE));
+    }
+
+    @Test
+    void testUsesRootRedirectUriWithoutContext() {
+        MockServerWebExchange exchange = exchange("/gateway");
+        exchange.getAttributes().put(Constants.REDIRECT_HANDLE, redirectHandle("/redirected/path"));
+
+        assertEquals("/redirected/path", RequestUrlUtils.getRewrittenRawPath(exchange));
+        assertTrue(RequestUrlUtils.hasRootRedirectUri(exchange));
+    }
+
+    @Test
+    void testFallsBackToRewriteUriWhenRedirectUriIsNotRootPath() {
+        MockServerWebExchange exchange = exchange("/gateway/a%2Fb?ignored=1");
+        addContext(exchange, "/real%2Fpath");
+        exchange.getAttributes().put(Constants.REWRITE_URI, "/rewritten");
+        RedirectHandle redirectHandle = redirectHandle("https://example.com/target");
+        exchange.getAttributes().put(Constants.REDIRECT_HANDLE, redirectHandle);
+
+        assertEquals("/rewritten", RequestUrlUtils.getRewrittenRawPath(exchange));
+        assertFalse(RequestUrlUtils.hasRootRedirectUri(exchange));
+        assertSame(redirectHandle, exchange.getAttribute(Constants.REDIRECT_HANDLE));
+    }
+
+    @Test
+    void testFallsBackToRewriteUriWhenRedirectUriIsBlank() {
+        MockServerWebExchange exchange = exchange("/gateway/a%2Fb?ignored=1");
+        addContext(exchange, "/real%2Fpath");
+        exchange.getAttributes().put(Constants.REWRITE_URI, "/rewritten");
+        RedirectHandle redirectHandle = redirectHandle(null);
+        exchange.getAttributes().put(Constants.REDIRECT_HANDLE, redirectHandle);
+
+        assertEquals("/rewritten", RequestUrlUtils.getRewrittenRawPath(exchange));
+        assertFalse(RequestUrlUtils.hasRootRedirectUri(exchange));
+        assertSame(redirectHandle, exchange.getAttribute(Constants.REDIRECT_HANDLE));
+    }
+
+    @Test
+    void testHasRootRedirectUriIsFalseWithoutRootHandle() {
+        MockServerWebExchange exchange = exchange("/gateway");
+
+        assertFalse(RequestUrlUtils.hasRootRedirectUri(exchange));
+
+        exchange.getAttributes().put(Constants.REDIRECT_HANDLE, redirectHandle(null));
+
+        assertFalse(RequestUrlUtils.hasRootRedirectUri(exchange));
+    }
+
     private static Stream<Arguments> rewriteAttributes() {
         return Stream.of(
                 Arguments.of(Map.of(Constants.REWRITE_CONTEXT_PATH, "/new", Constants.REWRITE_URI, "/rewritten",
@@ -175,6 +237,12 @@ class RequestUrlUtilsTest {
                 Arguments.of(Map.of(Constants.REWRITE_CONTEXT_PATH, "/new", Constants.REWRITE_URI, "/new/rewritten",
                         Constants.CONTEXT_PATH, "/old"), "/new/rewritten", true),
                 Arguments.of(Map.of(Constants.CONTEXT_PATH, "/old", Constants.REWRITE_URI, "/old/rewritten"), "/old/rewritten", true));
+    }
+
+    private static RedirectHandle redirectHandle(final String redirectUri) {
+        RedirectHandle redirectHandle = new RedirectHandle();
+        redirectHandle.setRedirectURI(redirectUri);
+        return redirectHandle;
     }
 
     private static MockServerWebExchange exchange(final String uri) {

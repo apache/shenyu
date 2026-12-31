@@ -34,6 +34,8 @@ import java.util.Set;
  */
 public class PostRewriteWafPlugin extends AbstractWafPlugin {
 
+    private volatile int order = PluginEnum.POST_REWRITE_WAF.getCode();
+
     @Override
     public Mono<Void> execute(final ServerWebExchange exchange, final ShenyuPluginChain chain) {
         // re-check WAF only when the request was rewritten.
@@ -59,6 +61,13 @@ public class PostRewriteWafPlugin extends AbstractWafPlugin {
 
     @Override
     public int getOrder() {
-        return PluginEnum.POST_REWRITE_WAF.getCode();
+        return order;
+    }
+
+    @Override
+    public int setOrder(final int newOrder) {
+        int previous = order;
+        this.order = newOrder;
+        return previous;
     }
 }
