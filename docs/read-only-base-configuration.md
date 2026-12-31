@@ -114,13 +114,15 @@ owns resource leases. This slice adds neither a revision manifest nor per-reques
 leases, and retains no history indexed by requests. Old DTOs remain alive only
 while a reader or an existing bounded derived cache retains them.
 
-Existing match-cache invalidation races and selector-scoped rule-cache keys are
-separate work in [PR 7681](https://github.com/apache/shenyu/pull/7681) and
-[PR 8103](https://github.com/apache/shenyu/pull/8103). Frozen data alone does not
-fix stale-match publication across an in-flight update; no such claim is made.
-[PR 8291](https://github.com/apache/shenyu/pull/8291) owns matching observation.
-The new channel must continue to receive those shared invalidations when these
-changes integrate; it is not an alternative matching engine.
+Both channels use `matchPluginName()` for configuration, cached matches and
+negative entries. The legacy path keeps [selector-scoped rule keys](https://github.com/apache/shenyu/pull/8103)
+and [generation-keyed matches](https://github.com/apache/shenyu/pull/9491).
+The published cache keys by plugin and path. A rule entry therefore requires
+both selector and rule candidates to be path-determined. Before inserting a
+computed result, the published cache checks that the captured candidate lists
+are still current under the same monitor used for invalidation. This blocks a
+late refill from an older list. Existing hits still depend on invalidation and
+TTL, including when a different candidate gains priority.
 
 ## Cost and acceptance status
 
@@ -139,21 +141,14 @@ or global read lock. The extra index and publication allocation are **not free**
 measurement must report update allocations/convergence and peak/retained memory
 as well as steady-state forwarding.
 
-The companion configuration mode in `docs/benchmarks/divide-gateway` reuses the
-real HTTP proxy harness and separate gateway/load/upstream JVMs. Compare the
-fixed base `548bec1f9` and this change using repeated, alternating small/large
-matched, no-match and match-cache-hit cases plus bounded update bursts. Record
-throughput, p95/p99, CPU, allocation per operation, convergence and peak/retained
-memory. An offered-rate run alone is not proof of equal saturation throughput;
-repeat near saturation and report run variability rather than selecting one good
-sample.
-
-**No before/after performance acceptance result is claimed here.** On the local
-Windows/JDK 17.0.16 host, even a standalone `Selector.open()` probe fails with
-`IOException: Unable to establish loopback connection`, caused by
-`SocketException: Invalid argument: connect` in `UnixDomainSockets`. Both default
-and WindowsSelectorProvider probes fail before any gateway code starts.
-Until the required forwarding measurements are produced on a working host and
-show no measurable ordinary-path regression, this change must remain a **Draft**
-for design/compatibility feedback. Compilation, unit tests and an in-memory
-forwarding test are not substitutes for that merge gate.
+The [Divide HTTP comparison](benchmarks/divide-gateway/config-views-results.md)
+and [raw samples](benchmarks/divide-gateway/config-views-results.csv) cover
+matched requests, selector misses and warm cache hits against `befaa1b92d`.
+At 500 offered requests/s both variants returned all expected responses and
+observed the final rule version after every 32-update burst. Steady forwarding
+showed no consistent slowdown at that rate. For 16,384 rules, median setup
+allocation rose from 55.05 to 97.14 MiB and median post-load retained heap
+from 29.28 to 32.95 MiB. The small selector-miss workload had higher p95 during
+updates. Three repeats per case at one rate leave uncertainty about that effect
+and saturation throughput. See the [runner instructions](benchmarks/divide-gateway/README-config-views.md)
+for the exact workload and how to vary it.

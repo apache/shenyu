@@ -57,6 +57,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 class PublishedMatchCacheRefillTest {
@@ -132,6 +133,28 @@ class PublishedMatchCacheRefillTest {
         assertNull(request().getAttribute("selector"));
         assertNotNull(matches.readOnly().obtainSelectorData(PLUGIN, PATH));
         assertNull(matches.readOnly().obtainSelectorData(PLUGIN, PATH).getId());
+    }
+
+    @Test
+    void usesMatchingPluginNameForPublishedHitsAndNegativeEntries() {
+        RecordingPlugin alias = spy(plugin);
+        when(alias.named()).thenReturn("published-alias");
+        when(alias.matchPluginName()).thenReturn(PLUGIN);
+        base.cacheSelectData(selector(OLD, true, List.of(uri(PATH))));
+        base.cacheRuleData(rule(OLD, List.of(uri(PATH))));
+        assertEquals(OLD, requestWith(alias).getAttribute("rule"));
+        try (MockedStatic<MatchStrategyFactory> strategy = mockStatic(MatchStrategyFactory.class)) {
+            assertEquals(OLD, requestWith(alias).getAttribute("rule"));
+            strategy.verifyNoInteractions();
+        }
+        base.cacheRuleData(rule(OLD, List.of(uri("/other"))));
+        matches.removeRuleData(PLUGIN);
+        assertNull(requestWith(alias).getAttribute("rule"));
+        assertEquals(PLUGIN, matches.readOnly().obtainRuleData(PLUGIN, PATH).getPluginName());
+        base.cacheSelectData(selector(OLD, true, List.of(uri("/other"))));
+        matches.removeSelectorData(PLUGIN);
+        assertNull(requestWith(alias).getAttribute("selector"));
+        assertEquals(PLUGIN, matches.readOnly().obtainSelectorData(PLUGIN, PATH).getPluginName());
     }
 
     @Test
@@ -304,8 +327,12 @@ class PublishedMatchCacheRefillTest {
     }
 
     private ServerWebExchange request() {
+        return requestWith(plugin);
+    }
+
+    private ServerWebExchange requestWith(final RecordingPlugin target) {
         ServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get(PATH));
-        plugin.execute(exchange, ignored -> Mono.empty()).block();
+        target.execute(exchange, ignored -> Mono.empty()).block();
         return exchange;
     }
 

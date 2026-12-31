@@ -39,6 +39,8 @@ import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
 import org.apache.shenyu.plugin.base.cache.MatchDataCache;
 import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
+import org.apache.shenyu.plugin.base.match.SelectorRuleMatchObservation;
+import org.apache.shenyu.plugin.base.match.SelectorRuleMatchObserverHolder;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.divide.DividePlugin;
 import org.apache.shenyu.plugin.divide.handler.DividePluginDataHandler;
@@ -106,6 +108,16 @@ public final class DivideGatewayBenchmark {
     private DivideGatewayBenchmark() { }
 
     public static void main(final String[] args) throws Exception {
+        // The HTTP client pool can keep a failed probe alive until the runner times out.
+        try {
+            run(args);
+        } catch (Exception error) {
+            error.printStackTrace();
+            System.exit(1);
+        }
+    }
+
+    private static void run(final String[] args) throws Exception {
         switch (args[0]) {
             case "upstream" -> upstream(Path.of(args[1]), args.length > 2 ? Integer.parseInt(args[2]) : 128);
             case "gateway" -> gateway(Path.of(args[1]), Path.of(args[2]), 0, false,
@@ -114,16 +126,16 @@ public final class DivideGatewayBenchmark {
                     Boolean.parseBoolean(args[4]), false);
             case "load-config" -> {
                 load(Integer.parseInt(args[1]), Integer.parseInt(args[2]), Integer.parseInt(args[3]), Path.of(args[4]),
-                        -1, args[5], Integer.parseInt(args[6]), Integer.parseInt(args[7]));
+                        -1, args[5], Integer.parseInt(args[6]), Integer.parseInt(args[7]), args.length > 8 ? Integer.parseInt(args[8]) : 100);
                 System.exit(0);
             }
             case "matching-load" -> {
                 load(Integer.parseInt(args[1]), Integer.parseInt(args[2]), Integer.parseInt(args[3]), Path.of(args[4]),
-                        Integer.parseInt(args[5]), null, 0, 0);
+                        Integer.parseInt(args[5]), null, 0, 0, 100);
                 System.exit(0);
             }
             case "load" -> {
-                load(Integer.parseInt(args[1]), Integer.parseInt(args[2]), Integer.parseInt(args[3]), Path.of(args[4]), -1);
+                load(Integer.parseInt(args[1]), Integer.parseInt(args[2]), Integer.parseInt(args[3]), Path.of(args[4]), -1, null, 0, 0, 100);
                 System.exit(0);
             }
             case "verify" -> {
@@ -178,13 +190,18 @@ public final class DivideGatewayBenchmark {
     private static void gateway(final Path upstreamFile, final Path ready, final int matchingRules, final boolean cacheEnabled,
                                 final boolean configViews) throws Exception {
         int[] ports = GSON.fromJson(Files.readString(upstreamFile), int[].class);
-        DisposableServer server = startGateway(ports, matchingRules, cacheEnabled);
+        DisposableServer server = startGateway(ports, matchingRules, cacheEnabled, configViews);
         THREADS.setThreadAllocatedMemoryEnabled(true);
         Files.writeString(ready, Integer.toString(server.port()));
         new CountDownLatch(1).await();
     }
 
     public static DisposableServer startGateway(final int[] ports, final int matchingRules, final boolean cacheEnabled) {
+        return startGateway(ports, matchingRules, cacheEnabled, false);
+    }
+
+    private static DisposableServer startGateway(final int[] ports, final int matchingRules, final boolean cacheEnabled,
+                                                 final boolean configViews) {
         ShenyuConfig config = new ShenyuConfig();
         config.getUpstreamCheck().setEnabled(false);
         config.getScheduler().setEnabled(false);
@@ -379,6 +396,9 @@ public final class DivideGatewayBenchmark {
         private volatile boolean sampling;
         private Map<String, Long> before;
         private Map<String, Object> retainedBefore;
+        private long upstreamBefore;
+        private volatile SelectorRuleMatchObservation lastMatch;
+        private AutoCloseable registration;
         private int size;
         private int conditionCount;
         private long version;
@@ -418,6 +438,13 @@ public final class DivideGatewayBenchmark {
                 setup.put("elapsed_ns", elapsed);
                 setup.put("heap_before_bytes", heapBefore);
                 setup.put("heap_after_bytes", heap());
+                if (state.equals("cache-hit")) {
+                    registration = SelectorRuleMatchObserverHolder.register(observation -> {
+                        if ("divide".equals(observation.getPluginName())) {
+                            lastMatch = observation;
+                        }
+                    });
+                }
                 return Map.of("selectors", size, "rulesPerSelector", size, "conditionsPerEntry", conditionCount,
                         "state", state, "version", "v" + version, "setup", setup);
             }
@@ -445,6 +472,14 @@ public final class DivideGatewayBenchmark {
                         "burstNs", System.nanoTime() - started, "publishedAtNs", Long.toString(published), "version", "v" + version);
             }
             if (action.equals("/_bench/start")) {
+                // The last untimed request is the matching version probe. Detach before timing.
+                if (registration != null) {
+                    registration.close();
+                    check(lastMatch != null && lastMatch.getSelectorCache() == SelectorRuleMatchObservation.CacheResolution.POSITIVE_HIT
+                            && lastMatch.getRuleCache() == SelectorRuleMatchObservation.CacheResolution.POSITIVE_HIT,
+                            "expected warm selector and rule cache hits", null);
+                }
+                upstreamBefore = count(upstreamPort);
                 retainedBefore = retained();
                 peakHeap.set(heap());
                 sampling = true;
@@ -463,6 +498,8 @@ public final class DivideGatewayBenchmark {
                 result.put("sampled_peak_heap_bytes", peakHeap.get());
                 result.put("heap_sample_interval_ms", 10);
                 result.put("retained_before", retainedBefore);
+                result.put("upstream_requests", count(upstreamPort) - upstreamBefore);
+                result.put("cache_hits_verified", registration != null);
                 return result;
             }
             if (action.equals("/_bench/retained")) {
@@ -596,7 +633,7 @@ public final class DivideGatewayBenchmark {
     }
 
     private static void load(final int port, final int count, final int rate, final Path output, final int matchingRules,
-                             final String state, final int size, final int burst) throws Exception {
+                             final String state, final int size, final int burst, final int warmupCount) throws Exception {
         boolean configViews = state != null;
         if (count < 2 || rate < 1) {
             throw new IllegalArgumentException("count >= 2 and rate >= 1 required");
@@ -605,10 +642,10 @@ public final class DivideGatewayBenchmark {
         String path = configViews ? state.equals("no-match") ? "/config/no-match/test" : matchedPath(size) : null;
         boolean miss = configViews && state.equals("no-match");
         // Warm the load-generator JVM's connection and JIT before measuring; check routing when a rule is expected.
-        for (int index = 0; index < 100; index++) {
-            if (configViews) {
-                check(expected(CLIENT.send(request(port, path), HttpResponse.BodyHandlers.ofString()), miss), "config-view warmup response", null);
-            } else {
+        if (configViews) {
+            warmConfig(port, path, miss, warmupCount);
+        } else {
+            for (int index = 0; index < warmupCount; index++) {
                 MatchSample warmup = sampleFor(matchingRules, index, stride);
                 HttpResponse<String> response = CLIENT.send(warmup.request(port), HttpResponse.BodyHandlers.ofString());
                 if (matchingRules >= 0 && !successful(response, warmup.expectedRule())) {
@@ -685,6 +722,9 @@ public final class DivideGatewayBenchmark {
         Map<String, Object> updateResult = update == null ? Map.of() : update.get(30, java.util.concurrent.TimeUnit.SECONDS);
         Map<String, Object> result = matchingRules == 0 ? new LinkedHashMap<>() : GSON.fromJson(get(port, "/_bench/metrics"), Map.class);
         if (configViews) {
+            // The first post-ack probe forwards once even in the selector-miss workload.
+            long expectedUpstream = (miss ? 0 : count) + (burst > 0 ? 1 : 0);
+            check(((Number) result.get("upstream_requests")).longValue() == expectedUpstream, "unexpected upstream count", null);
             result.put("update", updateResult);
             result.put("state", state);
             result.put("upstream_successes", miss ? 0 : successes.get());
@@ -719,6 +759,20 @@ public final class DivideGatewayBenchmark {
         result.put("scheduled_p99_ns", scheduledLatency[count * 99 / 100]);
         result.put("rate", rate);
         Files.writeString(output, GSON.toJson(result));
+    }
+
+    private static void warmConfig(final int port, final String path, final boolean miss, final int count) throws Exception {
+        // Exercise the same asynchronous client and connection pool as the measured load.
+        for (int sent = 0; sent < count;) {
+            List<CompletableFuture<HttpResponse<String>>> batch = new ArrayList<>();
+            while (batch.size() < 32 && sent < count) {
+                batch.add(CLIENT.sendAsync(request(port, path), HttpResponse.BodyHandlers.ofString()));
+                sent++;
+            }
+            for (CompletableFuture<HttpResponse<String>> response : batch) {
+                check(expected(response.get(30, java.util.concurrent.TimeUnit.SECONDS), miss), "config-view warmup response", null);
+            }
+        }
     }
 
     private static boolean expected(final HttpResponse<String> response, final boolean miss) {
@@ -776,7 +830,11 @@ public final class DivideGatewayBenchmark {
     }
 
     private static String get(final int port, final String path) throws Exception {
-        return CLIENT.send(request(port, path), HttpResponse.BodyHandlers.ofString()).body();
+        HttpResponse<String> response = CLIENT.send(request(port, path), HttpResponse.BodyHandlers.ofString());
+        if (path.startsWith("/_bench/") && response.statusCode() != 200) {
+            throw new IllegalStateException(path + " returned HTTP " + response.statusCode());
+        }
+        return response.body();
     }
 
     private static void verify(final int gateway, final Path upstreamFile, final Path output) throws Exception {

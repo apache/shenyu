@@ -17,19 +17,27 @@ limitations under the License.
 
 # Config-view comparison (issue #8223)
 
-No measurements are included. This is a separate mode of the existing HTTP
-harness; `run.ps1` and its upstream/circuit-breaker scenarios are unchanged.
-The proposed change is opt-in frozen BaseDataCache views, enabled by Divide;
-this is not a gateway-wide immutable DTO migration.
+This mode of the Divide HTTP harness compares the gateway before and after
+Divide adopts frozen BaseDataCache views. See the [measured comparison](config-views-results.md)
+and [individual samples](config-views-results.csv). The upstream and circuit
+breaker scenarios in `run.ps1` remain separate.
 
 ## Prerequisites and invocation
 
-Windows PowerShell, JDK 17 (`JAVA_HOME`), installed gateway dependencies and the
-existing Divide `target/gateway-classpath.txt` are required. Compile the changed
-common/base/api/Divide classes separately first. The script rejects missing or
-older class files, puts those four local `target/classes` directories ahead of
-installed jars (then any available local loadbalancer/web/HTTP support outputs),
-and **never runs Maven or downloads dependencies**.
+Use JDK 17 with `JAVA_HOME` set, Git with the baseline commit available, and
+PowerShell 7 on Linux or Windows. From a clean checkout at the repository root,
+build the benchmark profile and generate the dependency classpath. On Windows
+use `./mvnw.cmd` for the two Maven commands.
+
+```bash
+./mvnw -B -ntp -Pdivide-gateway-benchmark -pl :shenyu-plugin-divide -am install -DskipTests -Dmaven.javadoc.skip=true -Djacoco.skip=true -Drat.skip=true
+./mvnw -B -ntp -Pdivide-gateway-benchmark -pl :shenyu-plugin-divide org.apache.maven.plugins:maven-dependency-plugin:3.1.1:build-classpath -Dmdep.outputFile=target/gateway-classpath.txt
+pwsh -NoProfile -File docs/benchmarks/divide-gateway/run-config-views.ps1 -Requests 3000 -Warmup 3000 -Rates 500
+```
+
+The runner checks for stale or missing classes, puts local build outputs ahead
+of installed jars, and runs without downloading dependencies. Additional modes
+from a PowerShell prompt include the following.
 
 ```powershell
 ./docs/benchmarks/divide-gateway/run-config-views.ps1 -CompileOnly
@@ -40,14 +48,19 @@ and **never runs Maven or downloads dependencies**.
 
 `-Repeats` is at least three. Baseline/change order alternates on successive
 repeats. Every sample gets a fresh gateway JVM; variants never run concurrently.
-Both use the same fixture, dependencies, 512 MiB fixed heap, eight active CPUs,
+Both use the same fixture, dependencies, 512 MiB fixed heap, four active CPUs by default,
 four server/client loops, 128 client concurrency, 2 ms upstream delay, 1024-byte
-body, retries disabled, and 100 warmup requests. Profile mode applies the same
+body and retries disabled. Every load generator warms the asynchronous client
+and gateway together in batches of up to 32 requests (`-Warmup` defaults to
+2,000). `-ActiveProcessors` sets the JVM processor count. Profile mode applies the same
 JFR profile to both variants; compare unprofiled results separately. Raw JSON,
 CSV, logs and optional JFR go only to Divide's `target/config-views-*` directory.
 JFR is local diagnostic material, not a sanitized artifact to publish blindly.
 
-Baseline `548bec1f9` exports exactly BaseData, ConditionData, PluginData,
+The baseline is the merged upstream parent `befaa1b92d09962125e179063a5478af4196e8ee`.
+It includes [generation-keyed matches](https://github.com/apache/shenyu/pull/9491)
+and the same plugin name lookup as the candidate. The runner exports exactly
+BaseData, ConditionData, PluginData,
 RuleData, SelectorData, BaseDataCache, MatchDataCache, AbstractShenyuPlugin and
 DividePlugin using `git show`, then compiles them as classpath overrides.
 It does not export DtoSnapshots or alter any baseline source. The harness is
@@ -70,16 +83,18 @@ All servers bind to loopback; there are no credentials or token fixtures.
   selector is held constant. Exactly one selector/rule matches the last route.
 - Matched and selector-no-match run without match caches. Cache-hit repeats the
   same matching URI after warmup with bounded 1024-entry caches and a 10-minute
-  TTL. Untimed validation also exercises rule-no-match. No-match expected
-  responses are 404s; CSV `upstream_successes` counts load requests only and is
-  explicitly zero for no-match. Untimed correctness and burst-visibility probes
-  still contact the upstream, even in no-match samples.
+  TTL. The last untimed matching probe must report positive selector and rule
+  hits through the production match observer. The observer is detached before
+  timing. Untimed validation also exercises rule misses. The runner checks the
+  upstream server's actual request counter against the expected number of
+  forwarded load requests (`upstream_successes`) plus one visibility probe for
+  burst samples. Thus `upstream_requests` must be zero or one on a 404 workload.
 - Each state runs both steady (`updates=0`) and burst (`-Burst`, default 32,
   capped at 128) cases. At the load midpoint a separate client task calls
   `/_bench/config-burst?count=N`. The single bounded control worker builds new
   same-ID rule DTOs, publishes through `BaseDataCache.cacheRuleData`, and calls
   `MatchDataCache.removeRuleData("divide")` after each update. No parsed handle
-  changes are needed: only the rule name/version changes.
+  changes are needed because only the rule name/version changes.
 - The first HTTP probe issued after the burst response must see the final
   version via real Divide matching, including the warm cached route. Another
   post-load probe checks it again. This tests **publication visibility**, not
@@ -88,7 +103,9 @@ All servers bind to loopback; there are no credentials or token fixtures.
 
 ## Metrics and limitations
 
-The existing load loop supplies allocation bytes, process CPU, GC count/time,
+The gateway reports allocation bytes, process CPU and GC count/time. Allocation
+is a delta across live threads at each endpoint and can miss exiting threads.
+The load generator records
 complete-body p95/p99 and scheduling-aware p95/p99. The latter includes time
 waiting for the intended send slot/concurrency permit. `successes` means exact
 expected status/body, not necessarily an upstream response. `sampled_peak_heap`
@@ -116,14 +133,6 @@ after draining load and the update task; latency elapsed time covers the load.
 Fixed-rate throughput is only observed throughput at that offered rate, **not
 capacity**. Use `-Rates` to sweep toward saturation and inspect errors plus
 scheduled latency/queueing; increase requests/duration and check client CPU as
-well. A 128-concurrency generator and 100-request warmup are limits, not proof of
-steady state. All child processes and HTTP controls have deadlines and owned
+well. Warmup length and the 128-request concurrency limit affect the observed
+rates and tails. All child processes and HTTP controls have deadlines and owned
 process cleanup. Increase `-TimeoutSeconds` for longer sweeps, not to hide hangs.
-
-Local validation is compilation/static inspection only. On this machine the
-current JDK's `Selector.open()` already fails with a loopback IOException, so
-HTTP correctness, cache-hit behavior, burst visibility, JFR and performance
-remain unverified. The expected gateway-classpath file was also absent at
-implementation time; compilation using available installed jars is not a
-substitute for a matching, reproducible gateway dependency classpath. No prior
-circuit-breaker CSV in this directory is evidence for config-view performance.
