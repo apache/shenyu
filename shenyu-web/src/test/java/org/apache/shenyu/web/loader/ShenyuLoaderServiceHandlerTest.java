@@ -18,7 +18,9 @@
 package org.apache.shenyu.web.loader;
 
 import net.bytebuddy.ByteBuddy;
+import net.bytebuddy.implementation.ExceptionMethod;
 import net.bytebuddy.implementation.FixedValue;
+import net.bytebuddy.implementation.Implementation;
 import net.bytebuddy.implementation.StubMethod;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.dto.PluginData;
@@ -167,13 +169,24 @@ public final class ShenyuLoaderServiceHandlerTest {
 
     @Test
     public void testFailedReplacementKeepsPreviousPluginAndLoadsNextJar() {
+        PluginJarParser.PluginJar empty = new PluginJarParser.PluginJar();
+        empty.setClazzMap(Map.of());
+        assertFailedReplacementIsIsolated(empty);
+    }
+
+    @Test
+    public void testLinkageErrorKeepsPreviousPluginAndLoadsNextJar() {
+        assertFailedReplacementIsIsolated(createJar("Previous", "ext-previous", ExceptionMethod.throwing(NoSuchFieldError.class, "MOTAN")));
+    }
+
+    private void assertFailedReplacementIsIsolated(final PluginJarParser.PluginJar broken) {
         ShenyuPluginClassLoaderHolder holder = ShenyuPluginClassLoaderHolder.getSingleton();
         PluginJarParser.PluginJar previous = createJar("Previous", "ext-previous");
-        PluginJarParser.PluginJar next = createJar("Next", "ext-next");
-        PluginJarParser.PluginJar broken = new PluginJarParser.PluginJar();
+        previous.setVersion("1.0");
         broken.setAbsolutePath(previous.getAbsolutePath());
         broken.setVersion("2.0");
-        broken.setClazzMap(Map.of());
+        PluginJarParser.PluginJar next = createJar("Next", "ext-next");
+        PluginJarParser.PluginJar late = createJar("Late", "ext-late");
         ApplicationContext original = SpringBeanUtils.getInstance().getApplicationContext();
         try (GenericApplicationContext context = new GenericApplicationContext();
                 MockedStatic<ShenyuExtPathPluginJarLoader> loader = mockStatic(ShenyuExtPathPluginJarLoader.class)) {
@@ -181,22 +194,31 @@ public final class ShenyuLoaderServiceHandlerTest {
             SpringBeanUtils.getInstance().setApplicationContext(context);
             ShenyuConfig config = new ShenyuConfig();
             config.getExtPlugin().setEnabled(false);
-            webHandler = new ShenyuWebHandler(List.of(), null, config);
+            // Sorting needs a second plugin to invoke the candidate's getOrder().
+            ShenyuPlugin builtIn = mock(ShenyuPlugin.class);
+            when(builtIn.named()).thenReturn("built-in");
+            webHandler = new ShenyuWebHandler(List.of(builtIn), null, config);
             service = new ShenyuLoaderService(webHandler, subscriber, config);
             ShenyuExtPathPluginJarLoader.ExtPluginLoadResult scan = mock(ShenyuExtPathPluginJarLoader.ExtPluginLoadResult.class);
-            when(scan.getPluginJars()).thenReturn(List.of(previous)).thenReturn(List.of(broken, next));
+            when(scan.getPluginJars()).thenReturn(List.of(previous)).thenReturn(List.of(broken, next)).thenReturn(List.of(broken, late));
             loader.when(() -> ShenyuExtPathPluginJarLoader.loadExtendPlugins(any(), any())).thenReturn(scan);
 
             service.loadExtOrUploadPlugins(null);
-            assertTrue(holder.hasPluginClassLoader(previous.getAbsolutePath(), "1.0"));
+            ShenyuPlugin originalPlugin = context.getBean(ShenyuPlugin.class);
             service.loadExtOrUploadPlugins(null);
-
             assertTrue(holder.hasPluginClassLoader(previous.getAbsolutePath(), "1.0"));
-            assertTrue(holder.hasPluginClassLoader(next.getAbsolutePath(), "1.0"));
-            assertEquals(List.of("ext-next", "ext-previous"), webHandler.getPlugins().stream().map(ShenyuPlugin::named).sorted().toList());
+            assertTrue(webHandler.getPlugins().contains(originalPlugin));
+            assertTrue(webHandler.getPlugins().stream().anyMatch(plugin -> "ext-next".equals(plugin.named())));
+            assertEquals(2, context.getBeansOfType(ShenyuPlugin.class).size());
+
+            service.loadExtOrUploadPlugins(null);
+            assertTrue(holder.hasPluginClassLoader(previous.getAbsolutePath(), "1.0"));
+            assertEquals(List.of("built-in", "ext-late", "ext-next", "ext-previous"), webHandler.getPlugins().stream().map(ShenyuPlugin::named).sorted().toList());
+            assertEquals(3, context.getBeansOfType(ShenyuPlugin.class).size());
         } finally {
             holder.removePluginClassLoader(previous.getAbsolutePath());
             holder.removePluginClassLoader(next.getAbsolutePath());
+            holder.removePluginClassLoader(late.getAbsolutePath());
             SpringBeanUtils.getInstance().setApplicationContext(original);
         }
     }
@@ -206,10 +228,14 @@ public final class ShenyuLoaderServiceHandlerTest {
     }
 
     private PluginJarParser.PluginJar createJar(final String prefix, final String pluginName) {
+        return createJar(prefix, pluginName, FixedValue.value(1));
+    }
+
+    private PluginJarParser.PluginJar createJar(final String prefix, final String pluginName, final Implementation order) {
         String pluginClass = "fixture.directory." + prefix + "Plugin";
         final byte[] pluginBytes = new ByteBuddy().subclass(Object.class).name(pluginClass).implement(ShenyuPlugin.class)
                 .method(named("named")).intercept(FixedValue.value(pluginName))
-                .method(named("getOrder")).intercept(FixedValue.value(1))
+                .method(named("getOrder")).intercept(order)
                 .method(named("execute")).intercept(StubMethod.INSTANCE).make().getBytes();
         String handlerClass = "fixture.directory." + prefix + "Handler";
         final byte[] handlerBytes = new ByteBuddy().subclass(Object.class).name(handlerClass).implement(PluginDataHandler.class)
@@ -217,7 +243,6 @@ public final class ShenyuLoaderServiceHandlerTest {
         PluginJarParser.PluginJar jar = new PluginJarParser.PluginJar();
         jar.setAbsolutePath(prefix);
         jar.setClazzMap(Map.of(pluginClass, pluginBytes, handlerClass, handlerBytes));
-        jar.setVersion("1.0");
         return jar;
     }
 

@@ -73,6 +73,16 @@ public final class ShenyuPluginClassLoaderHolder {
         String jarKey = Optional.ofNullable(pluginJar.getAbsolutePath()).orElse(pluginJar.getJarKey());
         ReentrantLock lock = pluginLocks.computeIfAbsent(jarKey, key -> new ReentrantLock());
         lock.lock();
+        try {
+            replaceUnderLock(jarKey, pluginJar, activation, deactivation);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void replaceUnderLock(final String jarKey, final PluginJarParser.PluginJar pluginJar,
+                                  final Consumer<ShenyuPluginClassLoader> activation,
+                                  final Consumer<ShenyuPluginClassLoader> deactivation) {
         ShenyuPluginClassLoader candidate = new ShenyuPluginClassLoader(pluginJar);
         ShenyuPluginClassLoader previous = pluginCache.get(jarKey);
         try {
@@ -82,20 +92,18 @@ public final class ShenyuPluginClassLoaderHolder {
                 previous.retire();
             }
             pluginCache.put(jarKey, candidate);
-        } catch (RuntimeException ex) {
+        } catch (RuntimeException | LinkageError ex) {
             try {
                 deactivation.accept(candidate);
                 if (Objects.nonNull(previous)) {
                     activation.accept(previous);
                 }
-            } catch (RuntimeException rollbackFailure) {
+            } catch (RuntimeException | LinkageError rollbackFailure) {
                 ex.addSuppressed(rollbackFailure);
             } finally {
                 candidate.close();
             }
             throw ex;
-        } finally {
-            lock.unlock();
         }
     }
 

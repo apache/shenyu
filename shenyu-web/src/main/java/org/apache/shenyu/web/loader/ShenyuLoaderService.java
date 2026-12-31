@@ -113,8 +113,8 @@ public class ShenyuLoaderService implements DisposableBean {
                     LOG.info("shenyu extPlugin find new {} to load", extPath.getAbsolutePath());
                     try {
                         singleton.replacePluginClassLoader(extPath, this::loadAndActivatePlugins, this::unloadPlugins);
-                    } catch (RuntimeException ex) {
-                        LOG.error("Failed to activate extension plugin jar {}", extPath.getAbsolutePath(), ex);
+                    } catch (RuntimeException | LinkageError ex) {
+                        LOG.error("Failed to load extension plugin jar {} version {}", extPath.getAbsolutePath(), extPath.getVersion(), ex);
                     }
                 }
             } else {
