@@ -41,6 +41,7 @@ import io.kubernetes.client.openapi.models.V1ServiceList;
 import io.kubernetes.client.util.generic.GenericKubernetesApi;
 import org.apache.commons.collections4.MapUtils;
 import org.apache.shenyu.common.config.NettyHttpProperties;
+import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.config.ssl.CertificateHosts;
 import org.apache.shenyu.common.config.ssl.CertificateActivation;
 import org.apache.shenyu.common.config.ssl.CertificateMaterial;
@@ -62,6 +63,7 @@ import org.apache.shenyu.plugin.base.cache.CommonDiscoveryUpstreamDataSubscriber
 import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
 import org.apache.shenyu.plugin.global.subsciber.MetaDataCacheSubscriber;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -92,6 +94,17 @@ import java.util.stream.Collectors;
 public class IngressControllerConfiguration {
 
     private static final String K8S_MOD = "k8s";
+
+    private final String gatewayNamespace;
+
+    public IngressControllerConfiguration() {
+        this(new ShenyuConfig());
+    }
+
+    @Autowired(required = false)
+    public IngressControllerConfiguration(final ShenyuConfig config) {
+        gatewayNamespace = config.getNamespace();
+    }
 
     /**
      * Controller Manager.
@@ -298,7 +311,7 @@ public class IngressControllerConfiguration {
                                                        final CommonDiscoveryUpstreamDataSubscriber discoveryUpstreamDataSubscriber,
                                                        final MetaDataCacheSubscriber metaDataSubscriber,
                                                        final MetaDataCacheSubscriber metaDataCacheSubscriber) {
-        return new ShenyuCacheRepository(pluginDataSubscriber, discoveryUpstreamDataSubscriber, metaDataSubscriber, metaDataCacheSubscriber);
+        return new ShenyuCacheRepository(pluginDataSubscriber, discoveryUpstreamDataSubscriber, metaDataSubscriber, metaDataCacheSubscriber, gatewayNamespace);
     }
 
     /**

@@ -49,6 +49,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -86,6 +87,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 public final class LocalPluginControllerTest {
+
+    private static final String GRPC_UPSTREAM_HANDLE = "[{\"upstreamUrl\":\"127.0.0.1:8089\",\"status\":true}]";
 
     private static final long UPSTREAM_TIMESTAMP = 1_700_000_000_000L;
 
@@ -332,6 +335,28 @@ public final class LocalPluginControllerTest {
     }
 
     @Test
+    void grpcDiscoveryUsesTheEffectiveSelectorNamespace() {
+        assertGrpcNamespace(" ", "local");
+        assertGrpcNamespace("explicit", "explicit");
+    }
+
+    private void assertGrpcNamespace(final String supplied, final String expected) {
+        ShenyuConfig config = new ShenyuConfig();
+        config.setNamespace("local");
+        PluginDataSubscriber changes = mock(PluginDataSubscriber.class);
+        DiscoveryUpstreamDataSubscriber discovery = mock(DiscoveryUpstreamDataSubscriber.class);
+        SelectorData selector = SelectorData.builder().id("grpc-id").pluginName("grpc").namespaceId(supplied)
+                .handle(GRPC_UPSTREAM_HANDLE).build();
+        new LocalPluginController(changes, discovery, config).saveSelector(selector).block();
+        ArgumentCaptor<DiscoverySyncData> captured = ArgumentCaptor.forClass(DiscoverySyncData.class);
+        InOrder order = Mockito.inOrder(changes, discovery);
+        order.verify(changes).onSelectorSubscribe(selector);
+        order.verify(discovery).onSubscribe(captured.capture());
+        assertThat(selector.getNamespaceId()).isEqualTo(expected);
+        assertThat(captured.getValue().getNamespaceId()).isEqualTo(expected);
+    }
+
+    @Test
     public void saveSelector() throws Exception {
         final String selectorPluginName = "testSaveSelector";
         final SelectorData selectorData = new SelectorData();
@@ -399,6 +424,46 @@ public final class LocalPluginControllerTest {
         ArgumentCaptor<DiscoverySyncData> captor = ArgumentCaptor.forClass(DiscoverySyncData.class);
         Mockito.verify(discoveryUpstreamDataSubscriber).onSubscribe(captor.capture());
         return captor.getValue().getUpstreamDataList().get(0);
+    }
+
+    @Test
+    void grpcSelectorAndRuleUsesGatewayNamespace() throws Exception {
+        SelectorRuleData request = new SelectorRuleData();
+        request.setPluginName("grpc");
+        request.setSelectorHandler(GRPC_UPSTREAM_HANDLE);
+        request.setRuleHandler("{}");
+        assertLocalGrpcCallbacks("selectorAndRule", request);
+    }
+
+    @Test
+    void grpcSelectorAndRulesUsesGatewayNamespace() throws Exception {
+        LocalPluginController.SelectorRulesData request = new LocalPluginController.SelectorRulesData();
+        request.setPluginName("grpc");
+        request.setSelectorHandler(GRPC_UPSTREAM_HANDLE);
+        LocalPluginController.RuleLocalData rule = new LocalPluginController.RuleLocalData();
+        rule.setRuleHandler("{}");
+        request.setRuleDataList(Collections.singletonList(rule));
+        assertLocalGrpcCallbacks("selectorAndRules", request);
+    }
+
+    private void assertLocalGrpcCallbacks(final String endpoint, final Object request) throws Exception {
+        ShenyuConfig config = new ShenyuConfig();
+        config.setNamespace("gateway-scope");
+        PluginDataSubscriber changes = mock(PluginDataSubscriber.class);
+        DiscoveryUpstreamDataSubscriber discovery = mock(DiscoveryUpstreamDataSubscriber.class);
+        MockMvcBuilders.standaloneSetup(new LocalPluginController(changes, discovery, config)).build()
+                .perform(MockMvcRequestBuilders.post("/shenyu/plugin/" + endpoint)
+                        .content(GsonUtils.getGson().toJson(request))
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk());
+        ArgumentCaptor<SelectorData> selector = ArgumentCaptor.forClass(SelectorData.class);
+        ArgumentCaptor<DiscoverySyncData> update = ArgumentCaptor.forClass(DiscoverySyncData.class);
+        InOrder order = Mockito.inOrder(changes, discovery);
+        order.verify(changes).onSelectorSubscribe(selector.capture());
+        order.verify(discovery).onSubscribe(update.capture());
+        assertThat(selector.getValue().getNamespaceId()).isEqualTo("gateway-scope");
+        assertThat(update.getValue().getNamespaceId()).isEqualTo("gateway-scope");
+        assertThat(update.getValue().getSelectorId()).isNotBlank().isEqualTo(selector.getValue().getId());
     }
 
     @Test

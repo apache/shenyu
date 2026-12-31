@@ -28,12 +28,16 @@ import io.grpc.netty.NettyChannelBuilder;
 import io.grpc.netty.NettyServerBuilder;
 import io.grpc.stub.ServerCalls;
 import org.apache.shenyu.common.dto.MetaData;
+import org.apache.shenyu.plugin.api.ShenyuPlugin;
+import org.apache.shenyu.plugin.base.lifecycle.ResourceRetirementSource.References;
 import org.apache.shenyu.plugin.grpc.client.ShenyuGrpcClient;
 import org.apache.shenyu.protocol.grpc.message.JsonMessage;
 import org.junit.jupiter.api.Test;
 
 import java.net.InetSocketAddress;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
@@ -230,6 +234,10 @@ class GrpcClientRegistryTest {
         assertSame(third, registry.get(SELECTOR));
     }
 
+    private Map<?, ?> observed(final GrpcRetirement source) {
+        return (Map<?, ?>) ((List<?>) source.snapshot(() -> false).get("generations")).get(0);
+    }
+
     @Test
     void testExpiryForceClosesAnEstablishedRpc() throws Exception {
         final String serviceName = "test.RetirementRegistry";
@@ -245,14 +253,20 @@ class GrpcClientRegistryTest {
             ManagedChannel channel = NettyChannelBuilder.forAddress(new InetSocketAddress("127.0.0.1", server.getPort())).usePlaintext().build();
             try {
                 ShenyuGrpcClient client = new ShenyuGrpcClient(channel);
+                References references = mock(References.class);
+                when(references.selectorRef("tenant", "grpc", SELECTOR)).thenReturn("ref");
+                GrpcRetirement source = new GrpcRetirement(references, clock::get);
+                source.bind(mock(ShenyuPlugin.class));
                 when(factory.apply(SELECTOR)).thenReturn(client);
-                registry.init(SELECTOR);
+                registry.init(SELECTOR, source.capture(SELECTOR, "tenant", null));
                 MetaData metadata = MetaData.builder().serviceName(serviceName).methodName(methodName).build();
                 CallOptions options = CallOptions.DEFAULT.withDeadlineAfter(20, TimeUnit.SECONDS);
                 final var call = client.call(metadata, options, null, MethodDescriptor.MethodType.UNARY);
                 started.get(5, TimeUnit.SECONDS);
                 registry.remove(SELECTOR);
                 assertEquals(1, client.activeCalls());
+                assertEquals(1, observed(source).get("activeCalls"));
+                assertEquals("RETIRING", observed(source).get("state"));
 
                 clock.set(GRACE.toNanos());
                 registry.reap();
@@ -261,6 +275,10 @@ class GrpcClientRegistryTest {
                 assertEquals(Status.Code.UNAVAILABLE, Status.fromThrowable(failure).getCode());
                 assertEquals(0, client.activeCalls());
                 assertTrue(channel.awaitTermination(5, TimeUnit.SECONDS));
+                registry.reap();
+                assertEquals("TERMINATED", observed(source).get("state"));
+                assertEquals(1, observed(source).get("forceAttempts"));
+                assertEquals(0, observed(source).get("activeCalls"));
             } finally {
                 channel.shutdownNow();
             }

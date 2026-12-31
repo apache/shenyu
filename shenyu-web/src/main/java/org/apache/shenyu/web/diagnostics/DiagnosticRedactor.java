@@ -52,6 +52,8 @@ public final class DiagnosticRedactor {
      */
     public static final String REDACTED = "******";
 
+    private static final int MAX_SELECTOR_HANDLE_CHARS = 65536;
+
     private static final String SHA_256 = "SHA-256";
 
     private static final Set<String> SECRET_KEY_TOKENS = Set.of(
@@ -138,6 +140,10 @@ public final class DiagnosticRedactor {
             result = result.substring(0, fragment);
         }
         return result;
+    }
+
+    String selectorHandleDigest(final String handle) {
+        return Objects.nonNull(handle) && handle.length() <= MAX_SELECTOR_HANDLE_CHARS ? digest(handle) : "";
     }
 
     /**

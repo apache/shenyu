@@ -64,7 +64,9 @@ public final class DiagnosticsConfigurationTest {
                     List<String> names = sections.stream()
                             .map(DiagnosticSection::getName)
                             .toList();
-                    assertEquals(List.of("runtime", "plugins", "config-digest", "divide-upstream-eligibility", "tls-certificates", "config-lifecycle"), names);
+                    assertEquals(List.of("runtime", "plugins", "config-digest", "divide-upstream-eligibility", "tls-certificates", "config-lifecycle", "resource-retirement"), names);
+                    String resources = new String(sections.get(names.indexOf("resource-retirement")).getContent(), StandardCharsets.UTF_8);
+                    assertEquals("UNSUPPORTED", JsonParser.parseString(resources).getAsJsonObject().get("coverage").getAsString());
                     String bootId = context.getBean(ConfigLifecycleEvidence.class).snapshot().get("diagnosticsBootId").toString();
                     String lifecycle = new String(sections.get(names.indexOf("config-lifecycle")).getContent(), StandardCharsets.UTF_8);
                     assertEquals(bootId, JsonParser.parseString(lifecycle).getAsJsonObject().get("diagnosticsBootId").getAsString());

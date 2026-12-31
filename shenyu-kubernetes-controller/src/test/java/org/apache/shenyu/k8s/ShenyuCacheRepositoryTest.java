@@ -38,6 +38,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 
 import java.lang.reflect.Field;
@@ -63,6 +64,27 @@ public final class ShenyuCacheRepositoryTest {
             + "\"upstreamUrl\":\"10.0.0.1:8189\",\"status\":true,\"timestamp\":" + UPSTREAM_TIMESTAMP + "}]";
 
     private final UpstreamCacheManager upstreamCacheManager = UpstreamCacheManager.getInstance();
+
+    @Test
+    void grpcDiscoveryPrecedesSelectorInTheSameNamespace() {
+        assertGrpcNamespace(null, new ShenyuConfig().getNamespace());
+        assertGrpcNamespace("explicit", "explicit");
+    }
+
+    private void assertGrpcNamespace(final String supplied, final String expected) {
+        CommonPluginDataSubscriber changes = Mockito.mock(CommonPluginDataSubscriber.class);
+        CommonDiscoveryUpstreamDataSubscriber discovery = Mockito.mock(CommonDiscoveryUpstreamDataSubscriber.class);
+        ShenyuCacheRepository repository = new ShenyuCacheRepository(changes, discovery,
+                Mockito.mock(MetaDataSubscriber.class), Mockito.mock(MetaDataCacheSubscriber.class));
+        SelectorData selector = SelectorData.builder().id(SELECTOR_ID).pluginName("grpc").namespaceId(supplied).handle(HANDLE_WITH_TIMESTAMP).build();
+        repository.saveOrUpdateSelectorData(selector);
+        ArgumentCaptor<DiscoverySyncData> captured = ArgumentCaptor.forClass(DiscoverySyncData.class);
+        InOrder order = Mockito.inOrder(discovery, changes);
+        order.verify(discovery).onSubscribe(captured.capture());
+        order.verify(changes).onSelectorSubscribe(selector);
+        Assertions.assertEquals(expected, captured.getValue().getNamespaceId());
+        Assertions.assertEquals(expected, selector.getNamespaceId());
+    }
 
     @AfterEach
     public void tearDown() {

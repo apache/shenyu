@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.grpc.cache;
 
 import com.google.common.util.concurrent.ThreadFactoryBuilder;
+import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.plugin.GrpcRegisterConfig;
 import org.apache.shenyu.plugin.grpc.client.GrpcClientBuilder;
 import org.apache.shenyu.plugin.grpc.client.ShenyuGrpcClient;
@@ -69,6 +70,27 @@ public final class GrpcClientCache {
         REGISTRY.init(selectorId);
     }
     
+    /**
+     * Publish a client with optional creation evidence.
+     *
+     * @param selectorId selector identifier
+     * @param binding verified callback fields
+     */
+    static void publish(final String selectorId, final GrpcRetirement.Binding binding) {
+        REGISTRY.init(selectorId, binding);
+    }
+
+    /**
+     * Read a client and check observation scope independently of admission.
+     *
+     * @param selector selected configuration
+     * @param source caller's diagnostic context
+     * @return current client
+     */
+    public static ShenyuGrpcClient getGrpcClient(final SelectorData selector, final GrpcRetirement source) {
+        return REGISTRY.get(selector.getId(), source, selector.getNamespaceId());
+    }
+
     /**
      * Get the client.
      *

@@ -45,6 +45,8 @@ public final class EffectiveConfigDigestCollector implements SectionCollector {
 
     private static final String NAME = "config-digest";
 
+    private final ResourceRetirementCollector retirement;
+
     private final DiagnosticRedactor redactor;
 
     /**
@@ -53,6 +55,11 @@ public final class EffectiveConfigDigestCollector implements SectionCollector {
      * @param redactor the shared redaction policy
      */
     public EffectiveConfigDigestCollector(final DiagnosticRedactor redactor) {
+        this(redactor, null);
+    }
+
+    EffectiveConfigDigestCollector(final DiagnosticRedactor redactor, final ResourceRetirementCollector retirement) {
+        this.retirement = retirement;
         this.redactor = redactor;
     }
 
@@ -71,10 +78,16 @@ public final class EffectiveConfigDigestCollector implements SectionCollector {
         BaseDataCache base = BaseDataCache.getInstance();
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("plugins", summarizePlugins(base.getPluginMap(), budget));
-        root.put("selectors", summarizeSelectors(base.getSelectorMap(), budget));
+        final long version = Objects.isNull(retirement) ? 0 : retirement.version();
+        List<Map<String, Object>> selectors = summarizeSelectors(base.getSelectorMap(), budget);
+        root.put("selectors", selectors);
         root.put("rules", summarizeRules(base.getRuleMap(), budget));
         root.put("metadataCount", MetaDataCache.getInstance().getMetaDataMap().size());
         String redacted = redactor.redactJson(GsonUtils.getInstance().toJson(root));
+        if (Objects.nonNull(retirement) && retirement.version() != version) {
+            retirement.stripReferences(selectors);
+            redacted = redactor.redactJson(GsonUtils.getInstance().toJson(root));
+        }
         return DiagnosticSection.ok(NAME, observedAt, elapsedMs(startNanos), redacted);
     }
 
@@ -103,7 +116,10 @@ public final class EffectiveConfigDigestCollector implements SectionCollector {
                 }
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("pluginName", entry.getKey());
-                item.put("handleDigest", redactor.digest(data.getHandle()));
+                item.put("handleDigest", redactor.selectorHandleDigest(data.getHandle()));
+                if (Objects.nonNull(retirement)) {
+                    retirement.identify(data, item);
+                }
                 item.put("conditionCount", size(data.getConditionList()));
                 list.add(item);
             }

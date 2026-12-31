@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.web.diagnostics;
 
+import com.google.gson.JsonParser;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Objects;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -80,6 +82,22 @@ public final class EffectiveConfigDigestCollectorTest {
         assertTrue(content.contains(redactor.digest(SELECTOR_HANDLE)));
         assertTrue(content.contains(redactor.digest(RULE_HANDLE)));
         assertTrue(content.contains(redactor.digest(PLUGIN_CONFIG)));
+    }
+
+    @Test
+    void selectorDigestsUseTheSameBoundAsCreationEvidence() {
+        ConfigLifecycleEvidence evidence = new ConfigLifecycleEvidence(redactor);
+        for (String handle : new String[] {null, "", "x".repeat(65535), "x".repeat(65536), "x".repeat(65537)}) {
+            String expected = Objects.nonNull(handle) && handle.length() > 65536 ? "" : redactor.digest(handle);
+            assertEquals(expected, evidence.handleDigest(handle));
+            BaseDataCache base = BaseDataCache.getInstance();
+            base.cleanSelectorData();
+            base.cacheSelectData(SelectorData.builder().id("s1").pluginName("grpc").handle(handle).enabled(true).build());
+            DiagnosticSection section = collector.collect(new DiagnosticBudget(2000L, 524288));
+            String content = new String(section.getContent(), StandardCharsets.UTF_8);
+            assertEquals(expected, JsonParser.parseString(content).getAsJsonObject()
+                    .getAsJsonArray("selectors").get(0).getAsJsonObject().get("handleDigest").getAsString());
+        }
     }
 
     private void cleanCaches() {

@@ -18,6 +18,8 @@
 package org.apache.shenyu.k8s.repository;
 
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.commons.lang3.StringUtils;
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.dto.MetaData;
@@ -62,6 +64,8 @@ public class ShenyuCacheRepository {
 
     private static final String EMPTY_HANDLE = "[]";
 
+    private final String gatewayNamespace;
+
     private final CommonPluginDataSubscriber subscriber;
 
     private final CommonDiscoveryUpstreamDataSubscriber discoveryUpstreamDataSubscriber;
@@ -77,6 +81,12 @@ public class ShenyuCacheRepository {
      */
     public ShenyuCacheRepository(final CommonPluginDataSubscriber subscriber, final CommonDiscoveryUpstreamDataSubscriber discoveryUpstreamDataSubscriber,
                                  final MetaDataSubscriber metaDataSubscriber, final MetaDataCacheSubscriber metaDataCacheSubscriber) {
+        this(subscriber, discoveryUpstreamDataSubscriber, metaDataSubscriber, metaDataCacheSubscriber, Constants.SYS_DEFAULT_NAMESPACE_ID);
+    }
+
+    public ShenyuCacheRepository(final CommonPluginDataSubscriber subscriber, final CommonDiscoveryUpstreamDataSubscriber discoveryUpstreamDataSubscriber,
+                                 final MetaDataSubscriber metaDataSubscriber, final MetaDataCacheSubscriber metaDataCacheSubscriber, final String gatewayNamespace) {
+        this.gatewayNamespace = gatewayNamespace;
         this.subscriber = subscriber;
         this.discoveryUpstreamDataSubscriber = discoveryUpstreamDataSubscriber;
         this.metaDataSubscriber = metaDataSubscriber;
@@ -129,6 +139,7 @@ public class ShenyuCacheRepository {
      * @param selectorData SelectorData
      */
     public void saveOrUpdateSelectorData(final SelectorData selectorData) {
+        applyGrpcNamespace(selectorData);
         if (isRuleHandleSelector(selectorData.getPluginName())) {
             if (selectorData.equals(findSelectorData(selectorData.getPluginName(), selectorData.getId()))) {
                 return;
@@ -177,6 +188,7 @@ public class ShenyuCacheRepository {
         SelectorData emptySelector = EMPTY_HANDLE.equals(selectorData.getHandle())
                 ? selectorData
                 : copySelectorWithHandle(selectorData, EMPTY_HANDLE);
+        applyGrpcNamespace(emptySelector);
         List<Upstream> cachedUpstreams = UpstreamCacheManager.getInstance().findUpstreamListBySelectorId(emptySelector.getId());
         SelectorData cachedSelector = findSelectorData(emptySelector.getPluginName(), emptySelector.getId());
         boolean selectorChanged = !emptySelector.equals(cachedSelector);
@@ -216,9 +228,16 @@ public class ShenyuCacheRepository {
                 .build();
     }
 
+    private void applyGrpcNamespace(final SelectorData selector) {
+        if (PluginEnum.GRPC.getName().equals(selector.getPluginName()) && StringUtils.isBlank(selector.getNamespaceId())) {
+            selector.setNamespaceId(gatewayNamespace);
+        }
+    }
+
     private static DiscoverySyncData buildDiscoverySyncData(final SelectorData selectorData,
                                                             final List<DiscoveryUpstreamData> upstreamDataList) {
         DiscoverySyncData discoverySyncData = new DiscoverySyncData();
+        discoverySyncData.setNamespaceId(selectorData.getNamespaceId());
         discoverySyncData.setSelectorName(selectorData.getName());
         discoverySyncData.setSelectorId(selectorData.getId());
         discoverySyncData.setPluginName(selectorData.getPluginName());

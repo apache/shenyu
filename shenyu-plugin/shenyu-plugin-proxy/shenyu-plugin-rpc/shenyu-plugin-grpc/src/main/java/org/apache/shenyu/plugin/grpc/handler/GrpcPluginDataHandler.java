@@ -29,6 +29,7 @@ import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.apache.shenyu.plugin.grpc.cache.ApplicationConfigCache;
 import org.apache.shenyu.plugin.grpc.cache.GrpcClientCache;
+import org.apache.shenyu.plugin.grpc.cache.GrpcRetirement;
 
 import java.util.Objects;
 
@@ -36,6 +37,16 @@ import java.util.Objects;
  * The type Grpc plugin data handler.
  */
 public class GrpcPluginDataHandler implements PluginDataHandler {
+
+    private final GrpcRetirement retirement;
+
+    public GrpcPluginDataHandler() {
+        this(null);
+    }
+
+    public GrpcPluginDataHandler(final GrpcRetirement retirement) {
+        this.retirement = retirement;
+    }
 
     @Override
     public void handlerPlugin(final PluginData pluginData) {
@@ -67,7 +78,11 @@ public class GrpcPluginDataHandler implements PluginDataHandler {
         if (!selectorData.getContinued()) {
             ApplicationConfigCache.getInstance().cacheRuleHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE), "{}");
         }
-        GrpcClientCache.initGrpcClient(selectorData.getId());
+        if (Objects.isNull(retirement)) {
+            GrpcClientCache.initGrpcClient(selectorData.getId());
+        } else {
+            retirement.initialize(selectorData);
+        }
     }
 
     @Override
