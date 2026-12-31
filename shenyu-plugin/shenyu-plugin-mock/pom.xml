@@ -49,4 +49,43 @@
         </dependency>
     </dependencies>
 
+    <profiles>
+        <profile>
+            <id>mock-json-compat-charset</id>
+            <activation>
+                <os>
+                    <name>Linux</name>
+                </os>
+                <property>
+                    <name>maven.test.skip</name>
+                    <value>!true</value>
+                </property>
+            </activation>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>mock-json-non-utf8</id>
+                                <phase>test</phase>
+                                <goals>
+                                    <goal>test</goal>
+                                </goals>
+                                <configuration>
+                                    <test>GeneratorFactoryTest#testJsonRequestBodyUsesUtf8</test>
+                                    <reportNameSuffix>mock-json-non-utf8</reportNameSuffix>
+                                    <argLine>@{argLine} -Dfile.encoding=US-ASCII</argLine>
+                                    <systemPropertyVariables>
+                                        <mock.requireNonUtf8>true</mock.requireNonUtf8>
+                                    </systemPropertyVariables>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>
