@@ -607,6 +607,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
         writeBatch(ConfigGroupEnum.SELECTOR, () -> BaseDataCache.getInstance().cleanSelectorData());
         recorder.cleared(ConfigGroupEnum.SELECTOR);
         MatchDataCache.getInstance().cleanSelectorData();
+        handlerMap.values().forEach(PluginDataHandler::onSelectorCacheCleared);
     }
     
     @Override

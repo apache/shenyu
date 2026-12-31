@@ -122,6 +122,16 @@ public final class WebSocketSessionRetirement implements AutoCloseable {
         update(new Route(namespace(selector.getNamespaceId()), selector.getId(), null), removed ? null : selector);
     }
 
+    void selectorsCleared() {
+        List<Session> active;
+        synchronized (this) {
+            // The plugin row survives a legacy selector clear. Its selectors and child rules must be replayed.
+            routes.keySet().removeIf(route -> Objects.nonNull(route.selectorId));
+            active = List.copyOf(sessions);
+        }
+        active.forEach(Session::expire);
+    }
+
     void ruleChanged(final RuleData rule, final boolean removed) {
         update(new Route(namespace(rule.getNamespaceId()), rule.getSelectorId(), rule.getId()), removed ? null : rule);
     }

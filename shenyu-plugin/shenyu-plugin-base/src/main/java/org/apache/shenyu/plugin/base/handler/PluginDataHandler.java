@@ -75,6 +75,13 @@ public interface PluginDataHandler {
      */
     default void removeSelector(SelectorData selectorData) {
     }
+
+    /**
+     * Release resources tied to selectors and their rules when a legacy full refresh
+     * clears both caches without delivering individual removal callbacks.
+     */
+    default void onSelectorCacheCleared() {
+    }
     
     /**
      * Handler rule.

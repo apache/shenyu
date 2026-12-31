@@ -92,6 +92,13 @@ public class WebSocketPluginDataHandler implements PluginDataHandler {
             retirement.selectorChanged(selectorData, true);
         }
     }
+
+    @Override
+    public void onSelectorCacheCleared() {
+        if (Objects.nonNull(retirement)) {
+            retirement.selectorsCleared();
+        }
+    }
     
     @Override
     public void handlerRule(final RuleData ruleData) {

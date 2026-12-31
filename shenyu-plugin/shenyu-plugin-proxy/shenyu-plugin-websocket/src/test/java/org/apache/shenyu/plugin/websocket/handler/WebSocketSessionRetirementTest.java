@@ -17,12 +17,16 @@
 
 package org.apache.shenyu.plugin.websocket.handler;
 
+import org.apache.shenyu.common.config.ShenyuConfig.RuleMatchCache;
+import org.apache.shenyu.common.config.ShenyuConfig.SelectorMatchCache;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.metrics.StreamRetirementMetrics;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
+import org.apache.shenyu.plugin.base.cache.BaseDataCache;
+import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.reactive.socket.CloseStatus;
@@ -59,6 +63,46 @@ class WebSocketSessionRetirementTest {
         policy.close();
         handler.removeRule(rule);
         handler.removeSelector(selector);
+    }
+
+    @Test
+    void legacySelectorClearWithdrawsBothRoutes() {
+        CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(List.of(handler), new SelectorMatchCache(), new RuleMatchCache());
+        selector.setPluginName(handler.pluginNamed());
+        selector.setSort(1);
+        rule.setPluginName(handler.pluginNamed());
+        SelectorData direct = SelectorData.builder().namespaceId("a").pluginName(handler.pluginNamed()).id("direct").sort(2).enabled(true).continued(false).build();
+        RuleData synthetic = RuleData.builder().selectorId("direct").id(Constants.DEFAULT_RULE).build();
+        publish(handler);
+        handler.handlerSelector(direct);
+        BaseDataCache cache = BaseDataCache.getInstance();
+        try {
+            cache.cacheSelectData(selector);
+            cache.cacheSelectData(direct);
+            cache.cacheRuleData(rule);
+            final Disposable matched = pending().subscribe();
+            final Disposable defaultRule = policy.track(direct, synthetic, session -> Mono.never(), Mono.empty()).subscribe();
+            assertEquals(2, policy.size());
+            // Legacy MYSELF clears selectors (and their child rules) before replaying either group.
+            subscriber.refreshSelectorDataAll();
+            subscriber.onSelectorRefresh(List.of());
+            subscriber.refreshRuleDataAll();
+            subscriber.onRuleRefresh(List.of());
+            assertTrue(matched.isDisposed());
+            assertTrue(defaultRule.isDisposed());
+            assertEquals(0, policy.size());
+            assertTrue(pending().subscribe().isDisposed());
+            handler.handlerSelector(selector);
+            assertTrue(pending().subscribe().isDisposed());
+            handler.handlerRule(rule);
+            Disposable restored = pending().subscribe();
+            assertFalse(restored.isDisposed());
+            restored.dispose();
+        } finally {
+            subscriber.destroy();
+            handler.removeSelector(direct);
+            cache.cleanSelectorData();
+        }
     }
 
     @Test
