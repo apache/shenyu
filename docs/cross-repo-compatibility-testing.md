@@ -88,13 +88,20 @@ From the checkout root, run:
 
 Use `shenyu.test.admin-url` and `shenyu.test.gateway-url` to set the loopback
 URLs if the server ports differ. Set `shenyu.test.mixed-http-port` and
-`shenyu.test.mixed-grpc-port` if the fixture ports are occupied. Run in a
-separate Surefire process to let the gRPC starter's shutdown hook release the
-listener. Stop the disposable gateway and Admin after collecting the logs.
+`shenyu.test.mixed-grpc-port` if the fixture ports are occupied. When running
+other tests alongside this fixture, use `-DreuseForks=false` to isolate the
+registration repository and let the gRPC shutdown hook release the listener.
+Stop the disposable gateway and Admin after collecting the logs.
 
-This lane covers simultaneous registration and live forwarding with the
-in-tree artifacts, local discovery and a single namespace. It does not certify
-published client coordinates, external registries or protocol shutdown isolation.
+With both listeners still running, the test takes the HTTP registration
+offline, waits for Divide to report no healthy upstream (`-119`), then checks
+the gRPC echo. It registers HTTP again, verifies both routes and takes gRPC
+offline. Once the gateway reports a missing gRPC client (`436`), the HTTP
+probe must still return `mixed-http-response`.
+
+This exercises explicit URI offline events with in-tree artifacts, local
+discovery and one namespace. JVM shutdown hooks, external registries and
+published client versions are outside this test's scope.
 
 ## In-tree mixed Spring MVC and WebSocket smoke test
 
