@@ -374,6 +374,90 @@ class AiPromptPluginTest {
     }
 
     @Test
+    void testChatInjectionPreservesDecimalPrecision() throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setPrepend("X");
+        config.setPreRole("system");
+        String body = "{\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"temperature\":0.1234567890123456789}";
+        JsonObject result = JsonParser.parseString(forwardThroughPlugin(config, "/v1/chat/completions", body))
+                .getAsJsonObject();
+        assertEquals(2, result.getAsJsonArray("messages").size());
+        JsonPrimitive temperature = result.getAsJsonPrimitive("temperature");
+        assertTrue(temperature.isNumber(), "temperature must remain a JSON number");
+        assertEquals("0.1234567890123456789", temperature.getAsString());
+    }
+
+    @Test
+    void testChatJsonLookingContentRemainsString() throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setPrepend("X");
+        config.setPreRole("system");
+        String jsonContent = "{\"orderId\":42}";
+        String body = "{\"model\":\"gpt-4\",\"messages\":[{\"role\":\"user\",\"content\":"
+                + new JsonPrimitive(jsonContent) + "},"
+                + "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":"
+                + new JsonPrimitive(jsonContent) + "}]}]}";
+
+        JsonObject result = JsonParser.parseString(forwardThroughPlugin(config, "/v1/chat/completions", body))
+                .getAsJsonObject();
+        JsonArray messages = result.getAsJsonArray("messages");
+        assertEquals(3, messages.size());
+        assertEquals("system", messages.get(0).getAsJsonObject().get("role").getAsString());
+        JsonObject userMessage = messages.get(1).getAsJsonObject();
+        assertTrue(userMessage.get("content").isJsonPrimitive()
+                && userMessage.get("content").getAsJsonPrimitive().isString(),
+                "a JSON-looking chat content must remain a string");
+        assertEquals(jsonContent, userMessage.get("content").getAsString());
+        JsonObject contentPart = messages.get(2).getAsJsonObject().getAsJsonArray("content").get(0).getAsJsonObject();
+        assertTrue(contentPart.get("text").isJsonPrimitive()
+                && contentPart.get("text").getAsJsonPrimitive().isString(),
+                "a JSON-looking multimodal text must remain a string");
+        assertEquals(jsonContent, contentPart.get("text").getAsString());
+    }
+
+    @Test
+    void testChatToolCallArgumentsRemainJsonString() throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setPrepend("X");
+        config.setPreRole("system");
+        String arguments = "{\"city\":\"Paris\"}";
+        String body = "{\"model\":\"gpt-4\",\"messages\":[{\"role\":\"assistant\",\"content\":null,"
+                + "\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\","
+                + "\"function\":{\"name\":\"lookup\",\"arguments\":" + new JsonPrimitive(arguments) + "}}]}]}";
+
+        JsonObject result = JsonParser.parseString(forwardThroughPlugin(config, "/v1/chat/completions", body))
+                .getAsJsonObject();
+        JsonObject assistant = result.getAsJsonArray("messages").get(1).getAsJsonObject();
+        assertTrue(assistant.has("content") && assistant.get("content").isJsonNull(),
+                "explicit null content must be preserved");
+        JsonObject function = assistant.getAsJsonArray("tool_calls").get(0).getAsJsonObject()
+                .getAsJsonObject("function");
+        assertTrue(function.get("arguments").isJsonPrimitive()
+                && function.get("arguments").getAsJsonPrimitive().isString(),
+                "tool_calls arguments must remain a JSON string");
+        assertEquals(arguments, function.get("arguments").getAsString());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{not json}", "{name}", "{}", "[1, 2]"})
+    void testChatJsonLookingStringsAreForwardedUnchanged(final String content) throws Exception {
+        AiPromptConfig config = new AiPromptConfig();
+        config.setPrepend("X");
+        config.setPreRole("system");
+        String body = "{\"model\":\"gpt-4\",\"messages\":[{\"role\":\"user\",\"content\":"
+                + new JsonPrimitive(content) + "}]}";
+
+        JsonObject result = JsonParser.parseString(forwardThroughPlugin(config, "/v1/chat/completions", body))
+                .getAsJsonObject();
+        JsonArray messages = result.getAsJsonArray("messages");
+        assertEquals(2, messages.size());
+        assertTrue(messages.get(1).getAsJsonObject().get("content").isJsonPrimitive()
+                && messages.get(1).getAsJsonObject().get("content").getAsJsonPrimitive().isString(),
+                "a JSON-looking chat content must remain a string");
+        assertEquals(content, messages.get(1).getAsJsonObject().get("content").getAsString());
+    }
+
+    @Test
     void testUnknownProtocolForwardsBodyUnchanged() throws Exception {
         AiPromptConfig config = new AiPromptConfig();
         config.setPrepend("X");
