@@ -132,9 +132,12 @@ public class MetaDataServiceImpl implements MetaDataService {
         final MetaDataDO before = metaDataMapper.selectById(metaDataDTO.getId());
         // authorized against the namespace the metadata is stored in, whichever namespace the request names
         namespacePermissionResolver.requirePermission(persistedNamespaceOf(before, MetaDataDO::getNamespaceId), UPDATE_PERMISSION);
-        // the update is checked and applied in the namespace of the request, so it must be the one the metadata is stored in
-        Assert.isTrue(Objects.isNull(before) || Objects.equals(before.getNamespaceId(), metaDataDTO.getNamespaceId()),
-                "Metadata does not belong to namespace: " + metaDataDTO.getNamespaceId());
+        if (Objects.isNull(before)) {
+            return AdminConstants.ID_NOT_EXIST;
+        }
+        if (!Objects.equals(before.getNamespaceId(), metaDataDTO.getNamespaceId())) {
+            return ShenyuResultMessage.METADATA_NAMESPACE_MISMATCH;
+        }
         return update(metaDataDTO, before);
     }
 
@@ -365,14 +368,14 @@ public class MetaDataServiceImpl implements MetaDataService {
         Assert.isNull(metaDataMapper.pathExistedExclude(metaDataDTO.getPath(), metaDataDTO.getNamespaceId(),
                 Collections.singletonList(metaDataDTO.getId())), AdminConstants.DATA_PATH_IS_EXIST);
         MetaDataDO metaDataDO = MetaDataTransfer.INSTANCE.mapToEntity(metaDataDTO);
-        Optional.ofNullable(before).ifPresent(e -> metaDataDTO.setEnabled(e.getEnabled()));
+        metaDataDTO.setEnabled(before.getEnabled());
         metaDataDO.setPathDesc(Optional.ofNullable(metaDataDO.getPathDesc()).orElse(""));
-        final List<MetaData> changedMetaData = new LinkedList<>();
         if (metaDataMapper.update(metaDataDO) > 0) {
+            final List<MetaData> changedMetaData = new LinkedList<>();
             publisher.onUpdated(metaDataDO, before);
             // the path-based config centers store each record under its path; when the
             // path changed the old node must be deleted or it keeps serving stale data
-            if (Objects.nonNull(before) && !Objects.equals(before.getPath(), metaDataDO.getPath())) {
+            if (!Objects.equals(before.getPath(), metaDataDO.getPath())) {
                 final MetaData removed = MetaDataTransfer.INSTANCE.mapToData(metaDataDTO);
                 removed.setId(before.getId());
                 removed.setPath(before.getPath());
@@ -394,13 +397,12 @@ public class MetaDataServiceImpl implements MetaDataService {
                     changedMetaData.add(MetaDataTransfer.INSTANCE.mapToData(update));
                 }
             }
-        }
 
-        // publish MetaData's update event, including sibling methods whose rpc_ext changed
-        if (!changedMetaData.isEmpty()) {
+            // publish MetaData's update event, including sibling methods whose rpc_ext changed
             eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.META_DATA, DataEventTypeEnum.UPDATE, changedMetaData));
+            return ShenyuResultMessage.UPDATE_SUCCESS;
         }
-        return ShenyuResultMessage.UPDATE_SUCCESS;
+        return ShenyuResultMessage.UPDATE_FAILED;
     }
 
 }

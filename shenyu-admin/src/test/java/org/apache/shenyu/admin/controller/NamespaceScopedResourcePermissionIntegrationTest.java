@@ -21,6 +21,8 @@ import com.jayway.jsonpath.JsonPath;
 import jakarta.annotation.Resource;
 import org.apache.shenyu.admin.AbstractSpringIntegrationTest;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
+import org.apache.shenyu.admin.utils.ShenyuResultMessage;
+import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.exception.CommonErrorCode;
 import org.apache.shiro.web.servlet.AbstractShiroFilter;
@@ -31,6 +33,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -302,10 +305,41 @@ public final class NamespaceScopedResourcePermissionIntegrationTest extends Abst
         assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, send(token, HttpMethod.GET, "/meta-data/" + metaDataOfB, ""));
         assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, send(token, HttpMethod.DELETE, "/meta-data/batchDeleted", batch(NAMESPACE_B, null, metaDataOfB)));
         // once authorized, an update naming another namespace is rejected
-        assertRejectedAfterAuthorization(send(token, HttpMethod.POST, "/meta-data/createOrUpdate", metaData(metaDataOfA, NAMESPACE_B, "/" + nextName())));
+        for (String namespace : new String[] {NAMESPACE_B, "unknown-namespace"}) {
+            assertMetaDataUpdateResult(token, metaData(metaDataOfA, namespace, "/" + nextName()),
+                    HttpStatus.BAD_REQUEST.value(), ShenyuResultMessage.METADATA_NAMESPACE_MISMATCH);
+        }
         assertEquals(pathOfA, jdbcTemplate.queryForObject("SELECT path FROM meta_data WHERE id = ?", String.class, metaDataOfA));
         assertMetaDataBatchOnlyTouchesTheRequestedNamespace(token);
         assertTrue(isEnabled("meta_data", metaDataOfB));
+    }
+
+    @Test
+    public void testMissingMetaDataIsDisclosedOnlyAfterAuthorization() throws Exception {
+        final String scoped = loginAsEditorInAAndReaderInB();
+        final String existing = createMetaData(NAMESPACE_B);
+        final String deleted = createMetaData(NAMESPACE_A);
+        assertEquals(1, jdbcTemplate.update("DELETE FROM meta_data WHERE id = ?", deleted));
+        final String path = "/" + nextName();
+        for (String id : new String[] {existing, deleted}) {
+            assertMetaDataUpdateResult(scoped, metaData(id, NAMESPACE_A, path),
+                    CommonErrorCode.TOKEN_NO_PERMISSION, ShenyuResultMessage.TOKEN_HAS_NO_PERMISSION);
+        }
+        final String user = createUser("global-editor");
+        bindGlobally(user, createRole("global-editor", "system:meta:edit"));
+        assertMetaDataUpdateResult(login(user), metaData(deleted, NAMESPACE_A, path),
+                CommonErrorCode.NOT_FOUND_EXCEPTION, AdminConstants.ID_NOT_EXIST);
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM meta_data WHERE path = ?", Integer.class, path));
+        assertFalse(exists("meta_data", deleted));
+    }
+
+    private void assertMetaDataUpdateResult(final String token, final String body, final int code, final String message) throws Exception {
+        mockMvc.perform(MockMvcRequestBuilders.post("/meta-data/createOrUpdate")
+                        .header(Constants.X_ACCESS_TOKEN, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(jsonPath("$.code").value(code))
+                .andExpect(jsonPath("$.message").value(message));
     }
 
     @ParameterizedTest
@@ -509,6 +543,9 @@ public final class NamespaceScopedResourcePermissionIntegrationTest extends Abst
         assertListIsPaged(token, "/meta-data/queryList?namespaceId=" + namespace, "meta_data", namespace);
         assertEquals(CommonErrorCode.SUCCESSFUL, send(token, HttpMethod.GET, "/meta-data/" + id, ""));
         assertEquals(CommonErrorCode.SUCCESSFUL, send(token, HttpMethod.POST, "/meta-data/createOrUpdate", metaData(id, namespace, path)));
+        final String updatedPath = "/" + nextName();
+        assertMetaDataUpdateResult(token, metaData(id, namespace, updatedPath), CommonErrorCode.SUCCESSFUL, ShenyuResultMessage.UPDATE_SUCCESS);
+        assertEquals(id, metaDataId(updatedPath));
         assertEquals(CommonErrorCode.SUCCESSFUL, send(token, HttpMethod.POST, "/meta-data/batchEnabled", batch(namespace, false, id)));
         assertFalse(isEnabled("meta_data", id));
         assertEquals(CommonErrorCode.SUCCESSFUL, send(token, HttpMethod.DELETE, "/meta-data/batchDeleted", batch(namespace, null, id)));

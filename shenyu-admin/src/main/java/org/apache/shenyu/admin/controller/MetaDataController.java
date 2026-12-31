@@ -33,7 +33,10 @@ import org.apache.shenyu.admin.model.vo.MetaDataVO;
 import org.apache.shenyu.admin.service.MetaDataService;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.admin.validation.annotation.Existed;
+import org.apache.shenyu.common.constant.AdminConstants;
+import org.apache.shenyu.common.exception.CommonErrorCode;
 import org.apache.shiro.authz.annotation.RequiresPermissions;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -113,7 +116,17 @@ public class MetaDataController {
      */
     @PostMapping("/createOrUpdate")
     public ShenyuAdminResult createOrUpdate(@Valid @RequestBody final MetaDataDTO metaDataDTO) {
-        return ShenyuAdminResult.success(metaDataService.createOrUpdate(metaDataDTO));
+        final String result = metaDataService.createOrUpdate(metaDataDTO);
+        if (ShenyuResultMessage.CREATE_SUCCESS.equals(result) || ShenyuResultMessage.UPDATE_SUCCESS.equals(result)) {
+            return ShenyuAdminResult.success(result);
+        }
+        if (AdminConstants.ID_NOT_EXIST.equals(result)) {
+            return ShenyuAdminResult.error(CommonErrorCode.NOT_FOUND_EXCEPTION, result);
+        }
+        if (ShenyuResultMessage.METADATA_NAMESPACE_MISMATCH.equals(result)) {
+            return ShenyuAdminResult.error(HttpStatus.BAD_REQUEST.value(), result);
+        }
+        return ShenyuAdminResult.error(result);
     }
 
     /**

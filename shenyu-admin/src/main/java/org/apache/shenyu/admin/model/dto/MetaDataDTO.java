@@ -17,20 +17,20 @@
 
 package org.apache.shenyu.admin.model.dto;
 
-import org.apache.shenyu.admin.mapper.MetaDataMapper;
-import org.apache.shenyu.admin.mapper.NamespaceMapper;
-import org.apache.shenyu.admin.validation.annotation.Existed;
+import org.apache.shenyu.admin.validation.annotation.ValidMetaDataWrite;
 
+import jakarta.validation.GroupSequence;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import java.io.Serializable;
 import java.util.Objects;
 
+@GroupSequence({MetaDataDTO.class, MetaDataDTO.WriteChecks.class})
+@ValidMetaDataWrite(groups = MetaDataDTO.WriteChecks.class)
 public class MetaDataDTO implements Serializable {
     
     private static final long serialVersionUID = 7476312364813536366L;
     
-    @Existed(provider = MetaDataMapper.class, nullOfIgnore = true, message = "meta data is not existed")
     private String id;
     
     /**
@@ -98,7 +98,6 @@ public class MetaDataDTO implements Serializable {
      * namespaceId.
      */
     @NotBlank
-    @Existed(message = "namespaceId is not existed", provider = NamespaceMapper.class)
     private String namespaceId;
     
     /**
@@ -361,5 +360,11 @@ public class MetaDataDTO implements Serializable {
     @Override
     public int hashCode() {
         return Objects.hash(id, appName, contextPath, path, ruleName, pathDesc, rpcType, serviceName, methodName, parameterTypes, rpcExt, enabled);
+    }
+
+    /**
+     * Run write checks only after all required fields pass validation.
+     */
+    interface WriteChecks {
     }
 }

@@ -315,6 +315,8 @@ public final class MetaDataServiceTest {
         assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, metaDataService.createOrUpdate(dto));
 
         verify(metaDataMapper, times(2)).update(any());
+        verify(publisher).onUpdated(any(), eq(current));
+        verify(publisher).onUpdated(any(), eq(staleSibling));
         ArgumentCaptor<DataChangedEvent> captor = ArgumentCaptor.forClass(DataChangedEvent.class);
         verify(eventPublisher).publishEvent(captor.capture());
         List<?> source = (List<?>) captor.getValue().getSource();
@@ -341,8 +343,9 @@ public final class MetaDataServiceTest {
         when(metaDataMapper.selectById("id1")).thenReturn(current);
         when(metaDataMapper.update(any())).thenReturn(0);
 
-        metaDataService.createOrUpdate(dto);
+        assertEquals(ShenyuResultMessage.UPDATE_FAILED, metaDataService.createOrUpdate(dto));
 
+        verify(metaDataMapper).selectById("id1");
         verify(metaDataMapper).update(any());
         verify(metaDataMapper, never()).findByServiceNameAndMethodAndNamespaceId(any(), any(), any());
         verifyNoInteractions(eventPublisher, publisher);
