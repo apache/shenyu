@@ -28,6 +28,7 @@ import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -70,6 +71,15 @@ public final class SnapshotOrderingTest {
     @ParameterizedTest
     @EnumSource(value = ConfigGroupEnum.class, names = {"RULE", "PLUGIN", "SELECTOR"})
     void testSerializesCallbacksWithinAGroupWithoutBlockingOtherGroups(final ConfigGroupEnum group) throws Exception {
+        verifySnapshotOrdering(group, null);
+    }
+
+    @Test
+    void legacyPluginDeliveryWaitsForScopedPluginApplicationWhileOtherGroupsProceed() throws Exception {
+        verifySnapshotOrdering(ConfigGroupEnum.PLUGIN, Constants.SYS_DEFAULT_NAMESPACE_ID);
+    }
+
+    private void verifySnapshotOrdering(final ConfigGroupEnum group, final String namespaceId) throws Exception {
         final PluginDataSubscriber subscriber = new PluginDataSubscriber() {
             @Override
             public void onSubscribe(final PluginData data) {
@@ -96,12 +106,18 @@ public final class SnapshotOrderingTest {
         // Keep a spare worker for the independent group while the first group callback is paused.
         final ExecutorService executor = Executors.newFixedThreadPool(3);
         try {
-            final Future<Boolean> first = executor.submit(() -> blockedRefresh.refresh(older));
+            final Future<Boolean> first = executor.submit(() -> deliver(blockedRefresh, older, namespaceId));
             assertTrue(applying.await(5, TimeUnit.SECONDS));
-            assertTrue(executor.submit(() -> independentRefresh.refresh(unrelated)).get(5, TimeUnit.SECONDS));
+            assertTrue(executor.submit(() -> {
+                // A factory delivery visits the plugin refresher even for a selector-only response.
+                if (blockedRefresh instanceof PluginDataRefresh plugins) {
+                    assertFalse(plugins.refresh(unrelated, namespaceId));
+                }
+                return independentRefresh.refresh(unrelated);
+            }).get(5, TimeUnit.SECONDS));
             final Future<Boolean> second = executor.submit(() -> {
                 started.countDown();
-                return blockedRefresh.refresh(newer);
+                return deliver(blockedRefresh, newer, null);
             });
             assertTrue(started.await(5, TimeUnit.SECONDS));
             assertThrows(TimeoutException.class, () -> second.get(500, TimeUnit.MILLISECONDS));
@@ -122,6 +138,10 @@ public final class SnapshotOrderingTest {
             executor.shutdownNow();
             assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
         }
+    }
+
+    private boolean deliver(final DataRefresh refresh, final JsonObject groups, final String namespaceId) {
+        return refresh instanceof PluginDataRefresh plugins ? plugins.refresh(groups, namespaceId) : refresh.refresh(groups);
     }
 
     private DataRefresh refresh(final ConfigGroupEnum group, final PluginDataSubscriber subscriber) {

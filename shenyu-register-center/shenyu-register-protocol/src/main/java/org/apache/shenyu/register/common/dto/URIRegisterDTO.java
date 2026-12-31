@@ -21,7 +21,10 @@ import org.apache.shenyu.register.common.enums.EventType;
 import org.apache.shenyu.register.common.type.DataType;
 import org.apache.shenyu.register.common.type.DataTypeParent;
 
+import java.util.Collections;
+import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
 
 /**
  * The type URI register dto.
@@ -43,6 +46,8 @@ public class URIRegisterDTO implements DataTypeParent {
     private EventType eventType;
 
     private String namespaceId;
+
+    private Map<String, String> readinessProbe;
 
     /**
      * instance info.
@@ -91,6 +96,7 @@ public class URIRegisterDTO implements DataTypeParent {
         port = builder.port;
         eventType = builder.eventType;
         namespaceId = builder.namespaceId;
+        setReadinessProbe(builder.readinessProbe);
         instanceInfo = builder.instanceInfo;
     }
 
@@ -264,6 +270,22 @@ public class URIRegisterDTO implements DataTypeParent {
     }
 
     /**
+     * Get the optional registered readiness capability.
+     * @return descriptor fields, or null when absent
+     */
+    public Map<String, String> getReadinessProbe() {
+        return readinessProbe;
+    }
+
+    /**
+     * Set the registration capability with deterministic field order for fenced replay.
+     * @param declaration descriptor fields or null to withdraw on registration
+     */
+    public void setReadinessProbe(final Map<String, String> declaration) {
+        readinessProbe = Objects.isNull(declaration) ? null : Collections.unmodifiableMap(new TreeMap<>(declaration));
+    }
+
+    /**
      * getInstanceInfo.
      *
      * @return String instance info
@@ -309,13 +331,14 @@ public class URIRegisterDTO implements DataTypeParent {
                 && Objects.equals(getPort(), that.getPort())
                 && getEventType() == that.getEventType()
                 && Objects.equals(getNamespaceId(), that.getNamespaceId())
-                && Objects.equals(getInstanceInfo(), that.getInstanceInfo());
+                && Objects.equals(getInstanceInfo(), that.getInstanceInfo())
+                && Objects.equals(getReadinessProbe(), that.getReadinessProbe());
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(getProtocol(), getAppName(), getContextPath(), getRpcType(), getHost(),
-                getPort(), getEventType(), getNamespaceId(), getInstanceInfo());
+                getPort(), getEventType(), getNamespaceId(), getInstanceInfo(), getReadinessProbe());
     }
 
     @Override
@@ -368,9 +391,21 @@ public class URIRegisterDTO implements DataTypeParent {
 
         private String namespaceId;
 
+        private Map<String, String> readinessProbe;
+
         private String instanceInfo;
 
         private Builder() {
+        }
+
+        /**
+         * Declare a readiness capability for this URI.
+         * @param declaration optional descriptor fields
+         * @return this builder
+         */
+        public Builder readinessProbe(final Map<String, String> declaration) {
+            readinessProbe = declaration;
+            return this;
         }
 
         /**

@@ -24,6 +24,7 @@ import org.apache.shenyu.admin.exception.ExceptionHandlers;
 import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
 import org.apache.shenyu.admin.model.vo.NamespaceVO;
 import org.apache.shenyu.admin.register.ShenyuClientServerRegisterPublisher;
+import org.apache.shenyu.admin.register.UriRegistrationValidator;
 import org.apache.shenyu.admin.service.MachineAccessPolicy;
 import org.apache.shenyu.admin.service.NamespaceService;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
@@ -46,6 +47,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseBody;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.Objects;
 
@@ -117,10 +119,17 @@ public class ShenyuClientHttpRegistryController {
     @PostMapping(RegistrationProtocol.URI_PATH)
     @ResponseBody
     public String registerURI(@RequestBody @Valid final URIRegisterDTO uriRegisterDTO) {
+        return publishUriEvent(uriRegisterDTO);
+    }
+
+    private String publishUriEvent(final URIRegisterDTO uriRegisterDTO) {
         if (Objects.isNull(uriRegisterDTO.getNamespaceId())) {
             uriRegisterDTO.setNamespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID);
         }
         machineAccessPolicy.requireRegister(uriRegisterDTO.getNamespaceId());
+        if (!UriRegistrationValidator.hasValidReadinessProbe(uriRegisterDTO)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid readiness capability");
+        }
         if (Objects.nonNull(registrationFencingGuard)) {
             registrationFencingGuard.assertLegacyUriWriteByAddress(uriRegisterDTO.getNamespaceId(), uriRegisterDTO.getHost(), uriRegisterDTO.getPort());
         }
@@ -187,15 +196,7 @@ public class ShenyuClientHttpRegistryController {
     @PostMapping(RegistrationProtocol.OFFLINE_PATH)
     @ResponseBody
     public String offline(@RequestBody @Valid final URIRegisterDTO offlineDTO) {
-        if (Objects.isNull(offlineDTO.getNamespaceId())) {
-            offlineDTO.setNamespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID);
-        }
-        machineAccessPolicy.requireRegister(offlineDTO.getNamespaceId());
-        if (Objects.nonNull(registrationFencingGuard)) {
-            registrationFencingGuard.assertLegacyUriWriteByAddress(offlineDTO.getNamespaceId(), offlineDTO.getHost(), offlineDTO.getPort());
-        }
-        publisher.publish(offlineDTO);
-        return RegistrationProtocol.SUCCESS;
+        return publishUriEvent(offlineDTO);
     }
 
     public void checkClientNamespaceExist(final String namespaceId) {

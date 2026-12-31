@@ -111,6 +111,25 @@ class RegistrationOpenApiTest {
     }
 
     @Test
+    void advertisesOnlySupportedReadinessCapabilitiesAtTheRegisteredOrigin() throws IOException {
+        final Schema uri = schema("#/components/schemas/Uri");
+        final ObjectNode instance = (ObjectNode) JSON.readTree(read("uri.json"));
+        instance.putNull("eventType").putNull("readinessProbe");
+        assertTrue(uri.validate(instance, OutputFormat.BOOLEAN));
+        final ObjectNode probe = instance.putObject("readinessProbe").put("type", "TCP");
+        assertTrue(uri.validate(instance, OutputFormat.BOOLEAN));
+        probe.put("host", "another-host");
+        assertFalse(uri.validate(instance, OutputFormat.BOOLEAN));
+        probe.remove("host");
+        probe.put("type", "HTTP").put("method", "HEAD").put("path", "/ready").put("expectedStatus", "204");
+        assertTrue(uri.validate(instance, OutputFormat.BOOLEAN));
+        probe.put("path", "/ready?query");
+        assertFalse(uri.validate(instance, OutputFormat.BOOLEAN));
+        probe.put("path", "/ready").put("credentialRef", "secret");
+        assertFalse(uri.validate(instance, OutputFormat.BOOLEAN));
+    }
+
+    @Test
     void rejectsIncompatiblePayloadsAndRetainsV1Additions() throws IOException {
         final Schema uri = schema("#/components/schemas/Uri");
         final ObjectNode instance = (ObjectNode) JSON.readTree(read("uri.json"));

@@ -200,7 +200,7 @@ public final class DataRefreshFactoryTest {
 
         assertTrue(dataRefreshFactory.executor(data));
 
-        verify(pluginDataSubscriber).refreshPluginDataAll();
+        verify(pluginDataSubscriber).refreshPluginDataAll(List.of(pluginData));
         verify(pluginDataSubscriber).onSubscribe(pluginData);
         assertEquals("md5-new", dataRefreshFactory.cacheConfigData(ConfigGroupEnum.PLUGIN).getMd5());
     }
@@ -214,9 +214,10 @@ public final class DataRefreshFactoryTest {
         PluginData row = PluginData.builder().name("divide").build();
         data.add("PLUGIN", GsonUtils.getGson().toJsonTree(new ConfigData<>("original", 2L, Collections.singletonList(row))));
         assertTrue(dataRefreshFactory.executor(data));
-        verify(other).refreshPluginDataAll();
+        verify(other).refreshPluginDataAll(List.of(row));
         verify(other).onSubscribe(row);
         verify(pluginDataSubscriber, never()).refreshPluginDataAll();
+        verify(pluginDataSubscriber, never()).refreshPluginDataAll(any());
         verify(pluginDataSubscriber, never()).onSubscribe(any());
     }
 
@@ -232,7 +233,7 @@ public final class DataRefreshFactoryTest {
 
         assertTrue(dataRefreshFactory.executor(data));
         assertFalse(dataRefreshFactory.executor(data));
-        verify(pluginDataSubscriber).refreshPluginDataAll();
+        verify(pluginDataSubscriber).refreshPluginDataAll(List.of(pluginData));
         verify(pluginDataSubscriber).onSubscribe(pluginData);
         verify(pluginDataSubscriber, never()).unSubscribe(any());
     }

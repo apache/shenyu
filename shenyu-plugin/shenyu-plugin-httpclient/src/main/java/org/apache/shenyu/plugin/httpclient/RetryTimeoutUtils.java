@@ -18,7 +18,12 @@
 
 package org.apache.shenyu.plugin.httpclient;
 
+import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import java.time.Duration;
+import java.util.Objects;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import java.util.concurrent.TimeoutException;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.springframework.web.server.ServerWebExchange;
@@ -30,6 +35,18 @@ import reactor.core.publisher.Mono;
 final class RetryTimeoutUtils {
 
     private RetryTimeoutUtils() {
+    }
+
+    static <T> Mono<T> checkCurrentReadiness(final Mono<T> response, final ServerWebExchange exchange) {
+        String selector = exchange.getAttribute(Constants.DIVIDE_SELECTOR_ID);
+        if (Objects.isNull(selector)) {
+            return response;
+        }
+        return Mono.defer(() -> {
+            String domain = exchange.getAttribute(Constants.HTTP_DOMAIN);
+            return UpstreamCacheManager.getInstance().allowsReadinessRetry(selector, domain) ? response
+                    : Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Upstream readiness is required"));
+        });
     }
 
     static <T> Mono<T> limitSequence(final Mono<T> response, final ServerWebExchange exchange, final Duration attemptTimeout,
