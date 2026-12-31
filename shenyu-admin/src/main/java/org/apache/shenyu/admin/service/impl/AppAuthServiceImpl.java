@@ -22,6 +22,9 @@ import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
+import com.github.pagehelper.Page;
+import com.github.pagehelper.PageHelper;
+import com.github.pagehelper.PageInfo;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 import org.apache.commons.collections4.CollectionUtils;
@@ -43,6 +46,7 @@ import org.apache.shenyu.admin.model.entity.AuthPathDO;
 import org.apache.shenyu.admin.model.entity.AppAuthRequestDO;
 import org.apache.shenyu.admin.model.entity.BaseDO;
 import org.apache.shenyu.admin.model.page.CommonPager;
+import org.apache.shenyu.admin.model.page.PageCondition;
 import org.apache.shenyu.admin.model.page.PageResultUtils;
 import org.apache.shenyu.admin.model.query.AppAuthQuery;
 import org.apache.shenyu.admin.model.result.ConfigImportResult;
@@ -136,9 +140,26 @@ public class AppAuthServiceImpl implements AppAuthService {
     }
 
     @Override
+    public PageInfo<AppAuthListVO> searchByPage(final PageCondition<AppAuthQuery> pageCondition) {
+        final AppAuthQuery condition = pageCondition.getCondition();
+        // PageHelper pages the first query, so finish the permission lookups before starting the page.
+        requireSearchPermission(condition);
+        try (Page<AppAuthDO> page = PageHelper.startPage(pageCondition.getPageNum(), pageCondition.getPageSize())) {
+            appAuthMapper.selectByCondition(condition);
+            return page.toPageInfo(AppAuthTransfer.INSTANCE::mapToListVO);
+        }
+    }
+
+    @Override
     public List<AppAuthListVO> searchByCondition(final AppAuthQuery condition) {
+        requireSearchPermission(condition);
         final List<AppAuthDO> appAuthDOS = appAuthMapper.selectByCondition(condition);
         return appAuthDOS.stream().map(AppAuthTransfer.INSTANCE::mapToListVO).toList();
+    }
+
+    private void requireSearchPermission(final AppAuthQuery condition) {
+        // The collection overload requires a global grant for a missing or blank namespace.
+        namespacePermissionResolver.requirePermission(Collections.singleton(condition.getNamespaceId()), LIST_PERMISSION);
     }
 
     @Override

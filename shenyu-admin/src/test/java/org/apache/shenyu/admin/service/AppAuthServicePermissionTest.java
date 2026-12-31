@@ -26,6 +26,7 @@ import org.apache.shenyu.admin.model.dto.AppAuthDTO;
 import org.apache.shenyu.admin.model.dto.AuthApplyDTO;
 import org.apache.shenyu.admin.model.dto.AuthPathWarpDTO;
 import org.apache.shenyu.admin.model.entity.AppAuthDO;
+import org.apache.shenyu.admin.model.page.PageCondition;
 import org.apache.shenyu.admin.model.page.PageParameter;
 import org.apache.shenyu.admin.model.query.AppAuthQuery;
 import org.apache.shenyu.admin.service.impl.AppAuthServiceImpl;
@@ -239,6 +240,9 @@ public final class AppAuthServicePermissionTest {
             () -> appAuthService.applyUpdate(apply(id, namespaceId)),
             () -> appAuthService.updateAppSecretByAppKey(keyOf(id), "secret"),
             () -> appAuthService.listByPage(query(namespaceId)),
+            () -> appAuthService.searchByCondition(query(namespaceId)),
+            () -> appAuthService.searchByPage(new PageCondition<>(1, 10, query(namespaceId))),
+            () -> appAuthService.searchByPageToPager(new PageCondition<>(1, 10, query(namespaceId))),
             () -> appAuthService.findById(id),
             () -> appAuthService.updateDetail(detail(id, namespaceId)),
             () -> appAuthService.detailPath(id),
@@ -256,6 +260,7 @@ public final class AppAuthServicePermissionTest {
         verify(appAuthMapper, never()).updateEnableBatch(anyList(), anyBoolean());
         verify(appAuthMapper, never()).batchUpdateAppAuth(anyList(), anyBoolean());
         verify(appAuthMapper, never()).selectByQuery(any());
+        verify(appAuthMapper, never()).selectByCondition(any());
         verifyNoInteractions(authParamMapper, authPathMapper, appAuthRequestMapper, eventPublisher);
     }
 

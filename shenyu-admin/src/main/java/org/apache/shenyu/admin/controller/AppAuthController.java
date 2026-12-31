@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.controller;
 
+import com.github.pagehelper.PageInfo;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.aspect.annotation.RestApi;
 import org.apache.shenyu.admin.mapper.AppAuthMapper;
@@ -28,8 +29,10 @@ import org.apache.shenyu.admin.model.dto.AuthPathWarpDTO;
 import org.apache.shenyu.admin.model.dto.BatchCommonDTO;
 import org.apache.shenyu.admin.model.dto.UpdateSkDTO;
 import org.apache.shenyu.admin.model.page.CommonPager;
+import org.apache.shenyu.admin.model.page.PageCondition;
 import org.apache.shenyu.admin.model.page.PageParameter;
 import org.apache.shenyu.admin.model.query.AppAuthQuery;
+import org.apache.shenyu.admin.model.result.AdminResult;
 import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
 import org.apache.shenyu.admin.model.vo.AppAuthListVO;
 import org.apache.shenyu.admin.service.AppAuthService;
@@ -211,6 +214,17 @@ public class AppAuthController implements PagedController<AppAuthQuery, AppAuthL
     @RequiresPermissions("system:authen:modify")
     public ShenyuAdminResult syncData() {
         return appAuthService.syncData();
+    }
+
+    // Declare both handlers on the @RestApi class so RestControllerAspect clears the visitor on each request.
+    @Override
+    public AdminResult<PageInfo<AppAuthListVO>> search(final PageCondition<AppAuthQuery> pageCondition) {
+        return PagedController.super.search(pageCondition);
+    }
+
+    @Override
+    public AdminResult<CommonPager<AppAuthListVO>> searchAdaptor(final PageCondition<AppAuthQuery> pageCondition) {
+        return PagedController.super.searchAdaptor(pageCondition);
     }
 
     @Override

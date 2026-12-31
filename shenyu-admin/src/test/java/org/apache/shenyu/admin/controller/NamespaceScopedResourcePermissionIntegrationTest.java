@@ -27,6 +27,9 @@ import org.apache.shiro.web.servlet.AbstractShiroFilter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -44,6 +47,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
 /**
  * The operations on the resources of a namespace that are authorized in the service against the namespace
@@ -302,6 +306,49 @@ public final class NamespaceScopedResourcePermissionIntegrationTest extends Abst
         assertEquals(pathOfA, jdbcTemplate.queryForObject("SELECT path FROM meta_data WHERE id = ?", String.class, metaDataOfA));
         assertMetaDataBatchOnlyTouchesTheRequestedNamespace(token);
         assertTrue(isEnabled("meta_data", metaDataOfB));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/appAuth/list/search", "/appAuth/list/search/adaptor"})
+    public void testAppAuthSearchRequiresListPermission(final String path) throws Exception {
+        final String token = loginAsEditorInAAndReaderInB();
+        createAppAuth(NAMESPACE_C);
+        final String body = "{\"pageNum\":1,\"pageSize\":1,\"condition\":%s}";
+        assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, send(token, HttpMethod.POST, path, body.formatted("{\"namespaceId\":\"" + NAMESPACE_C + "\"}")));
+
+        final String reader = createUser("global-reader");
+        bindGlobally(reader, createRole("global-list", "system:authen:list"));
+        final String globalToken = login(reader);
+        for (String condition : new String[] {"{}", "{\"namespaceId\":null}", "{\"namespaceId\":\"\"}", "{\"namespaceId\":\" \"}"}) {
+            assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, send(token, HttpMethod.POST, path, body.formatted(condition)));
+            assertEquals(CommonErrorCode.SUCCESSFUL, send(globalToken, HttpMethod.POST, path, body.formatted(condition)));
+        }
+        assertEquals(CommonErrorCode.SUCCESSFUL, send(adminToken, HttpMethod.POST, path, body.formatted("{}")));
+        // A request on the same thread must not inherit the previous administrator's permissions.
+        assertEquals(CommonErrorCode.TOKEN_NO_PERMISSION, send(token, HttpMethod.POST, path, body.formatted("{}")));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "/appAuth/list/search, $.data.list, $.data.pageNum, $.data.total",
+        "/appAuth/list/search/adaptor, $.data.dataList, $.data.page.currentPage, $.data.page.totalCount"
+    })
+    public void testAppAuthSearchPagesOnlyTheRequestedNamespace(final String path, final String list, final String page, final String total) throws Exception {
+        final String token = loginAsEditorInAAndReaderInB();
+        createAppAuth(NAMESPACE_B);
+        createAppAuth(NAMESPACE_B);
+        createAppAuth(NAMESPACE_C);
+
+        mockMvc.perform(MockMvcRequestBuilders.post(path)
+                        .header(Constants.X_ACCESS_TOKEN, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"pageNum\":2,\"pageSize\":1,\"condition\":{\"namespaceId\":\"" + NAMESPACE_B + "\"}}"))
+                .andExpect(jsonPath("$.code").value(CommonErrorCode.SUCCESSFUL))
+                .andExpect(jsonPath(page).value(2))
+                .andExpect(jsonPath(total).value(2))
+                .andExpect(jsonPath(list + ".length()").value(1))
+                .andExpect(jsonPath(list + "[0].namespaceId").value(NAMESPACE_B))
+                .andExpect(jsonPath(list + "[0].appSecret").doesNotExist());
     }
 
     @Test
