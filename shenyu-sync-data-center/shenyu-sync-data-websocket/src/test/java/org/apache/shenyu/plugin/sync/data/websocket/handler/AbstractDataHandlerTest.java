@@ -43,7 +43,7 @@ class AbstractDataHandlerTest {
     void testJsonNullRefreshClearsBeforeDeliveringEmptyBatch(final String event) {
         handler.handle("null", event);
         InOrder order = inOrder(subscriber);
-        order.verify(subscriber).refreshPluginDataAll();
+        order.verify(subscriber).refreshPluginDataAll(Collections.emptyList());
         order.verify(subscriber).onPluginRefresh(Collections.emptyList());
         order.verifyNoMoreInteractions();
     }
