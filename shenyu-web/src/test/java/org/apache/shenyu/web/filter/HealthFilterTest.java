@@ -32,6 +32,7 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -70,6 +71,14 @@ public final class HealthFilterTest {
         Mono<Boolean> healthCheck = healthFilter.doMatcher(MockServerWebExchange
                 .from(MockServerHttpRequest.post("http://localhost:8080/health_check")), webFilterChain);
         StepVerifier.create(healthCheck).expectNext(Boolean.TRUE).verifyComplete();
+
+        Mono<Boolean> exact = healthFilter.doMatcher(MockServerWebExchange
+                .from(MockServerHttpRequest.post("http://localhost:8080/actuator")), webFilterChain);
+        StepVerifier.create(exact).expectNext(Boolean.TRUE).verifyComplete();
+
+        Mono<Boolean> trailingSlash = healthFilter.doMatcher(MockServerWebExchange
+                .from(MockServerHttpRequest.post("http://localhost:8080/health_check/")), webFilterChain);
+        StepVerifier.create(trailingSlash).expectNext(Boolean.TRUE).verifyComplete();
     
         Mono<Boolean> readiness = healthFilter.doMatcher(MockServerWebExchange
                 .from(MockServerHttpRequest.post("http://localhost:8080/actuator/health/readiness")), webFilterChain);
@@ -84,6 +93,50 @@ public final class HealthFilterTest {
                         .post("http://localhost:8080/"));
         Mono<Boolean> filter = healthFilter.doMatcher(webExchange, webFilterChain);
         StepVerifier.create(filter).expectNext(Boolean.FALSE).verifyComplete();
+
+        for (String path : List.of("/actuator-orders", "/health_check_details", "/actuator2", "/health_checkx",
+                "/actuator;jsessionid=abc", "/health_check;v=1")) {
+            Mono<Boolean> similar = healthFilter.doMatcher(MockServerWebExchange
+                    .from(MockServerHttpRequest.post("http://localhost:8080" + path)), webFilterChain);
+            StepVerifier.create(similar).expectNext(Boolean.FALSE).verifyComplete();
+        }
+    }
+
+    @Test
+    public void testTrailingSlashAndRootConfiguration() {
+        DispatcherHandler dispatcherHandler = mock(DispatcherHandler.class);
+        when(dispatcherHandler.handle(any())).thenReturn(Mono.empty());
+        HealthFilter trailingSlashFilter = new HealthFilter(dispatcherHandler, List.of("/custom/"));
+        StepVerifier.create(trailingSlashFilter.doMatcher(MockServerWebExchange
+                .from(MockServerHttpRequest.post("http://localhost:8080/custom")), webFilterChain))
+                .expectNext(Boolean.TRUE).verifyComplete();
+        StepVerifier.create(trailingSlashFilter.doMatcher(MockServerWebExchange
+                .from(MockServerHttpRequest.post("http://localhost:8080/custom/health")), webFilterChain))
+                .expectNext(Boolean.TRUE).verifyComplete();
+        StepVerifier.create(trailingSlashFilter.doMatcher(MockServerWebExchange
+                .from(MockServerHttpRequest.post("http://localhost:8080/customized")), webFilterChain))
+                .expectNext(Boolean.FALSE).verifyComplete();
+        HealthFilter repeatedSlashFilter = new HealthFilter(dispatcherHandler, List.of("/custom//"));
+        StepVerifier.create(repeatedSlashFilter.doMatcher(MockServerWebExchange
+                .from(MockServerHttpRequest.post("http://localhost:8080/custom/")), webFilterChain))
+                .expectNext(Boolean.TRUE).verifyComplete();
+        StepVerifier.create(repeatedSlashFilter.doMatcher(MockServerWebExchange
+                .from(MockServerHttpRequest.post("http://localhost:8080/custom")), webFilterChain))
+                .expectNext(Boolean.TRUE).verifyComplete();
+        HealthFilter rootFilter = new HealthFilter(dispatcherHandler, List.of("/"));
+        StepVerifier.create(rootFilter.doMatcher(MockServerWebExchange
+                .from(MockServerHttpRequest.post("http://localhost:8080/anything")), webFilterChain))
+                .expectNext(Boolean.TRUE).verifyComplete();
+    }
+
+    @Test
+    public void testBlankAndNullEntriesMatchNothing() {
+        DispatcherHandler dispatcherHandler = mock(DispatcherHandler.class);
+        when(dispatcherHandler.handle(any())).thenReturn(Mono.empty());
+        HealthFilter blankFilter = new HealthFilter(dispatcherHandler, Arrays.asList("", "  ", null));
+        StepVerifier.create(blankFilter.doMatcher(MockServerWebExchange
+                .from(MockServerHttpRequest.post("http://localhost:8080/anything")), webFilterChain))
+                .expectNext(Boolean.FALSE).verifyComplete();
     }
 
 }
