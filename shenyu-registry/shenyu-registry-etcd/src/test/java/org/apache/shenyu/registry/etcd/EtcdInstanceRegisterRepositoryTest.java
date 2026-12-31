@@ -17,12 +17,14 @@
 
 package org.apache.shenyu.registry.etcd;
 
+import com.google.protobuf.ByteString;
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.Client;
 import io.etcd.jetcd.ClientBuilder;
 import io.etcd.jetcd.KeyValue;
 import io.etcd.jetcd.Lease;
 import io.etcd.jetcd.Watch;
+import io.etcd.jetcd.api.Event;
 import io.etcd.jetcd.lease.LeaseGrantResponse;
 import io.etcd.jetcd.watch.WatchEvent;
 import io.etcd.jetcd.watch.WatchResponse;
@@ -242,6 +244,50 @@ public final class EtcdInstanceRegisterRepositoryTest {
 
         captor.getValue().onNext(response);
         verify(listener).onEvent(node, value, ChangedEventListener.Event.ADDED);
+    }
+
+    @Test
+    public void testDeleteForwardsPreviousInstanceInsteadOfEmptyTombstone() {
+        ChangedEventListener listener = mock(ChangedEventListener.class);
+        Watch.Listener watchListener = captureOrdersWatch(listener);
+        String node = InstancePathConstants.buildInstanceParentPath("orders") + "/localhost:9195";
+        Event deleted = Event.newBuilder()
+                .setType(Event.EventType.DELETE)
+                .setKv(io.etcd.jetcd.api.KeyValue.newBuilder().setKey(ByteString.copyFromUtf8(node)))
+                .setPrevKv(io.etcd.jetcd.api.KeyValue.newBuilder()
+                        .setKey(ByteString.copyFromUtf8(node))
+                        .setValue(ByteString.copyFromUtf8("orders-data")))
+                .build();
+
+        watchListener.onNext(new WatchResponse(io.etcd.jetcd.api.WatchResponse.newBuilder().addEvents(deleted).build()));
+
+        verify(listener).onEvent(node, "orders-data", ChangedEventListener.Event.DELETED);
+    }
+
+    @Test
+    public void testDeleteWithoutPreviousKvRetainsEventValue() {
+        ChangedEventListener listener = mock(ChangedEventListener.class);
+        Watch.Listener watchListener = captureOrdersWatch(listener);
+        String node = InstancePathConstants.buildInstanceParentPath("orders") + "/localhost:9195";
+        Event deleted = Event.newBuilder()
+                .setType(Event.EventType.DELETE)
+                .setKv(io.etcd.jetcd.api.KeyValue.newBuilder()
+                        .setKey(ByteString.copyFromUtf8(node))
+                        .setValue(ByteString.copyFromUtf8("retained-value")))
+                .build();
+
+        watchListener.onNext(new WatchResponse(io.etcd.jetcd.api.WatchResponse.newBuilder().addEvents(deleted).build()));
+
+        verify(listener).onEvent(node, "retained-value", ChangedEventListener.Event.DELETED);
+    }
+
+    private Watch.Listener captureOrdersWatch(final ChangedEventListener listener) {
+        String prefix = InstancePathConstants.buildInstanceParentPath("orders") + "/";
+        when(etcdClient.watchKeyChanges(eq(prefix), any(Watch.Listener.class))).thenReturn(mock(Watch.Watcher.class));
+        repository.watchInstances("orders", listener);
+        ArgumentCaptor<Watch.Listener> captor = ArgumentCaptor.forClass(Watch.Listener.class);
+        verify(etcdClient).watchKeyChanges(eq(prefix), captor.capture());
+        return captor.getValue();
     }
 
     /**

@@ -18,11 +18,17 @@
 package org.apache.shenyu.admin.mapper;
 
 import org.apache.shenyu.admin.AbstractSpringIntegrationTest;
+import org.apache.shenyu.admin.discovery.DiscoveryDataChangedEventSyncListener;
+import org.apache.shenyu.admin.discovery.listener.DiscoveryDataChangedEvent;
+import org.apache.shenyu.admin.discovery.parse.CustomDiscoveryUpstreamParser;
 import org.apache.shenyu.admin.model.entity.DiscoveryUpstreamDO;
 import org.apache.shenyu.admin.transfer.DiscoveryTransfer;
+import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.UUIDUtils;
+import org.apache.shenyu.registry.api.entity.InstanceEntity;
+import org.apache.shenyu.registry.api.path.InstancePathConstants;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -118,6 +124,31 @@ class DiscoveryUpstreamMapperTest extends AbstractSpringIntegrationTest {
         discoveryUpstreamMapper.deleteByIds(Collections.singletonList(discoveryUpstreamDO.getId()));
         List<DiscoveryUpstreamDO> dos = discoveryUpstreamMapper.selectByIds(Collections.singletonList(discoveryUpstreamDO.getId()));
         assertEquals(0, dos.size());
+    }
+
+    @Test
+    void deleteRemovesThePersistedUpstreamForAnInstancePayload() {
+        InstanceEntity instance = new InstanceEntity("orders", "127.0.0.1", 8081);
+        DiscoveryUpstreamDO target = build();
+        target.setUpstreamUrl("127.0.0.1:8081");
+        assertEquals(1, discoveryUpstreamMapper.insert(target));
+        try {
+            DiscoverySyncData context = new DiscoverySyncData();
+            context.setSelectorId("orders-selector");
+            context.setDiscoveryHandlerId(target.getDiscoveryHandlerId());
+            context.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+            context.setPluginName("divide");
+            DiscoveryDataChangedEventSyncListener listener = new DiscoveryDataChangedEventSyncListener(
+                    event -> { }, discoveryUpstreamMapper, new CustomDiscoveryUpstreamParser(Collections.emptyMap()), context, "etcd", null);
+            String node = InstancePathConstants.buildRealNode(InstancePathConstants.buildInstanceParentPath(instance.getAppName()), target.getUpstreamUrl());
+            listener.onChange(new DiscoveryDataChangedEvent(node, GsonUtils.getInstance().toJson(instance), DiscoveryDataChangedEvent.Event.DELETED));
+
+            assertNull(discoveryUpstreamMapper.selectByDiscoveryHandlerIdAndUrl(target.getDiscoveryHandlerId(), target.getUpstreamUrl()));
+            assertEquals(discoveryUpstreamDO.getId(), discoveryUpstreamMapper.selectByDiscoveryHandlerIdAndUrl(
+                    discoveryUpstreamDO.getDiscoveryHandlerId(), discoveryUpstreamDO.getUpstreamUrl()).getId());
+        } finally {
+            discoveryUpstreamMapper.deleteByIds(Collections.singletonList(target.getId()));
+        }
     }
 
     private DiscoveryUpstreamDO build() {
