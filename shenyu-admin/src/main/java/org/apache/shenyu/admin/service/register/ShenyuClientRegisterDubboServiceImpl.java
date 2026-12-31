@@ -18,12 +18,17 @@
 package org.apache.shenyu.admin.service.register;
 
 import org.apache.commons.collections4.CollectionUtils;
+import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.model.entity.MetaDataDO;
 import org.apache.shenyu.admin.model.entity.SelectorDO;
 import org.apache.shenyu.admin.service.MetaDataService;
+import org.apache.shenyu.admin.service.SelectorService;
 import org.apache.shenyu.admin.utils.CommonUpstreamUtils;
+import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.impl.DubboRuleHandle;
 import org.apache.shenyu.common.dto.convert.selector.DubboUpstream;
+import org.apache.shenyu.common.enums.ConfigGroupEnum;
+import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
@@ -31,6 +36,7 @@ import org.apache.shenyu.register.common.dto.URIRegisterDTO;
 import org.apache.shenyu.register.common.enums.EventType;
 import org.springframework.stereotype.Service;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Collectors;
@@ -92,6 +98,25 @@ public class ShenyuClientRegisterDubboServiceImpl extends AbstractShenyuClientRe
             return null;
         }
         return GsonUtils.getInstance().toJson(CollectionUtils.isEmpty(existList) ? canAddList : existList);
+    }
+
+    @Override
+    protected void removeOfflineUpstreamsFromSelectorHandle(final SelectorDO selectorDO, final String selectorName,
+                                                            final String pluginName, final String namespaceId,
+                                                            final List<URIRegisterDTO> offlineList) {
+        List<DubboUpstream> needToRemove = buildDubboUpstreamList(offlineList);
+        List<DubboUpstream> existList = GsonUtils.getInstance().fromCurrentList(selectorDO.getHandle(), DubboUpstream.class);
+        if (CollectionUtils.isEmpty(existList)) {
+            return;
+        }
+        existList.removeIf(existing -> needToRemove.stream().anyMatch(removed -> sameUpstreamIdentity(existing, removed)));
+        final String handler = GsonUtils.getInstance().toJson(existList);
+        selectorDO.setHandle(handler);
+        SelectorService selectorService = getSelectorService();
+        SelectorData selectorData = selectorService.buildByNameAndPluginNameAndNamespaceId(selectorName, pluginName, namespaceId);
+        selectorData.setHandle(handler);
+        selectorService.updateSelectiveForRegistration(selectorDO);
+        getEventPublisher().publishEvent(new DataChangedEvent(ConfigGroupEnum.SELECTOR, DataEventTypeEnum.UPDATE, Collections.singletonList(selectorData)));
     }
 
     private List<DubboUpstream> buildDubboUpstreamList(final List<URIRegisterDTO> uriList) {

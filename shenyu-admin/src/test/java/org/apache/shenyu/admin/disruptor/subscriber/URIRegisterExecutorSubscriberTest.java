@@ -35,6 +35,7 @@ import org.mockito.quality.Strictness;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
     
@@ -44,6 +45,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
     
@@ -99,8 +101,10 @@ public class URIRegisterExecutorSubscriberTest {
         verify(service).registerURI(eq(selectorName), argThat(uris -> belongsToNamespace(uris, secondNamespace)), eq(secondNamespace));
         verify(service).heartbeat(eq(selectorName), argThat(uris -> belongsToNamespace(uris, firstNamespace)), eq(firstNamespace));
         verify(service).heartbeat(eq(selectorName), argThat(uris -> belongsToNamespace(uris, secondNamespace)), eq(secondNamespace));
-        verify(service).offline(eq(selectorName), argThat(uris -> belongsToNamespace(uris, firstNamespace)), eq(firstNamespace));
-        verify(service).offline(eq(selectorName), argThat(uris -> belongsToNamespace(uris, secondNamespace)), eq(secondNamespace));
+        verify(service).offline(eq(selectorName), argThat(uris -> belongsToNamespaceAndEvent(uris, firstNamespace, EventType.OFFLINE)), eq(firstNamespace));
+        verify(service).offline(eq(selectorName), argThat(uris -> belongsToNamespaceAndEvent(uris, secondNamespace, EventType.OFFLINE)), eq(secondNamespace));
+        verify(service).offline(eq(selectorName), argThat(uris -> belongsToNamespaceAndEvent(uris, firstNamespace, EventType.DELETED)), eq(firstNamespace));
+        verify(service).offline(eq(selectorName), argThat(uris -> belongsToNamespaceAndEvent(uris, secondNamespace, EventType.DELETED)), eq(secondNamespace));
         verify(service).draining(eq(selectorName), argThat(uris -> belongsToNamespace(uris, firstNamespace)), eq(firstNamespace));
         verify(service).draining(eq(selectorName), argThat(uris -> belongsToNamespace(uris, secondNamespace)), eq(secondNamespace));
         verify(service).notReady(eq(selectorName), argThat(uris -> belongsToNamespace(uris, firstNamespace)), eq(firstNamespace));
@@ -128,7 +132,26 @@ public class URIRegisterExecutorSubscriberTest {
         }
     }
 
+    @Test
+    public void testExecutorDispatchesDeletedToOffline() {
+        URIRegisterDTO deleted = URIRegisterDTO.builder().rpcType(RpcTypeEnum.HTTP.getName())
+                .contextPath("/test").namespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID)
+                .eventType(EventType.DELETED).build();
+        ShenyuClientRegisterService service = mock(ShenyuClientRegisterService.class);
+        when(shenyuClientRegisterService.get(RpcTypeEnum.HTTP.getName())).thenReturn(service);
+
+        uriRegisterExecutorSubscriber.executor(Collections.singletonList(deleted));
+
+        verify(service).offline(eq("/test"), argThat(uris -> belongsToNamespaceAndEvent(uris, Constants.SYS_DEFAULT_NAMESPACE_ID, EventType.DELETED)),
+                eq(Constants.SYS_DEFAULT_NAMESPACE_ID));
+        verify(service, never()).registerURI(any(), any(), any());
+    }
+
     private boolean belongsToNamespace(final List<URIRegisterDTO> uriList, final String namespaceId) {
         return uriList.size() == 1 && namespaceId.equals(uriList.get(0).getNamespaceId());
+    }
+
+    private boolean belongsToNamespaceAndEvent(final List<URIRegisterDTO> uriList, final String namespaceId, final EventType eventType) {
+        return belongsToNamespace(uriList, namespaceId) && eventType == uriList.get(0).getEventType();
     }
 }
