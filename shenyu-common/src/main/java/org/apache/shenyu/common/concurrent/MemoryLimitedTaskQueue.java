@@ -22,14 +22,16 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Memory-limited queue for {@link ShenyuThreadPoolExecutor}. Below the maximum
- * pool size, {@code offer} reserves a worker waiting in {@code take} or timed
- * {@code poll}. If queued tasks or pending handoffs cover all waiters, it returns
+ * pool size, {@code offer} queues work only for a worker waiting in {@code take}
+ * or timed {@code poll}. If queued tasks cover all waiters, it returns
  * {@code false} to let the executor start another worker. Fixed and full pools
  * queue tasks subject to the usual memory limit.
  */
 public class MemoryLimitedTaskQueue<R extends Runnable> extends MemoryLimitedLinkedBlockingQueue<Runnable> implements TaskQueue<Runnable> {
 
     private static final long serialVersionUID = -2635853580887179627L;
+
+    private final TaskQueueWaiters waiters = new TaskQueueWaiters(this, mutationMonitor());
 
     private EagerExecutorService executor;
 
@@ -53,20 +55,28 @@ public class MemoryLimitedTaskQueue<R extends Runnable> extends MemoryLimitedLin
 
     @Override
     public Runnable take() throws InterruptedException {
-        return ShenyuThreadPoolExecutor.awaitTask(getExecutor(), super::take);
+        return executor instanceof ShenyuThreadPoolExecutor pool && pool.canGrow() ? waiters.take() : super.take();
     }
 
     @Override
     public Runnable poll(final long timeout, final TimeUnit unit) throws InterruptedException {
-        return ShenyuThreadPoolExecutor.awaitTask(getExecutor(), () -> super.poll(timeout, unit));
+        return executor instanceof ShenyuThreadPoolExecutor pool && pool.canGrow() ? waiters.poll(timeout, unit) : super.poll(timeout, unit);
     }
 
     @Override
     public boolean offer(final Runnable runnable) {
-        if (getExecutor() instanceof ShenyuThreadPoolExecutor pool) {
-            return pool.offerTask(this, runnable);
+        if (!(executor instanceof ShenyuThreadPoolExecutor pool)) {
+            return TaskQueue.super.offer(runnable);
         }
-        return TaskQueue.super.offer(runnable);
+        if (!pool.needsIdleWorker()) {
+            return doOffer(runnable);
+        }
+        mutationMonitor().enter();
+        try {
+            return waiters.hasSpareWorker() && super.offer(runnable);
+        } finally {
+            mutationMonitor().leave();
+        }
     }
 
     @Override

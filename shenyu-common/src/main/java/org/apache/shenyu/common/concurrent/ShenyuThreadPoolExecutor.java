@@ -17,10 +17,6 @@
 
 package org.apache.shenyu.common.concurrent;
 
-import java.lang.ref.WeakReference;
-import java.util.ArrayDeque;
-import java.util.Deque;
-import java.util.Iterator;
 import java.util.Objects;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.RejectedExecutionHandler;
@@ -38,8 +34,6 @@ public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements Eage
 
     private final LongAdder rejectedCount = new LongAdder();
 
-    private final WorkerHandoffs handoffs = new WorkerHandoffs();
-
     public ShenyuThreadPoolExecutor(final int corePoolSize,
                                     final int maximumPoolSize,
                                     final long keepAliveTime,
@@ -54,47 +48,14 @@ public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements Eage
         workQueue.setExecutor(this);
     }
 
-    static Runnable awaitTask(final EagerExecutorService executor, final TaskWait wait) throws InterruptedException {
-        if (!(executor instanceof ShenyuThreadPoolExecutor pool) || pool.getMaximumPoolSize() <= pool.getCorePoolSize()) {
-            return wait.await();
-        }
-        pool.handoffs.beginWait();
-        Runnable task = null;
-        try {
-            task = wait.await();
-            return task;
-        } finally {
-            pool.handoffs.endWait(task);
-        }
+    boolean canGrow() {
+        return getMaximumPoolSize() > getCorePoolSize();
     }
 
-    boolean offerTask(final TaskQueue<Runnable> queue, final Runnable task) {
+    boolean needsIdleWorker() {
+        // Read the pool size before locking the queue. shutdownNow drains it while holding mainLock.
         final int maximum = getMaximumPoolSize();
-        if (maximum <= getCorePoolSize() || getPoolSize() >= maximum) {
-            return queue.doOffer(task);
-        }
-        // After dequeue, size() no longer sees the task but endWait has yet to retire the waiter.
-        if (!handoffs.reserve(task, queue.size())) {
-            return false;
-        }
-        boolean offered = false;
-        try {
-            offered = queue.doOffer(task);
-            return offered;
-        } finally {
-            if (!offered) {
-                handoffs.release(task);
-            }
-        }
-    }
-
-    @Override
-    public boolean remove(final Runnable task) {
-        if (!super.remove(task)) {
-            return false;
-        }
-        handoffs.release(task);
-        return true;
+        return maximum > getCorePoolSize() && getPoolSize() < maximum;
     }
 
     /**
@@ -155,68 +116,6 @@ public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements Eage
             return countingHandler.delegate;
         }
         return handler;
-    }
-
-    @FunctionalInterface
-    interface TaskWait {
-        Runnable await() throws InterruptedException;
-    }
-
-    /**
-     * The number of reservations is bounded by the pool's waiter count. A failed
-     * offer, pickup or successful executor removal releases one reservation by task
-     * identity. Repeated submissions of the same instance are interchangeable.
-     * Queue operations and callbacks run outside this monitor.
-     *
-     * <p>Direct queue removals (including purge, clear and drainTo) bypass remove.
-     * They and removals via an equal but distinct key can make an idle worker look
-     * busy until waits end. Weak references avoid retaining removed tasks.
-     */
-    private static final class WorkerHandoffs {
-
-        private final Deque<WeakReference<Runnable>> reserved = new ArrayDeque<>();
-
-        private int waiting;
-
-        synchronized void beginWait() {
-            waiting++;
-        }
-
-        synchronized boolean reserve(final Runnable task, final int queued) {
-            if (waiting <= Math.max(queued, reserved.size())) {
-                return false;
-            }
-            reserved.addLast(new WeakReference<>(task));
-            return true;
-        }
-
-        synchronized void endWait(final Runnable task) {
-            waiting--;
-            if (Objects.nonNull(task)) {
-                release(task);
-            }
-            if (reserved.size() > waiting) {
-                reserved.removeFirst();
-            }
-        }
-
-        synchronized void release(final Runnable task) {
-            if (reserved.isEmpty()) {
-                return;
-            }
-            if (reserved.getFirst().refersTo(task)) {
-                reserved.removeFirst();
-                return;
-            }
-            // Waits can finish out of dequeue order. Avoid calling user-defined equals under the monitor.
-            final Iterator<WeakReference<Runnable>> entries = reserved.iterator();
-            while (entries.hasNext()) {
-                if (entries.next().refersTo(task)) {
-                    entries.remove();
-                    return;
-                }
-            }
-        }
     }
 
     private static final class CountingRejectedExecutionHandler implements RejectedExecutionHandler {

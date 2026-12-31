@@ -70,6 +70,10 @@ public class MemoryLimitedLinkedBlockingQueue<E> extends LinkedBlockingQueue<E> 
         }
     }
 
+    final Monitor mutationMonitor() {
+        return mutations;
+    }
+
     /**
      * set the memory limit.
      *

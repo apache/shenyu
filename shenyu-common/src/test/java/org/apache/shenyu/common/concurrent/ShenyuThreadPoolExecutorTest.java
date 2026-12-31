@@ -17,20 +17,23 @@
 
 package org.apache.shenyu.common.concurrent;
 
+import com.google.common.util.concurrent.Monitor;
 import net.bytebuddy.agent.ByteBuddyAgent;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.lang.instrument.Instrumentation;
 import java.util.Objects;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import static org.awaitility.Awaitility.await;
@@ -125,69 +128,53 @@ public class ShenyuThreadPoolExecutorTest {
         ShenyuThreadPoolExecutor executor = getTestExecutor(queue);
         executor.setMaximumPoolSize(1);
         try {
-            Runnable task = () -> { };
-            ShenyuThreadPoolExecutor.awaitTask(executor, () -> {
-                // A wait entered while fixed must not become a spare slot when growth is enabled.
-                executor.setMaximumPoolSize(2);
-                assertFalse(queue.offer(task));
-                return null;
-            });
-            assertNull(queue.poll(0, TimeUnit.MILLISECONDS));
-            assertFalse(queue.offer(task));
-        } finally {
-            executor.shutdownNow();
-        }
-    }
-
-    @ParameterizedTest
-    @MethodSource("taskQueues")
-    public void testRemoveReleasesReservedWorker(final TaskQueue<Runnable> queue) throws Exception {
-        ShenyuThreadPoolExecutor executor = getTestExecutor(queue);
-        Runnable first = () -> { };
-        Runnable replacement = () -> { };
-        try {
-            // Hold the wait open so the worker cannot dequeue the task before remove.
-            assertSame(replacement, ShenyuThreadPoolExecutor.awaitTask(executor, () -> {
-                assertTrue(queue.offer(first));
-                assertTrue(executor.remove(first));
-                assertTrue(queue.offer(replacement));
-                return queue.poll();
-            }));
-        } finally {
-            executor.shutdownNow();
-        }
-    }
-
-    @ParameterizedTest
-    @MethodSource("taskQueues")
-    public void testRemoveDuringHandoffPreservesReservation(final TaskQueue<Runnable> queue) throws Exception {
-        ShenyuThreadPoolExecutor executor = getTestExecutor(queue);
-        Runnable reserved = () -> { };
-        Runnable unreserved = () -> { };
-        ShenyuThreadPoolExecutor.TaskWait wait = () -> {
-            assertTrue(queue.offer(reserved));
-            // Simulate a dequeue inside take(), before awaitTask has unregistered the worker.
-            final Runnable pickedUp = queue.poll();
-            assertSame(reserved, pickedUp);
-            assertFalse(executor.remove(reserved));
-            assertFalse(queue.offer(unreserved));
-
-            // At the limit execute queues the task without a reservation.
-            executor.setMaximumPoolSize(1);
-            executor.execute(unreserved);
+            Thread worker = executor.submit(Thread::currentThread).get(5, TimeUnit.SECONDS);
+            await().atMost(5, TimeUnit.SECONDS).until(() -> worker.getState() == Thread.State.WAITING);
+            // A wait entered while fixed must not become a spare slot when growth is enabled.
             executor.setMaximumPoolSize(2);
-            assertTrue(executor.remove(unreserved));
-            executor.execute(unreserved);
-            assertEquals(2, executor.getPoolSize());
-            return pickedUp;
-        };
-        try {
-            Future<Runnable> handoff = executor.submit(() -> ShenyuThreadPoolExecutor.awaitTask(executor, wait));
-            assertSame(reserved, handoff.get(5, TimeUnit.SECONDS));
+            assertFalse(queue.offer(() -> { }));
+            assertNull(queue.poll(0, TimeUnit.MILLISECONDS));
+            assertFalse(queue.offer(() -> { }));
+            assertEquals(1, executor.getPoolSize());
         } finally {
             executor.shutdownNow();
             assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
         }
+    }
+
+    @ParameterizedTest
+    @MethodSource("taskQueues")
+    public void testRemovalMakesWaitingWorkerAvailable(final TaskQueue<Runnable> queue) throws Exception {
+        ShenyuThreadPoolExecutor executor = getTestExecutor(queue);
+        Monitor monitor = monitorOf(queue);
+        Runnable first = () -> { };
+        CountDownLatch replacement = new CountDownLatch(1);
+        try {
+            Thread worker = executor.submit(Thread::currentThread).get(5, TimeUnit.SECONDS);
+            await().atMost(5, TimeUnit.SECONDS).until(() -> worker.getState() == Thread.State.WAITING);
+            // Hold the queue lock so the worker cannot take the task before removal.
+            monitor.enter();
+            try {
+                assertTrue(queue.offer(first));
+                assertFalse(queue.offer(first));
+                assertTrue(executor.remove(first));
+                assertTrue(queue.retryOffer(first, 0, TimeUnit.SECONDS));
+                assertFalse(queue.offer(first));
+                queue.clear();
+                assertTrue(queue.offer(replacement::countDown));
+            } finally {
+                monitor.leave();
+            }
+            assertTrue(replacement.await(5, TimeUnit.SECONDS));
+            assertEquals(1, executor.getLargestPoolSize());
+        } finally {
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    private static Monitor monitorOf(final TaskQueue<Runnable> queue) {
+        return queue instanceof MemorySafeTaskQueue<?> safe ? safe.mutationMonitor() : ((MemoryLimitedTaskQueue<?>) queue).mutationMonitor();
     }
 
     @Test
@@ -206,37 +193,118 @@ public class ShenyuThreadPoolExecutorTest {
         }
     }
 
-    @Test
-    public void testBurstDuringWorkerHandoff() throws Exception {
-        AtomicReference<Thread> worker = new AtomicReference<>();
-        CountDownLatch pickedUp = new CountDownLatch(1);
-        CountDownLatch release = new CountDownLatch(1);
-        TaskQueue<Runnable> queue = new MemorySafeTaskQueue<>(1) {
-            @Override
-            public Runnable take() throws InterruptedException {
-                worker.set(Thread.currentThread());
-                final Runnable task = super.take();
-                pickedUp.countDown();
-                release.await();
-                return task;
-            }
-        };
+    @ParameterizedTest
+    @MethodSource("gatedQueues")
+    public void testBurstDuringWorkerHandoff(final TaskQueue<Runnable> queue, final DequeueGate gate) throws Exception {
         ShenyuThreadPoolExecutor executor = getTestExecutor(queue);
         try {
-            assertTrue(executor.prestartCoreThread());
-            await().atMost(5, TimeUnit.SECONDS).until(() -> Objects.nonNull(worker.get()) && worker.get().getState() == Thread.State.WAITING);
-            final Future<?> first = executor.submit(() -> { });
-            assertTrue(pickedUp.await(5, TimeUnit.SECONDS));
-            assertEquals(1, executor.getPoolSize());
-            assertFalse(first.isDone());
-            executor.submit(() -> { }).get(5, TimeUnit.SECONDS);
-            release.countDown();
-            first.get(5, TimeUnit.SECONDS);
+            Thread worker = executor.submit(Thread::currentThread).get(5, TimeUnit.SECONDS);
+            await().atMost(5, TimeUnit.SECONDS).until(() -> worker.getState() == Thread.State.WAITING);
+            Future<?> first = executor.submit(gate::runTask);
+            assertTrue(gate.pickedUp.await(5, TimeUnit.SECONDS));
+            assertGrowsDuringHandoff(executor, queue, gate, first);
         } finally {
-            release.countDown();
-            executor.shutdownNow();
-            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+            gate.release(executor);
         }
+    }
+
+    @ParameterizedTest
+    @MethodSource("gatedQueues")
+    public void testGrowthAfterAtMaxDequeue(final TaskQueue<Runnable> queue, final DequeueGate gate) throws Exception {
+        ShenyuThreadPoolExecutor executor = getTestExecutor(queue);
+        try {
+            Thread worker = executor.submit(Thread::currentThread).get(5, TimeUnit.SECONDS);
+            await().atMost(5, TimeUnit.SECONDS).until(() -> worker.getState() == Thread.State.WAITING);
+            // Model the pool being full at insertion and having room again during pickup.
+            executor.setMaximumPoolSize(1);
+            Future<?> first = executor.submit(gate::runTask);
+            assertTrue(gate.pickedUp.await(5, TimeUnit.SECONDS));
+            executor.setMaximumPoolSize(2);
+            assertGrowsDuringHandoff(executor, queue, gate, first);
+        } finally {
+            gate.release(executor);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("gatedQueues")
+    public void testReplacementPicksUpTaskAfterLastWaiterTimesOut(final TaskQueue<Runnable> queue, final DequeueGate gate) throws Exception {
+        ShenyuThreadPoolExecutor executor = getTestExecutor(queue);
+        try {
+            executor.allowCoreThreadTimeOut(true);
+            executor.setKeepAliveTime(10, TimeUnit.MILLISECONDS);
+            assertTrue(executor.prestartCoreThread());
+            await().atMost(5, TimeUnit.SECONDS).until(() -> executor.getPoolSize() == 0);
+            assertFalse(queue.offer(() -> { }));
+            executor.setKeepAliveTime(60, TimeUnit.SECONDS);
+            FutureTask<Void> first = new FutureTask<>(gate::runTask);
+            assertTrue(queue.retryOffer(first, 0, TimeUnit.SECONDS));
+            assertTrue(executor.prestartCoreThread());
+            assertTrue(gate.pickedUp.await(5, TimeUnit.SECONDS));
+            assertGrowsDuringHandoff(executor, queue, gate, first);
+        } finally {
+            gate.release(executor);
+        }
+    }
+
+    @ParameterizedTest
+    @MethodSource("gatedQueues")
+    public void testRetryAndHandoffCoverBothWaiters(final TaskQueue<Runnable> queue, final DequeueGate gate) throws Exception {
+        ShenyuThreadPoolExecutor executor = new ShenyuThreadPoolExecutor(2, 3, 60, TimeUnit.SECONDS, queue,
+                ShenyuThreadFactory.create("Test", true), new ThreadPoolExecutor.AbortPolicy());
+        try {
+            Thread firstWorker = executor.submit(Thread::currentThread).get(5, TimeUnit.SECONDS);
+            Thread secondWorker = executor.submit(Thread::currentThread).get(5, TimeUnit.SECONDS);
+            await().atMost(5, TimeUnit.SECONDS).until(() -> firstWorker.getState() == Thread.State.WAITING
+                    && secondWorker.getState() == Thread.State.WAITING);
+            FutureTask<Void> first = new FutureTask<>(gate::runTask);
+            FutureTask<Void> retry = new FutureTask<>(gate::runTask);
+            Monitor monitor = monitorOf(queue);
+            monitor.enter();
+            try {
+                assertTrue(queue.offer(first));
+                assertTrue(queue.retryOffer(retry, 0, TimeUnit.SECONDS));
+            } finally {
+                monitor.leave();
+            }
+            assertTrue(gate.pickedUp.await(5, TimeUnit.SECONDS));
+            assertSame(retry, queue.peek());
+            assertGrowsDuringHandoff(executor, queue, gate, first);
+            retry.get(5, TimeUnit.SECONDS);
+        } finally {
+            gate.release(executor);
+        }
+    }
+
+    private void assertGrowsDuringHandoff(final ShenyuThreadPoolExecutor executor, final TaskQueue<Runnable> queue,
+                                         final DequeueGate gate, final Future<?> first) throws Exception {
+        assertEquals(executor.getCorePoolSize() - 1, queue.size());
+        assertEquals(executor.getCorePoolSize(), executor.getPoolSize());
+        CompletableFuture<Future<?>> next = CompletableFuture.supplyAsync(() -> executor.submit(() -> { }));
+        await().atMost(5, TimeUnit.SECONDS).until(() -> monitorOf(queue).hasQueuedThreads() || next.isDone());
+        gate.finishDequeue.countDown();
+        next.get(5, TimeUnit.SECONDS).get(5, TimeUnit.SECONDS);
+        assertEquals(executor.getMaximumPoolSize(), executor.getPoolSize());
+        assertFalse(executor.remove((Runnable) first));
+        assertFalse(first.isDone());
+        gate.finishTask.countDown();
+        first.get(5, TimeUnit.SECONDS);
+    }
+
+    private static Stream<Arguments> gatedQueues() {
+        DequeueGate safe = new DequeueGate();
+        DequeueGate limited = new DequeueGate();
+        return Stream.of(Arguments.of(new MemorySafeTaskQueue<>(1) {
+            @Override
+            public Runnable poll() {
+                return safe.afterDequeue(super.poll());
+            }
+        }, safe), Arguments.of(new MemoryLimitedTaskQueue<>(instrumentation) {
+            @Override
+            public Runnable poll() {
+                return limited.afterDequeue(super.poll());
+            }
+        }, limited));
     }
 
     @ParameterizedTest
@@ -278,4 +346,36 @@ public class ShenyuThreadPoolExecutorTest {
                 ShenyuThreadFactory.create("Test", true), new ThreadPoolExecutor.AbortPolicy());
     }
 
+    private static final class DequeueGate {
+
+        private final CountDownLatch pickedUp = new CountDownLatch(1);
+
+        private final CountDownLatch finishDequeue = new CountDownLatch(1);
+
+        private final CountDownLatch finishTask = new CountDownLatch(1);
+
+        private Runnable afterDequeue(final Runnable task) {
+            if (Objects.nonNull(task)) {
+                pickedUp.countDown();
+                try {
+                    finishDequeue.await();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            return task;
+        }
+
+        private Void runTask() throws InterruptedException {
+            finishTask.await();
+            return null;
+        }
+
+        private void release(final ShenyuThreadPoolExecutor executor) throws InterruptedException {
+            finishDequeue.countDown();
+            finishTask.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
 }
