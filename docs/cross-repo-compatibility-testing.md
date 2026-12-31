@@ -125,6 +125,27 @@ loopback URLs (defaults `http://127.0.0.1:19095` and `http://127.0.0.1:19195`).
 Set `shenyu.test.mixed-http-port` and `shenyu.test.mixed-websocket-port` to
 distinct free ports if needed. Stop both disposable processes after the run.
 
+## Mixed Spring MVC and gRPC registration in two namespaces
+
+Start a disposable H2 Admin from this checkout as described above. The test
+uses the seeded dashboard account to create two namespaces and associate the
+Divide, gRPC and contextPath plugins. It passes both generated namespace IDs
+to one instance of the Spring MVC and gRPC fixture through `shenyu.namespace`.
+
+```bash
+./mvnw -pl :shenyu-spring-boot-starter-client-grpc -am test \
+  -Dtest=MixedStarterNamespaceTest -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dshenyu.test.mixed-namespaces=true
+```
+
+The test polls Admin for up to 30 seconds. In each namespace it checks the
+metadata for `/mixed-http/ping` and `/mixed-grpc/echo`, then reads each
+selector's handle and local discovery upstream to verify the registered
+address and port. It uses the same `shenyu.test.admin-url` (loopback only),
+`shenyu.test.mixed-http-port` and `shenyu.test.mixed-grpc-port` settings as
+the gateway test. Run it in a separate Surefire process and discard the H2
+database afterwards. Gateway forwarding is covered by `MixedStarterGatewayTest`.
+
 ## Matrix and scheduling
 
 Resolve immutable client coordinates plus source ref and Admin/bootstrap image digest
