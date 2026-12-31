@@ -162,6 +162,36 @@ class AiUpstreamUsageTapTest {
         assertEquals(AiUsage.Status.INVALID, read(List.of(body), true, Map.of()).status());
     }
 
+    @Test
+    void bulkSseChunksMatchSingleByteSplitAndHandleCommentsAndEmptyFields() {
+        final String body = ": keepalive comment\r\n"
+                + "event: message\r\n"
+                + "data:\r\n"
+                + "data: {\"text\":\"秘密\",\r\n"
+                + "data: \"usage\":{\"prompt_tokens\":2,\"completion_tokens\":5,\"total_tokens\":7}}\r\n\r\n"
+                + "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\n"
+                + "data: [DONE]\n\n";
+        final byte[] all = body.getBytes(StandardCharsets.UTF_8);
+        final AiUsage bulk = read(List.of(all), true, Map.of());
+        final AiUsage split = read(body, true, Map.of());
+        assertEquals(split.status(), bulk.status());
+        assertEquals(2L, bulk.promptTokens());
+        assertEquals(5L, bulk.completionTokens());
+        assertEquals(7L, bulk.totalTokens());
+    }
+
+    @Test
+    void invalidUtf8InSseCommentInvalidatesUsage() {
+        final byte[] body = new byte[] {':', ' ', (byte) 0xc3, 0x28, '\n', '\n'};
+        assertEquals(AiUsage.Status.INVALID, read(List.of(body), true, Map.of()).status());
+    }
+
+    @Test
+    void bulkSseEventExceedingMaxBytesReportsLimitExceeded() {
+        final byte[] huge = ("data: " + "a".repeat(AiUpstreamUsageTap.MAX_BYTES) + "\n\n").getBytes(StandardCharsets.UTF_8);
+        assertEquals(AiUsage.Status.LIMIT_EXCEEDED, read(List.of(huge), true, Map.of()).status());
+    }
+
     private AiUsage read(final String body, final boolean streaming, final Map<String, List<String>> headers) {
         return read(body, streaming, headers, "openai-chat");
     }
