@@ -34,6 +34,7 @@ import org.apache.shenyu.plugin.api.utils.HttpToolDispatchGuard;
 import org.apache.shenyu.plugin.api.utils.TraceIdUtils;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.base.cache.PluginHandlerEvent;
+import org.apache.shenyu.plugin.base.revision.NamespaceRevisionRegistry;
 import org.apache.shenyu.plugin.base.utils.ResponseCachePolicy;
 import org.apache.shenyu.plugin.base.utils.SharedHttpRequestDeadline;
 import org.apache.shenyu.web.loader.ShenyuLoaderService;
@@ -66,6 +67,11 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
     private static final Logger LOG = LoggerFactory.getLogger(ShenyuWebHandler.class);
 
     /**
+     * Bounds how often a request re-reads the plugin snapshot when a class loader retires mid-acquisition.
+     */
+    private static final int LEASE_RETRY_ATTEMPTS = 8;
+
+    /**
      * Legacy enabled plugin chain snapshot kept synchronized with {@link #pluginCatalog}.
      */
     private volatile List<ShenyuPlugin> plugins;
@@ -83,6 +89,8 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
     private final Set<String> cacheBypassWarnings = ConcurrentHashMap.newKeySet();
 
     private Scheduler scheduler;
+
+    private NamespaceRevisionRegistry revisions = new NamespaceRevisionRegistry();
     
     /**
      * Instantiates a new shenyu web handler.
@@ -128,6 +136,14 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
                 this.scheduler = Schedulers.boundedElastic();
             }
         }
+    }
+
+    /**
+     * Attach the revision store shared with the configuration subscriber.
+     * @param revisions registry owned by this gateway application
+     */
+    public void setNamespaceRevisionRegistry(final NamespaceRevisionRegistry revisions) {
+        this.revisions = Objects.requireNonNull(revisions);
     }
 
     /**
@@ -193,9 +209,9 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
         if (ResponseCachePolicy.requiresOrigin(exchange.getRequest())) {
             exchange.getAttributes().put(ResponseCachePolicy.BYPASS_ATTRIBUTE, true);
         }
-        List<ShenyuPlugin> snapshot = plugins;
-        PluginExecutionLease lease = pluginCatalog.acquireExecutionLease(snapshot);
-        Mono<Void> execute = new DefaultShenyuPluginChain(snapshot, this::warnCacheBypassOnce, null).execute(exchange);
+        ExecutableSnapshot executable = acquireExecutableSnapshot();
+        Mono<Void> execute = revisions.execute(exchange,
+                () -> new DefaultShenyuPluginChain(executable.plugins(), this::warnCacheBypassOnce, null).execute(exchange));
         if (scheduled) {
             execute = execute.subscribeOn(scheduler);
         }
@@ -203,9 +219,29 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
             try {
                 after(exchange);
             } finally {
-                lease.close();
+                executable.lease().close();
             }
         });
+    }
+
+    /**
+     * Reads the current plugin snapshot and leases its class loaders as one logical operation,
+     * retrying with a fresh snapshot when a loader was retired between the two steps.
+     *
+     * @return a plugin snapshot pinned by its execution lease
+     */
+    private ExecutableSnapshot acquireExecutableSnapshot() {
+        IllegalStateException lastRetired = null;
+        for (int attempt = 0; attempt < LEASE_RETRY_ATTEMPTS; attempt++) {
+            List<ShenyuPlugin> candidate = plugins;
+            try {
+                return new ExecutableSnapshot(candidate, pluginCatalog.acquireExecutionLease(candidate));
+            } catch (IllegalStateException retiredLoader) {
+                lastRetired = retiredLoader;
+                LOG.debug("Retrying plugin execution lease for a retired class loader, attempt {}", attempt + 1);
+            }
+        }
+        throw lastRetired;
     }
 
     private void registerSseTracking(final ServerWebExchange exchange, final RequestMetricState state) {
@@ -491,6 +527,15 @@ public final class ShenyuWebHandler implements WebHandler, MeterBinder, Applicat
                 GatewayRuntimeMetrics.decrementSseStreams();
             }
         }
+    }
+
+    /**
+     * A plugin snapshot paired with the execution lease pinning its extension class loaders.
+     *
+     * @param plugins enabled plugins in chain order
+     * @param lease   execution lease to release when the request terminates
+     */
+    private record ExecutableSnapshot(List<ShenyuPlugin> plugins, PluginExecutionLease lease) {
     }
 
 }

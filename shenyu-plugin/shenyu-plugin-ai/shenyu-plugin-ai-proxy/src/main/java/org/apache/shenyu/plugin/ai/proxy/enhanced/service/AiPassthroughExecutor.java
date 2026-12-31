@@ -38,9 +38,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration.AiRetryS
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiTransportException;
 import org.springframework.core.io.buffer.DataBuffer;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
@@ -195,8 +193,7 @@ final class AiPassthroughExecutor {
     }
 
     private AiUpstreamResponse observeNative(final AiUpstreamResponse response, final String protocol, final AiRequestObservation.Attempt attempt) {
-        boolean streaming = response.getHeaders().entrySet().stream().filter(entry -> HttpHeaders.CONTENT_TYPE.equalsIgnoreCase(entry.getKey()))
-                .flatMap(entry -> entry.getValue().stream()).anyMatch(value -> MediaType.TEXT_EVENT_STREAM_VALUE.equalsIgnoreCase(value.split(";", 2)[0].trim()));
+        boolean streaming = response.isEventStream();
         attempt.response(response.getStatusCode(), streaming);
         AiUpstreamResponse observed = AiUpstreamBodyObserver.observe(response, attempt);
         if (response.getStatusCode() < HttpStatus.OK.value() || response.getStatusCode() >= HttpStatus.MULTIPLE_CHOICES.value()) {

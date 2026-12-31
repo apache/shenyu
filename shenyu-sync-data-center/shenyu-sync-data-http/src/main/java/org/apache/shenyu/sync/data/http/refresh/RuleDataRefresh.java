@@ -25,6 +25,7 @@ import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.InitialSyncApplication;
+import org.apache.shenyu.sync.data.api.ConfigLifecycleRecorder.Signal;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,6 +33,7 @@ import org.slf4j.LoggerFactory;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * The type Rule data refresh.
@@ -83,7 +85,12 @@ public class RuleDataRefresh extends AbstractDataRefresh<RuleData> {
     @Override
     protected boolean updateCacheIfNeed(final ConfigData<RuleData> result) {
         synchronized (applicationLock) {
-            if (applying || !shouldApply(result)) {
+            if (applying) {
+                DataRefreshFactory.observe(Signal.IN_FLIGHT, 0);
+                return false;
+            }
+            if (!shouldApply(result)) {
+                DataRefreshFactory.observe(Signal.UNCHANGED, 0);
                 return false;
             }
             // Even a rejected snapshot can already have changed some rows in the subscriber.
@@ -91,8 +98,9 @@ public class RuleDataRefresh extends AbstractDataRefresh<RuleData> {
             recoveryDelaySeconds = recoveryDelaySeconds > 0 && Objects.equals(attemptedDigest, result.getMd5())
                     ? Math.min(MAX_RETRY_SECONDS, recoveryDelaySeconds * 2) : INITIAL_RETRY_SECONDS;
             attemptedDigest = result.getMd5();
-            InitialSyncApplication.observe(() -> applySnapshot(result.getData()))
+            CompletableFuture<Void> completion = InitialSyncApplication.observe(() -> applySnapshot(result.getData()))
                     .whenComplete((ignored, failure) -> completeSnapshot(result, failure));
+            DataRefreshFactory.ruleApplication(completion);
             return recoveryDelaySeconds == 0;
         }
     }
@@ -142,7 +150,12 @@ public class RuleDataRefresh extends AbstractDataRefresh<RuleData> {
     @Override
     public Boolean refresh(final JsonObject data) {
         final JsonObject rules = convert(data);
-        return Objects.nonNull(rules) && updateCacheIfNeed(fromJson(rules));
+        if (Objects.isNull(rules)) {
+            return false;
+        }
+        ConfigData<RuleData> result = fromJson(rules);
+        DataRefreshFactory.decoded(rules, result.getLastModifyTime());
+        return updateCacheIfNeed(result);
     }
 
     @Override

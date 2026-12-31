@@ -25,6 +25,8 @@ import org.apache.shenyu.client.core.register.ShenyuClientRegisterRepositoryFact
 import org.apache.shenyu.client.core.register.extractor.RpcApiBeansExtractor;
 import org.apache.shenyu.client.core.register.registrar.MateDataApiRegistrarImpl;
 import org.apache.shenyu.client.core.register.registrar.UriApiRegistrarImplImpl;
+import org.apache.shenyu.client.springmvc.annotation.ShenyuSpringMvcClient;
+import org.apache.shenyu.client.springmvc.register.SpringMvcApiBeansExtractor;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.register.client.api.ShenyuClientRegisterRepository;
@@ -32,6 +34,7 @@ import org.apache.shenyu.register.common.dto.ApiDocRegisterDTO;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
 import org.apache.shenyu.register.common.dto.URIRegisterDTO;
 import org.apache.shenyu.springboot.starter.client.springmvc.ShenyuSpringMvcClientConfiguration;
+import org.apache.shenyu.springboot.starter.client.springmvc.ShenyuSpringMvcClientInfoRegisterConfiguration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -40,6 +43,8 @@ import org.mockito.MockedStatic;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.stereotype.Controller;
+import org.springframework.web.bind.annotation.RequestMapping;
 
 import java.util.List;
 
@@ -51,6 +56,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -167,9 +173,41 @@ class MixedStarterUriRegistrationTest {
                         "shenyu.client.websocket.props[host]=127.0.0.2", "shenyu.client.websocket.props[protocol]=wss://");
     }
 
+    @Test
+    void testExcludedMvcStarterDoesNotRegisterMvcExtractorInOptInMode() {
+        ShenyuClientRegisterEventPublisher publisher = mock(ShenyuClientRegisterEventPublisher.class);
+        try (MockedStatic<ShenyuClientRegisterEventPublisher> singleton = mockStatic(ShenyuClientRegisterEventPublisher.class);
+                MockedStatic<ShenyuClientRegisterRepositoryFactory> factory = mockStatic(ShenyuClientRegisterRepositoryFactory.class)) {
+            singleton.when(ShenyuClientRegisterEventPublisher::getInstance).thenReturn(publisher);
+            factory.when(() -> ShenyuClientRegisterRepositoryFactory.newInstance(any())).thenReturn(mock(ShenyuClientRegisterRepository.class));
+            new ApplicationContextRunner()
+                    .withUserConfiguration(ClientRegisterConfiguration.class)
+                    .withConfiguration(AutoConfigurations.of(ConfigurationPropertiesAutoConfiguration.class,
+                            ShenyuSpringWebSocketClientConfiguration.class, ShenyuSpringMvcClientInfoRegisterConfiguration.class))
+                    .withBean(DisabledMvcController.class)
+                    .withPropertyValues("shenyu.register.registerType=http", "shenyu.register.serverLists=http://localhost:9095",
+                            "shenyu.client.websocket.props[contextPath]=/websocket", "shenyu.client.websocket.props[appName]=websocket",
+                            "shenyu.client.websocket.props[host]=127.0.0.2", "shenyu.client.websocket.props[port]=8001")
+                    .run(context -> {
+                        assertThat(context).hasNotFailed().doesNotHaveBean(SpringMvcApiBeansExtractor.class);
+                        verify(publisher, never()).publishEvent(any());
+                    });
+        }
+    }
+
     private static ApiBean registrableBean(final RpcTypeEnum rpcType) {
         ApiBean bean = new ApiBean(rpcType.getName(), rpcType.getName(), new Object());
         bean.setStatus(ApiBean.Status.REGISTRABLE_BEAN);
         return bean;
+    }
+
+    @Controller
+    @RequestMapping("/orders")
+    static class DisabledMvcController {
+
+        @RequestMapping("/ping")
+        @ShenyuSpringMvcClient("/ping")
+        public void ping() {
+        }
     }
 }

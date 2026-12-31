@@ -66,7 +66,7 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
 
     private static final Logger LOG = LoggerFactory.getLogger(ManagedRemoteMcpCatalog.class);
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = RemoteMcpHttpSupport.JSON;
 
     private static final int CONFIG_SCHEDULER_THREAD_CAP = 1;
 
@@ -581,7 +581,8 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
             }
             List<RemoteCatalogLifecycle.Config> targets = new ArrayList<>();
             for (AgentGatewayAggregationConfig.Server server : config.servers()) {
-                RemoteServerBinding.Config reference = new RemoteServerBinding.Config(server.name(), server.endpoint(), server.credentialRef(), server.credentialVersion());
+                RemoteServerBinding.Config reference = new RemoteServerBinding.Config(server.name(), server.endpoint(), server.credentialRef(),
+                        server.credentialVersion(), server.remoteRequestBytes(), server.remoteResponseBytes());
                 RemoteServerBinding binding = RemoteServerBinding.resolve(reference, server.protocolProfile(), routes, credentials::resolve);
                 targets.add(binding.lifecycleConfig(routes.route(server.endpoint()), verificationTlsContext));
             }
@@ -766,7 +767,12 @@ public final class ManagedRemoteMcpCatalog implements AgentMcpRemoteCatalog, Aut
 
         @Override
         public Mono<ObjectNode> readResource(final String uri, final AgentMcpExecutionContext context) {
-            return directory.resources().read(uri, context.getAllowedResources())
+            return readResource(uri, context, () -> { });
+        }
+
+        @Override
+        public Mono<ObjectNode> readResource(final String uri, final AgentMcpExecutionContext context, final Runnable onAttempt) {
+            return directory.resources().read(uri, context.getAllowedResources(), onAttempt)
                     .contextWrite(value -> value.put(McpTransportContext.KEY, McpTransportContext.create(Map.of(DEADLINE_CONTEXT_KEY, context.getDeadline()))));
         }
 

@@ -73,7 +73,10 @@ public class ShenyuDiscoveryClient {
     public ServiceInstance getInstance(final String serviceId) {
         final List<Upstream> upstreams;
         if (Objects.isNull(registerRepository)) {
-            List<String> serverList = Arrays.asList(registerConfig.getServerLists().split(","));
+            List<String> serverList = Arrays.stream(Objects.toString(registerConfig.getServerLists(), "").split(","))
+                    .map(String::trim)
+                    .filter(address -> !address.isEmpty())
+                    .collect(Collectors.toList());
             if (serverList.isEmpty()) {
                 throw new ShenyuException("illegal param, serverLists configuration required if registerType equals local.");
             }
@@ -101,7 +104,9 @@ public class ShenyuDiscoveryClient {
         if (Objects.isNull(uri)) {
             throw new ShenyuException("Gateway address uri is not invalid.");
         }
-        return new DefaultServiceInstance(upstream.getUrl(), serviceId, uri.getHost(), uri.getPort(), HttpSchemeEnum.HTTPS.getScheme().equals(scheme));
+        // Feign sends the request over https if this flag is set, so the flag follows the scheme of the selected address.
+        // An address without a scheme gets the one of the property. If the property is blank too, the flag stays false.
+        return new DefaultServiceInstance(upstream.getUrl(), serviceId, uri.getHost(), uri.getPort(), HttpSchemeEnum.HTTPS.getScheme().equalsIgnoreCase(uri.getScheme()));
     }
 
 }

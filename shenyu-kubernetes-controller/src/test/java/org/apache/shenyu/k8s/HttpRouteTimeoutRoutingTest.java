@@ -20,6 +20,7 @@ package org.apache.shenyu.k8s;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import io.kubernetes.client.informer.cache.Cache;
+import io.kubernetes.client.informer.cache.Indexer;
 import io.kubernetes.client.informer.cache.Lister;
 import io.kubernetes.client.openapi.models.V1EndpointAddress;
 import io.kubernetes.client.openapi.models.V1EndpointSubsetBuilder;
@@ -46,6 +47,7 @@ import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.base.circuitbreaker.UpstreamCircuitBreaker;
 import org.apache.shenyu.plugin.divide.DividePlugin;
 import org.apache.shenyu.plugin.divide.handler.DividePluginDataHandler;
 import org.apache.shenyu.plugin.httpclient.AbstractHttpClientPlugin;
@@ -58,6 +60,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+
+import static org.mockito.Mockito.mock;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.http.server.reactive.ReactorHttpHandlerAdapter;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -303,6 +307,7 @@ public final class HttpRouteTimeoutRoutingTest {
             backend.disposeNow();
         }
         UpstreamCacheManager.getInstance().removeByKey(id);
+        UpstreamCircuitBreaker.getInstance().resetSelector(id);
         handler.removeRule(rule);
     }
 
@@ -311,6 +316,9 @@ public final class HttpRouteTimeoutRoutingTest {
     }
 
     private void configure(final String request, final String backend) {
+        // Since #8253, each failed retry attempt charges UpstreamCircuitBreaker (default threshold 3),
+        // so isolate each reconfigured timeout scenario from breaker state opened by the previous sub-case.
+        UpstreamCircuitBreaker.getInstance().resetSelector(id);
         JsonObject route = JsonParser.parseString("""
                 {"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"test","namespace":"ns"},
                  "spec":{"rules":[{"backendRefs":[{"name":"service","port":80}]}]}}
@@ -326,7 +334,7 @@ public final class HttpRouteTimeoutRoutingTest {
         Cache<V1Endpoints> endpoints = new Cache<>();
         endpoints.add(new V1EndpointsBuilder().withNewMetadata().withName("service").withNamespace("ns").endMetadata()
                 .withSubsets(new V1EndpointSubsetBuilder().withAddresses(new V1EndpointAddress().ip("127.0.0.1")).build()).build());
-        HttpRouteParser parser = new HttpRouteParser(new Lister<>(endpoints), new Lister<>(new Cache<>()), new Lister<>(new Cache<>()));
+        HttpRouteParser parser = new HttpRouteParser(new Lister<>(endpoints), new Lister<>(mock(Indexer.class)), new Lister<>(new Cache<>()), new Lister<>(new Cache<>()));
         rule.setHandle(parser.parse(new DynamicKubernetesObject(route), List.of()).getRouteConfigList().get(0).getRuleDataList().get(0).getHandle());
         handler.handlerRule(rule);
     }

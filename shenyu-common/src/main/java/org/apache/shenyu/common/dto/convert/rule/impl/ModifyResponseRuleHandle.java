@@ -30,6 +30,14 @@ import java.util.Set;
 public class ModifyResponseRuleHandle implements RuleHandle {
 
     /**
+     * The default bound for a response body buffered for rewriting, one megabyte.
+     * A body that exceeds the bound is rejected with 413 instead of being unmarshalled
+     * into a String. A rule lifts the bound explicitly with {@code 0}, which restores
+     * the unbounded pass-through behaviour of previous releases.
+     */
+    public static final long DEFAULT_MAX_BODY_SIZE = 1024L * 1024L;
+
+    /**
      * add header map.
      */
     private Map<String, String> addHeaders;
@@ -69,7 +77,13 @@ public class ModifyResponseRuleHandle implements RuleHandle {
      * remove body List.
      */
     private Set<String> removeBodyKeys;
-    
+
+    /**
+     * the maximum response body size in bytes that is buffered for rewriting.
+     * {@code 0} means no bound, see {@link #DEFAULT_MAX_BODY_SIZE}.
+     */
+    private long maxBodySize = DEFAULT_MAX_BODY_SIZE;
+
     /**
      * get addHeaders.
      *
@@ -214,6 +228,24 @@ public class ModifyResponseRuleHandle implements RuleHandle {
         this.removeBodyKeys = removeBodyKeys;
     }
 
+    /**
+     * get maxBodySize.
+     *
+     * @return maxBodySize
+     */
+    public long getMaxBodySize() {
+        return maxBodySize;
+    }
+
+    /**
+     * set maxBodySize.
+     *
+     * @param maxBodySize maxBodySize, {@code 0} lifts the bound
+     */
+    public void setMaxBodySize(final long maxBodySize) {
+        this.maxBodySize = maxBodySize;
+    }
+
     @Override
     public boolean equals(final Object o) {
         if (this == o) {
@@ -223,7 +255,7 @@ public class ModifyResponseRuleHandle implements RuleHandle {
             return false;
         }
         ModifyResponseRuleHandle that = (ModifyResponseRuleHandle) o;
-        return statusCode == that.statusCode && Objects.equals(addHeaders, that.addHeaders)
+        return statusCode == that.statusCode && maxBodySize == that.maxBodySize && Objects.equals(addHeaders, that.addHeaders)
                 && Objects.equals(setHeaders, that.setHeaders) && Objects.equals(replaceHeaderKeys, that.replaceHeaderKeys)
                 && Objects.equals(removeHeaderKeys, that.removeHeaderKeys) && Objects.equals(addBodyKeys, that.addBodyKeys)
                 && Objects.equals(replaceBodyKeys, that.replaceBodyKeys) && Objects.equals(removeBodyKeys, that.removeBodyKeys);
@@ -231,7 +263,7 @@ public class ModifyResponseRuleHandle implements RuleHandle {
 
     @Override
     public int hashCode() {
-        return Objects.hash(addHeaders, setHeaders, replaceHeaderKeys, removeHeaderKeys, statusCode, addBodyKeys, replaceBodyKeys, removeBodyKeys);
+        return Objects.hash(addHeaders, setHeaders, replaceHeaderKeys, removeHeaderKeys, statusCode, maxBodySize, addBodyKeys, replaceBodyKeys, removeBodyKeys);
     }
 
     @Override
@@ -247,6 +279,8 @@ public class ModifyResponseRuleHandle implements RuleHandle {
                 + removeHeaderKeys
                 + ", statusCode="
                 + statusCode
+                + ", maxBodySize="
+                + maxBodySize
                 + ", addBodyKeys="
                 + addBodyKeys
                 + ", replaceBodyKeys="

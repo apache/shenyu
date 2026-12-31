@@ -29,11 +29,18 @@ import org.springframework.web.util.UriUtils;
 import java.lang.annotation.Annotation;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * {@link PathVariable} parameter processor.
+ *
+ * <p>Supported values, also as the values of a map argument: {@link CharSequence}, {@link Number}, {@link Boolean},
+ * {@link Character}, {@link UUID} and enums. An enum is sent as {@link Enum#name()}, because Spring MVC looks it up by
+ * its name. Other types are rejected, as a map value they are skipped. This includes dates and times, whose text would
+ * depend on a format that the server has to know: pass them as a string.
  *
  * <p>Encoding contract for path variable values, the same rule as OpenFeign 13.6 {@code UriUtils.encodeInternal}:
  * <ul>
@@ -63,33 +70,49 @@ public class PathVariableParameterProcessor implements AnnotatedParameterProcess
     public boolean processArgument(final ShenyuRequest shenyuRequest, final Annotation annotation, final Object arg) {
         String name = StringUtils.defaultIfBlank(ANNOTATION.cast(annotation).value(), ANNOTATION.cast(annotation).name());
         RequestTemplate requestTemplate = shenyuRequest.getRequestTemplate();
-        checkState(arg instanceof String && StringUtils.isNotBlank(name) || arg instanceof Map,
-            "PathVariable Object class pls is String or Map<String, String> and PathVariable annotation value could not be empty when String class at the method %s.", requestTemplate.getMethod());
+        final String text = toText(arg);
+        checkState(Objects.nonNull(text) && StringUtils.isNotBlank(name) || arg instanceof Map,
+            "PathVariable must be a string, number, boolean, character, UUID or enum with a name, or a Map of such values at the method %s.", requestTemplate.getMethod());
 
-        if (arg instanceof String) {
+        if (Objects.nonNull(text)) {
             String varName = "{" + name + "}";
             String varNameRegex = "\\{" + name + "\\}";
             if (shenyuRequest.getUrl().contains(varName)) {
                 shenyuRequest.setUrl(RegExUtils.replaceAll(shenyuRequest.getUrl(), varNameRegex,
-                        Matcher.quoteReplacement(encodePathVariable(String.valueOf(arg)))));
+                        Matcher.quoteReplacement(encodePathVariable(text))));
             }
             return true;
         }
         String url = shenyuRequest.getUrl();
         for (Map.Entry<?, ?> entry : ((Map<?, ?>) arg).entrySet()) {
             final Object key = entry.getKey();
-            final Object value = entry.getValue();
-            if (key instanceof String && value instanceof String) {
+            final String value = toText(entry.getValue());
+            if (key instanceof String && Objects.nonNull(value)) {
                 String varName = "{" + key + "}";
                 String varNameRegex = "\\{" + key + "\\}";
                 if (url.contains(varName)) {
                     url = RegExUtils.replaceAll(url, varNameRegex,
-                            Matcher.quoteReplacement(encodePathVariable((String) value)));
+                            Matcher.quoteReplacement(encodePathVariable(value)));
                 }
             }
         }
         shenyuRequest.setUrl(url);
         return true;
+    }
+
+    /**
+     * Converts a value of a supported type to the text that Spring MVC converts back to the same value.
+     *
+     * @param value the argument or map value
+     * @return the text, or null if the type is not supported
+     */
+    private static String toText(final Object value) {
+        if (value instanceof Enum) {
+            return ((Enum<?>) value).name();
+        }
+        final boolean supported = value instanceof CharSequence || value instanceof Number || value instanceof Boolean
+                || value instanceof Character || value instanceof UUID;
+        return supported ? value.toString() : null;
     }
 
     private static String encodePathVariable(final String raw) {

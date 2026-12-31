@@ -125,6 +125,16 @@ class AiEvaluationSampleManagerTest {
     }
 
     @Test
+    void skipsTerminalEventsWithoutModelAttempts() {
+        route.setEnabled(true);
+        route.setSampleRate("1");
+        AgentRequestContext context = new AgentRequestContext("req-1", "ai", SELECTOR_ID, "rule-1");
+        manager.record(new AiTerminalEvent(context, AiCallOutcome.SUCCESS, 200, 5L, 0, AiUsage.UNKNOWN));
+        assertEquals(0, exporter.drainOnce());
+        assertTrue(exported.isEmpty());
+    }
+
+    @Test
     void zeroRateNeverSamples() {
         route.setEnabled(true);
         route.setSampleRate("0");

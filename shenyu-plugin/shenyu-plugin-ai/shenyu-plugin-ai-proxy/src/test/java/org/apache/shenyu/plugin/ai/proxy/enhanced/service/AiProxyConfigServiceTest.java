@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.service;
 
 import org.apache.shenyu.common.dto.convert.rule.AiProxyHandle;
 import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiProxyPluginHandler;
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -111,6 +113,32 @@ public class AiProxyConfigServiceTest {
         assertEquals("global-provider", result.getProvider());
         assertEquals("handle-model", result.getModel());
         assertEquals("handle-key", result.getApiKey());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "{}, openai-chat",
+        "{\"protocol\":null}, ''",
+        "{\"protocol\":\"\"}, ''",
+        "{\"protocol\":\" \"}, ' '",
+        "{\"protocol\":\"custom\"}, custom"
+    })
+    void selectorJsonDeterminesEffectiveProtocol(final String handle, final String expected) {
+        PluginData plugin = new PluginData();
+        plugin.setConfig("{\"protocol\":\"openai-responses\"}");
+        pluginHandler.handlerPlugin(plugin);
+        SelectorData selector = new SelectorData();
+        selector.setId("protocol-selector");
+        selector.setHandle(handle);
+        pluginHandler.handlerSelector(selector);
+
+        assertEquals("openai-responses", configService.resolvePrimaryConfig(null).getProtocol());
+        assertEquals(expected, configService.resolvePrimaryConfig(pluginHandler.resolveSelectorHandle(selector)).getProtocol());
+    }
+
+    @Test
+    void acceptsNullRequestBodyFromExistingFallbackCallers() {
+        assertTrue(configService.resolveDynamicFallbackConfig(primary(), new AiProxyHandle(), null).isEmpty());
     }
 
     @Test
@@ -280,6 +308,7 @@ public class AiProxyConfigServiceTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"null", "[]", "{}", "{\"target\":null}", "{\"target\":2}", "{\"target\":\"\"}",
+        "[{\"target\":\"backup\"}]", "{\"name\":\"backup\"}",
         "{\"target\":\"../backup\"}", "{\"target\":\"backup\",\"apiKey\":\"caller-key\"}"})
     void rejectsMalformedOrInlineSelections(final String selection) {
         AiProxyHandle handle = managed(new AiProxyHandle.FallbackConfig());

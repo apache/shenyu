@@ -417,9 +417,10 @@ smoke_image() {
         log "OK ${image} reports status UP on /actuator/health after $((SECONDS - started))s"
         wait_for_docker_healthy "${name}"
         log "OK ${image} Docker HEALTHCHECK reports healthy after $((SECONDS - started))s"
-        # Logback registers a JVM shutdown hook, so this line proves the SIGTERM
-        # was delivered to the JVM and its shutdown hooks ran.
-        stop_container_gracefully "${name}" "Logback context being closed via shutdown hook"
+        # Spring Boot logs this line from its JVM shutdown hook, so it proves that
+        # the SIGTERM was delivered and that logging still worked after the web
+        # server stopped.
+        stop_container_gracefully "${name}" "Graceful shutdown complete"
         return 0
     fi
 

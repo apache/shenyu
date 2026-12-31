@@ -88,7 +88,10 @@ def fragment_columns(mapper):
         raise AssertionError(f"Unexpected plugin list projection: {listing}")
     if detail != listing + ["plugin_jar"]:
         raise AssertionError("Detail/export must retain plugin_jar")
-    return listing, detail
+    anchor = [column.strip() for column in expand("Anchor_Column_List").split(",")]
+    if anchor != ["sort_after", "sort_before"]:
+        raise AssertionError(f"Unexpected plugin anchor projection: {anchor}")
+    return listing, detail, anchor
 
 
 def verify_index_rows(rows, postgres=False):
@@ -228,6 +231,18 @@ class Engine:
             raise AssertionError("Plugin JAR bytes changed")
         if scalar(self.sql("SELECT name FROM plugin" + where)) != "sqlMatrixPlugin":
             raise AssertionError("Plugin metadata changed")
+
+    def check_plugin_anchor_columns(self, anchor):
+        where = f" WHERE id='{SENTINEL}';"
+        after = '["global","redirect"]'
+        before = '["sign"]'
+        after_column, before_column = anchor
+        self.sql(f"UPDATE plugin SET {after_column}='{after}', {before_column}='{before}'" + where)
+        if scalar(self.sql(f"SELECT {after_column} FROM plugin" + where)) != after:
+            raise AssertionError("Plugin sort_after JSON array was truncated or altered")
+        if scalar(self.sql(f"SELECT {before_column} FROM plugin" + where)) != before:
+            raise AssertionError("Plugin sort_before JSON array was truncated or altered")
+        self.sql(f"UPDATE plugin SET {after_column}=NULL, {before_column}=NULL" + where)
 
     def indexes(self):
         if self.dialect in ("mysql", "ob"):
@@ -444,6 +459,20 @@ class Engine:
         if scalar(self.sql("SELECT LENGTH(header) FROM mock_request_record WHERE id='sql-header-long';")) != "6000":
             raise AssertionError("Long request header was truncated")
 
+    def check_namespace_revision(self):
+        # Exercise the payload and the assignment join on the real database after each schema flow.
+        payload = ("TO_CLOB(RPAD('x',3000,'x'))||TO_CLOB(RPAD('x',3000,'x'))"
+                   if self.dialect == "oracle" else "REPEAT('x',6000)")
+        self.sql("INSERT INTO rewrite_revision_scope (namespace_id,latest_revision) VALUES ('matrix-rewrite',1);")
+        self.sql("INSERT INTO rewrite_revision (namespace_id,revision,base_revision,digest,payload) "
+                 f"VALUES ('matrix-rewrite',1,0,'{'d' * 64}',{payload});")
+        self.sql("INSERT INTO rewrite_revision_target (namespace_id,target_id,revision) VALUES ('matrix-rewrite','one',1);")
+        size = scalar(self.sql("SELECT LENGTH(r.payload) FROM rewrite_revision r JOIN rewrite_revision_target t "
+                               "ON t.namespace_id=r.namespace_id AND t.revision=r.revision "
+                               "WHERE t.namespace_id='matrix-rewrite' AND t.target_id='one';"))
+        if size != "6000":
+            raise AssertionError("Assigned namespace revision payload was truncated")
+
     def insert_data_permissions(self, duplicates=False):
         grants = [("1", "sql-matrix-user", "sql-matrix-data", 0),
                   ("4", "sql-matrix-user-other", "sql-matrix-data", 0),
@@ -557,7 +586,7 @@ class Engine:
 
 def execute_matrix(dialect, root, output):
     output.mkdir(parents=True, exist_ok=True)
-    listing, detail = fragment_columns(root / "shenyu-admin/src/main/resources/mappers/plugin-sqlmap.xml")
+    listing, detail, anchor = fragment_columns(root / "shenyu-admin/src/main/resources/mappers/plugin-sqlmap.xml")
     results = {"dialect": dialect, "baseline": BASELINE, "image": DIALECTS[dialect][0], "flows": []}
     for flow in ("upgrade", "fresh"):
         engine = Engine(dialect, flow, output)
@@ -590,6 +619,8 @@ def execute_matrix(dialect, root, output):
             current_listing = engine.sql("SELECT " + ",".join(listing) + f" FROM plugin WHERE id='{SENTINEL}';")
             if current_listing != original_listing:
                 raise AssertionError("Plugin list metadata changed during migration")
+            # Run the anchor write/read check after the metadata comparison: its UPDATE bumps date_updated.
+            engine.check_plugin_anchor_columns(anchor)
             for table, identifiers in before.items():
                 after = set(engine.sql("SELECT id FROM " + engine.table(table) + ";").split())
                 if not identifiers.issubset(after):
@@ -598,6 +629,7 @@ def execute_matrix(dialect, root, output):
             engine.check_data_permission_uniqueness(indexes)
             engine.check_instance_identity(indexes, root / "shenyu-admin/src/main/resources/mappers/instance-info-sqlmap.xml")
 
+            engine.check_namespace_revision()
             engine.check_mock_headers(upgrade=flow == "upgrade")
             if flow == "fresh" and dialect in ("mysql", "ob"):
                 engine.check_fresh_mysql_schema(schema, indexes)

@@ -85,14 +85,22 @@ public final class SelectorIndex {
     private final String paramName;
 
     /**
-     * The configured value, trimmed, to the selectors that carry it.
-     */
-    private final Map<String, List<Entry>> buckets;
-
-    /**
      * The selectors that no keying value can partition.
      */
     private final List<Entry> general;
+
+    /**
+     * The candidate view of each bucket, built once. The view of a bucket is
+     * immutable, so the same instance can be handed to every request that carries
+     * that bucket's value.
+     */
+    private final Map<String, List<SelectorData>> bucketViews;
+
+    /**
+     * The candidate view of the selectors that no keying value can partition. It is
+     * also the view of a request whose keying value no selector configures.
+     */
+    private final List<SelectorData> generalView;
 
     /**
      * Whether the index can narrow the candidate set at all.
@@ -100,12 +108,15 @@ public final class SelectorIndex {
     private final boolean partitionable;
 
     private SelectorIndex(final String paramType, final String paramName,
-                          final Map<String, List<Entry>> buckets,
-                          final List<Entry> general, final boolean partitionable) {
+                          final List<Entry> general,
+                          final Map<String, List<SelectorData>> bucketViews,
+                          final List<SelectorData> generalView,
+                          final boolean partitionable) {
         this.paramType = paramType;
         this.paramName = paramName;
-        this.buckets = buckets;
         this.general = general;
+        this.bucketViews = bucketViews;
+        this.generalView = generalView;
         this.partitionable = partitionable;
     }
 
@@ -129,7 +140,9 @@ public final class SelectorIndex {
             for (int position = 0; position < safeSelectors.size(); position++) {
                 general.add(new Entry(safeSelectors.get(position), position));
             }
-            return new SelectorIndex(null, null, Map.of(), List.copyOf(general), false);
+            final List<Entry> frozenGeneral = List.copyOf(general);
+            return new SelectorIndex(null, null, frozenGeneral, Map.of(),
+                    new GeneralView(frozenGeneral), false);
         }
         final Map<String, List<Entry>> buckets = new LinkedHashMap<>();
         final List<Entry> general = new ArrayList<>();
@@ -144,7 +157,15 @@ public final class SelectorIndex {
         }
         final Map<String, List<Entry>> frozen = new LinkedHashMap<>();
         buckets.forEach((bucketKey, value) -> frozen.put(bucketKey, List.copyOf(value)));
-        return new SelectorIndex(key[0], key[1], Collections.unmodifiableMap(frozen), List.copyOf(general), true);
+        final List<Entry> frozenGeneral = List.copyOf(general);
+        // The view of a bucket is immutable: the bucket and the general list are
+        // frozen above and never change afterwards. So the view is built once here
+        // and the same instance serves every request that carries this bucket's
+        // value, which is what keeps a request from allocating one.
+        final Map<String, List<SelectorData>> views = new LinkedHashMap<>();
+        frozen.forEach((bucketKey, value) -> views.put(bucketKey, new MergedView(value, frozenGeneral)));
+        return new SelectorIndex(key[0], key[1], frozenGeneral,
+                Collections.unmodifiableMap(views), new GeneralView(frozenGeneral), true);
     }
 
     /**
@@ -180,7 +201,7 @@ public final class SelectorIndex {
      * @return the bucket count
      */
     public int bucketCount() {
-        return buckets.size();
+        return bucketViews.size();
     }
 
     /**
@@ -200,6 +221,10 @@ public final class SelectorIndex {
      * in the configuration order they had in the plugin. It is a view, not a copy: the
      * matcher walks it without allocating a merged collection.
      *
+     * <p>The view is built when the index is built and is immutable, so the same
+     * instance is returned for every request that carries the same keying value. A
+     * request therefore allocates nothing to obtain its candidates.
+     *
      * <p>Only iteration is supported. The merged order is the configuration order,
      * which is the order of neither underlying list, so finding an element by index
      * would have to walk the merge.
@@ -208,11 +233,11 @@ public final class SelectorIndex {
      * @return the candidates, in configuration order
      */
     public List<SelectorData> candidates(final String keyingValue) {
-        final List<Entry> bucket = buckets.get(keyingValue);
-        if (Objects.isNull(bucket)) {
-            return new GeneralView(general);
+        final List<SelectorData> view = bucketViews.get(keyingValue);
+        if (Objects.isNull(view)) {
+            return generalView;
         }
-        return new MergedView(bucket, general);
+        return view;
     }
 
     /**

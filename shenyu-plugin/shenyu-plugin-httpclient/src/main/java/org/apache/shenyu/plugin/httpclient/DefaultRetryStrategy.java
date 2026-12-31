@@ -50,6 +50,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeoutException;
@@ -77,8 +78,22 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
 
     private final AbstractHttpClientPlugin<R> httpClientPlugin;
 
+    /**
+     * The sink receiving the ownership snapshot of whichever attempt wins the response
+     * headers, so the body-terminal recording in {@link AbstractHttpClientPlugin} credits
+     * the right upstream only while that ownership is current (#8156). May be null when
+     * the caller records nothing.
+     */
+    private final AtomicReference<UpstreamCircuitBreaker.ServingAttempt> servingAttempt;
+
     public DefaultRetryStrategy(final AbstractHttpClientPlugin<R> httpClientPlugin) {
+        this(httpClientPlugin, null);
+    }
+
+    public DefaultRetryStrategy(final AbstractHttpClientPlugin<R> httpClientPlugin,
+                                final AtomicReference<UpstreamCircuitBreaker.ServingAttempt> servingAttempt) {
         this.httpClientPlugin = httpClientPlugin;
+        this.servingAttempt = servingAttempt;
     }
 
     @Override
@@ -256,12 +271,13 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
             Mono<R> retryResponse = AbstractHttpClientPlugin.withAttemptTimeout(exchange, duration,
                     () -> AbstractHttpClientPlugin.checkedAttempt(exchange, newUri,
                             () -> httpClientPlugin.doRequest(exchange, exchange.getRequest().getMethod().name(), newUri, httpClientPlugin.getCachedRequestBody(exchange))))
+                    // a failover target can also read the oversize body first; map before trackOutcome
+                    .transform(AbstractHttpClientPlugin::mapOversizeBodyReject)
                     .doOnError(e -> LocalPoolRejectionReporter.INSTANCE.logAttemptError(LOG, e));
             if (ownerPresent) {
                 retryResponse = retryResponse.doFinally(signal -> {
                     if (signal != SignalType.ON_COMPLETE) {
-                        // identity CAS: an immediate resend may already have moved ownership to the
-                        // next attempt, and this callback must never release that newer target
+                        // identity CAS: an immediate resend may already have moved ownership on
                         owner.release(upstream);
                     }
                 });
@@ -269,7 +285,9 @@ public class DefaultRetryStrategy<R> implements RetryStrategy<R> {
                 // no Divide attempt owner (non-Divide caller): keep the previous accounting
                 retryResponse = retryResponse.doFinally(signal -> upstream.getInflight().decrementAndGet());
             }
-            return circuitBreaker.trackOutcome(retryResponse, breakerKey);
+            // publish the ownership snapshot so the body-terminal recording credits the right upstream
+            return circuitBreaker.trackOutcome(retryResponse, breakerKey,
+                    Objects.nonNull(servingAttempt) ? servingAttempt::set : null);
         } catch (RuntimeException ex) {
             if (ownerPresent) {
                 owner.release(upstream);

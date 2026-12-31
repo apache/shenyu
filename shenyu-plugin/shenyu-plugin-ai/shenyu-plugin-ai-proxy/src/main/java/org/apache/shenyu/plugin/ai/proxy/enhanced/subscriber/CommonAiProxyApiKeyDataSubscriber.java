@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.subscriber;
 
 import org.apache.shenyu.common.dto.ProxyApiKeyData;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiProxyApiKeyCache;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiStreamRetirement;
 import org.apache.shenyu.sync.data.api.AiProxyApiKeyDataSubscriber;
 
 import java.util.Objects;
@@ -28,12 +29,26 @@ import java.util.Objects;
  */
 public final class CommonAiProxyApiKeyDataSubscriber implements AiProxyApiKeyDataSubscriber {
 
+    private final AiStreamRetirement retirement;
+
+    public CommonAiProxyApiKeyDataSubscriber() {
+        this(null);
+    }
+
+    public CommonAiProxyApiKeyDataSubscriber(final AiStreamRetirement retirement) {
+        this.retirement = retirement;
+    }
+
     @Override
     public void onSubscribe(final ProxyApiKeyData data) {
         if (Objects.isNull(data) || Objects.isNull(data.getProxyApiKey())) {
             return;
         }
+        // A disable update may rotate the key, so evict the previous value by mapping ID first.
         AiProxyApiKeyCache.getInstance().cache(data);
+        if (Boolean.FALSE.equals(data.getEnabled()) && Objects.nonNull(retirement)) {
+            retirement.revoke(data);
+        }
     }
 
     @Override
@@ -42,10 +57,16 @@ public final class CommonAiProxyApiKeyDataSubscriber implements AiProxyApiKeyDat
             return;
         }
         AiProxyApiKeyCache.getInstance().remove(data);
+        if (Objects.nonNull(retirement)) {
+            retirement.revoke(data);
+        }
     }
 
     @Override
     public void refresh() {
         AiProxyApiKeyCache.getInstance().refresh();
+        if (Objects.nonNull(retirement)) {
+            retirement.revoke(null);
+        }
     }
 }

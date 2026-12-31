@@ -26,6 +26,7 @@ import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.spec.McpSchema;
 import org.apache.shenyu.common.dto.AgentGatewayAggregationConfig.ProtocolProfile;
 import org.apache.shenyu.common.tracing.AgentTraceContext;
+import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpProgress;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -216,12 +217,14 @@ class StatelessMcpClientTest {
         assertEquals(List.of("server/discover", "tools/call", "tools/call"), fixture.methods());
     }
 
-    @Test
-    void remainingDeadlineCancelsOnlyTheDispatchedFutureAndNeverReplays() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void remainingDeadlineCancelsOnlyTheDispatchedFutureAndNeverReplays(final boolean progress) {
         Fixture fixture = new Fixture();
         fixture.client.initialize().block(WAIT);
         fixture.hold = true;
-        StepVerifier.withVirtualTime(() -> fixture.call("lookup").contextWrite(c -> c.put(McpTransportContext.KEY,
+        StepVerifier.withVirtualTime(() -> fixture.call("lookup").contextWrite(c -> progress ? c.put(AgentMcpProgress.class, mock(AgentMcpProgress.class)) : c)
+                .contextWrite(c -> c.put(McpTransportContext.KEY,
                         McpTransportContext.create(Map.of("deadline", Instant.now().plusSeconds(2))))))
                 .expectSubscription()
                 .then(() -> assertEquals(1, fixture.sideEffects.get()))
@@ -326,6 +329,37 @@ class StatelessMcpClientTest {
             return envelope;
         };
         assertEquals("lookup", fixture.client.listTools(null).block(WAIT).tools().get(0).name());
+    }
+
+    @Test
+    void allowsOmittedNullAndBlankDescriptionButRejectsNonTextualDescription() {
+        Fixture fixture = new Fixture();
+        fixture.client.initialize().block(WAIT);
+        fixture.mutate = envelope -> {
+            ((ObjectNode) envelope.at("/result/tools/0")).remove("description");
+            return envelope;
+        };
+        assertEquals("lookup", fixture.client.listTools(null).block(WAIT).tools().get(0).name());
+
+        fixture.mutate = envelope -> {
+            ((ObjectNode) envelope.at("/result/tools/0")).putNull("description");
+            return envelope;
+        };
+        assertEquals("lookup", fixture.client.listTools(null).block(WAIT).tools().get(0).name());
+
+        fixture.mutate = envelope -> {
+            ((ObjectNode) envelope.at("/result/tools/0")).put("description", "  ");
+            return envelope;
+        };
+        assertEquals("  ", fixture.client.listTools(null).block(WAIT).tools().get(0).description());
+
+        fixture.mutate = envelope -> {
+            ((ObjectNode) envelope.at("/result/tools/0")).put("description", 123);
+            return envelope;
+        };
+        StepVerifier.create(fixture.client.listTools(null))
+                .expectErrorMessage("Invalid upstream tool definition")
+                .verify(WAIT);
     }
 
     @ParameterizedTest
@@ -515,7 +549,10 @@ class StatelessMcpClientTest {
             envelope.set("result", result);
             String message = mutate.apply(envelope).toString();
             byte[] bytes = (sse ? event.apply(message) : message).getBytes(StandardCharsets.UTF_8);
-            HttpResponse.BodySubscriber<byte[]> subscriber = handler.apply(mock());
+            final HttpResponse.ResponseInfo info = mock();
+            // A real HttpClient always supplies headers; the budget-aware subscriber reads them.
+            when(info.headers()).thenReturn(java.net.http.HttpHeaders.of(java.util.Map.of(), (key, value) -> true));
+            HttpResponse.BodySubscriber<byte[]> subscriber = handler.apply(info);
             Flux.just(List.of(ByteBuffer.wrap(bytes))).as(JdkFlowAdapter::publisherToFlowPublisher).subscribe(subscriber);
             return subscriber.getBody().thenApply(payload -> {
                 HttpResponse<byte[]> response = mock();

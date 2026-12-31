@@ -51,6 +51,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.net.InetSocketAddress;
 import java.net.SocketAddress;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
@@ -72,9 +73,9 @@ final class ApacheRemoteMcpTransport implements AutoCloseable {
 
     private static final int RESPONSE_BUFFER_BYTES = 4096;
 
-    private static final int MAX_RESPONSE_BODY_BYTES = 8192;
-
     private static final String TRANSPORT_THREAD_NAME = "shenyu-agent-mcp-transport";
+
+    private final int responseBytes;
 
     private final ConnectingIOReactor reactor;
 
@@ -83,13 +84,14 @@ final class ApacheRemoteMcpTransport implements AutoCloseable {
     private final CloseableHttpAsyncClient client;
 
     private ApacheRemoteMcpTransport(final ConnectingIOReactor reactor, final PoolingNHttpClientConnectionManager connections,
-                                     final CloseableHttpAsyncClient client) {
+                                     final CloseableHttpAsyncClient client, final int responseBytes) {
+        this.responseBytes = responseBytes;
         this.reactor = reactor;
         this.connections = connections;
         this.client = client;
     }
 
-    static ApacheRemoteMcpTransport create(final RemoteTransportRoute route, final SSLContext testContext) {
+    static ApacheRemoteMcpTransport create(final RemoteTransportRoute route, final SSLContext testContext, final int responseBytes) {
         SSLContext context;
         try {
             context = Objects.isNull(testContext) ? SSLContext.getDefault() : testContext;
@@ -130,7 +132,7 @@ final class ApacheRemoteMcpTransport implements AutoCloseable {
                     .disableAuthCaching()
                     .build();
             client.start();
-            return new ApacheRemoteMcpTransport(reactor, connections, client);
+            return new ApacheRemoteMcpTransport(reactor, connections, client, responseBytes);
         } catch (IOReactorException error) {
             throw new IllegalStateException("Remote MCP transport initialization failed");
         }
@@ -150,7 +152,7 @@ final class ApacheRemoteMcpTransport implements AutoCloseable {
                 : request;
         HttpAsyncRequestProducer producer = new BasicAsyncRequestProducer(target, configured);
         Sinks.One<ApacheRemoteHttpResponse> completion = Sinks.one();
-        Future<?> owned = client.execute(producer, new BoundedResponseConsumer(), new FutureCallback<ApacheRemoteHttpResponse>() {
+        Future<?> owned = client.execute(producer, new BoundedResponseConsumer(responseBytes), new FutureCallback<ApacheRemoteHttpResponse>() {
             @Override
             public void completed(final ApacheRemoteHttpResponse result) {
                 completion.tryEmitValue(result);
@@ -158,7 +160,7 @@ final class ApacheRemoteMcpTransport implements AutoCloseable {
 
             @Override
             public void failed(final Exception error) {
-                completion.tryEmitError(error);
+                completion.tryEmitError(error instanceof PayloadException ? new IllegalArgumentException(error.getMessage()) : error);
             }
 
             @Override
@@ -299,10 +301,22 @@ final class ApacheRemoteMcpTransport implements AutoCloseable {
         }
     }
 
+    /** Stop the HTTP exchange with a checked I/O failure, not a retryable handshake error. */
+    private static final class PayloadException extends IOException {
+
+        private static final long serialVersionUID = 1L;
+
+        private PayloadException(final String message) {
+            super(message);
+        }
+    }
+
     /** Bounded response consumer retaining only headers and at most the configured body limit. */
     private static final class BoundedResponseConsumer implements HttpAsyncResponseConsumer<ApacheRemoteHttpResponse> {
 
         private final ByteArrayOutputStream body = new ByteArrayOutputStream();
+
+        private final int limit;
 
         private volatile boolean completed;
 
@@ -312,9 +326,19 @@ final class ApacheRemoteMcpTransport implements AutoCloseable {
 
         private volatile boolean cancelled;
 
+        private BoundedResponseConsumer(final int limit) {
+            this.limit = limit;
+        }
+
         @Override
-        public void responseReceived(final HttpResponse response) {
+        public void responseReceived(final HttpResponse response) throws IOException {
             this.response = ApacheRemoteHttpResponse.from(response, body);
+            var headers = this.response.headers();
+            String reason = RemoteMcpHttpSupport.responseRejection(headers.getOrDefault("content-encoding", List.of()),
+                    headers.getOrDefault("content-length", List.of()), limit);
+            if (Objects.nonNull(reason)) {
+                throw new PayloadException(reason);
+            }
         }
 
         @Override
@@ -322,8 +346,8 @@ final class ApacheRemoteMcpTransport implements AutoCloseable {
             ByteBuffer buffer = ByteBuffer.allocate(RESPONSE_BUFFER_BYTES);
             int count;
             while ((count = decoder.read(buffer)) > 0) {
-                if (body.size() + count > MAX_RESPONSE_BODY_BYTES) {
-                    throw new IOException("Response byte limit");
+                if (count > limit - body.size()) {
+                    throw new PayloadException("Response byte limit");
                 }
                 buffer.flip();
                 body.write(buffer.array(), 0, count);

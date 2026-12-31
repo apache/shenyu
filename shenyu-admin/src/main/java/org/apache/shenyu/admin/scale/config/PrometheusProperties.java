@@ -26,13 +26,31 @@ import java.util.Map;
 @ConfigurationProperties(prefix = "shenyu.k8s.prometheus")
 public class PrometheusProperties {
 
+    public static final long DEFAULT_CONNECT_TIMEOUT_MS = 5_000L;
+
+    public static final long DEFAULT_READ_TIMEOUT_MS = 5_000L;
+
+    public static final long DEFAULT_CALL_TIMEOUT_MS = 5_000L;
+
+    /**
+     * Overall ceiling for one Prometheus HTTP request in milliseconds. Per-phase timeouts are capped
+     * at this value so raising one phase cannot extend a request past the ceiling.
+     */
     public static final long DEFAULT_REQUEST_TIMEOUT_MS = 5_000L;
+
+    public static final long MAX_TIMEOUT_MS = 120_000L;
 
     private String url;
 
     private long requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS;
 
     private Map<String, String> queries;
+
+    private long connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS;
+
+    private long readTimeoutMs = DEFAULT_READ_TIMEOUT_MS;
+
+    private long callTimeoutMs = DEFAULT_CALL_TIMEOUT_MS;
 
     private Map<String, String> freshnessQueries;
 
@@ -46,12 +64,13 @@ public class PrometheusProperties {
     }
 
     /**
-     * Get effective Prometheus HTTP request timeout in milliseconds.
+     * Resolve the overall ceiling for one Prometheus HTTP request.
      *
-     * @return positive timeout in milliseconds, falling back to {@link #DEFAULT_REQUEST_TIMEOUT_MS}
+     * @return positive ceiling in milliseconds, falling back to {@link #DEFAULT_REQUEST_TIMEOUT_MS}
      */
     public long effectiveRequestTimeoutMs() {
-        return requestTimeoutMs > 0L ? requestTimeoutMs : DEFAULT_REQUEST_TIMEOUT_MS;
+        return requestTimeoutMs > 0L
+                ? Math.min(requestTimeoutMs, MAX_TIMEOUT_MS) : DEFAULT_REQUEST_TIMEOUT_MS;
     }
 
     /**
@@ -97,6 +116,94 @@ public class PrometheusProperties {
      */
     public void setQueries(final Map<String, String> queries) {
         this.queries = queries;
+    }
+
+    /**
+     * getConnectTimeoutMs.
+     *
+     * @return configured connect timeout in milliseconds
+     */
+    public long getConnectTimeoutMs() {
+        return connectTimeoutMs;
+    }
+
+    /**
+     * setConnectTimeoutMs.
+     *
+     * @param connectTimeoutMs connect timeout in milliseconds
+     */
+    public void setConnectTimeoutMs(final long connectTimeoutMs) {
+        this.connectTimeoutMs = connectTimeoutMs;
+    }
+
+    /**
+     * getReadTimeoutMs.
+     *
+     * @return configured read timeout in milliseconds
+     */
+    public long getReadTimeoutMs() {
+        return readTimeoutMs;
+    }
+
+    /**
+     * setReadTimeoutMs.
+     *
+     * @param readTimeoutMs read timeout in milliseconds
+     */
+    public void setReadTimeoutMs(final long readTimeoutMs) {
+        this.readTimeoutMs = readTimeoutMs;
+    }
+
+    /**
+     * getCallTimeoutMs.
+     *
+     * @return configured whole-call timeout in milliseconds
+     */
+    public long getCallTimeoutMs() {
+        return callTimeoutMs;
+    }
+
+    /**
+     * setCallTimeoutMs.
+     *
+     * @param callTimeoutMs whole-call timeout in milliseconds
+     */
+    public void setCallTimeoutMs(final long callTimeoutMs) {
+        this.callTimeoutMs = callTimeoutMs;
+    }
+
+    /**
+     * Resolve the effective connect timeout, bounded by the request ceiling.
+     *
+     * @return positive connect timeout in milliseconds
+     */
+    public long effectiveConnectTimeoutMs() {
+        return Math.min(boundTimeout(connectTimeoutMs, DEFAULT_CONNECT_TIMEOUT_MS), effectiveRequestTimeoutMs());
+    }
+
+    /**
+     * Resolve the effective read timeout, bounded by the request ceiling.
+     *
+     * @return positive read timeout in milliseconds
+     */
+    public long effectiveReadTimeoutMs() {
+        return Math.min(boundTimeout(readTimeoutMs, DEFAULT_READ_TIMEOUT_MS), effectiveRequestTimeoutMs());
+    }
+
+    /**
+     * Resolve the effective whole-call timeout, bounded by the request ceiling.
+     *
+     * @return positive whole-call timeout in milliseconds
+     */
+    public long effectiveCallTimeoutMs() {
+        return Math.min(boundTimeout(callTimeoutMs, DEFAULT_CALL_TIMEOUT_MS), effectiveRequestTimeoutMs());
+    }
+
+    private static long boundTimeout(final long configured, final long fallback) {
+        if (configured <= 0L) {
+            return fallback;
+        }
+        return Math.min(configured, MAX_TIMEOUT_MS);
     }
 
     /**

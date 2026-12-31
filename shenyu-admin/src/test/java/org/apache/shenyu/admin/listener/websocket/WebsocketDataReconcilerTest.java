@@ -21,6 +21,7 @@ import com.google.gson.Gson;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.apache.shenyu.admin.service.NamespaceRevisionAssignmentService;
 import org.apache.shenyu.admin.config.properties.ClusterProperties;
 import org.apache.shenyu.admin.config.properties.WebsocketSyncProperties;
 import org.apache.shenyu.admin.mode.cluster.service.ClusterSelectMasterService;
@@ -63,6 +64,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
@@ -131,6 +133,22 @@ public final class WebsocketDataReconcilerTest {
         reconciler = new WebsocketDataReconciler(properties, clusterProperties, masterServiceProvider,
                 appAuthService, namespacePluginService, selectorService, ruleService,
                 metaDataService, proxySelectorService, discoveryUpstreamService, aiProxyApiKeyService);
+    }
+
+    @Test
+    void periodicRepairDoesNotRepublishDraftRewriteRules() {
+        NamespaceRevisionAssignmentService assignments = mock(NamespaceRevisionAssignmentService.class);
+        when(assignments.isRevisionManaged(NAMESPACE_1)).thenReturn(true);
+        reconciler.setRevisionAssignments(assignments);
+        RuleData draft = new RuleData().setId("draft-rule").setNamespaceId(NAMESPACE_1).setPluginName("rewrite").setHandle("never-published");
+        RuleData ordinary = new RuleData().setId("live-rule").setNamespaceId(NAMESPACE_1).setPluginName("divide");
+        when(ruleService.listAllByNamespaceId(NAMESPACE_1)).thenReturn(List.of(draft, ordinary));
+        try (ReconciledCollector captured = new ReconciledCollector(Set.of(NAMESPACE_1))) {
+            reconciler.reconcileSafely();
+            String frames = String.join(" ", captured.capturedMessages(NAMESPACE_1));
+            assertTrue(frames.contains("live-rule"));
+            assertFalse(frames.contains("draft-rule") || frames.contains("never-published"));
+        }
     }
 
     @Test

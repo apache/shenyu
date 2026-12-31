@@ -23,7 +23,6 @@ import org.apache.shenyu.common.concurrent.ShenyuThreadFactory;
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.config.ShenyuConfig.UpstreamCheck;
 import org.apache.shenyu.common.dto.convert.rule.impl.ReadinessProbePolicy;
-import org.apache.shenyu.common.utils.MapUtils;
 import org.apache.shenyu.common.utils.Singleton;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.loadbalancer.entity.UpstreamIdentity;
@@ -50,8 +49,6 @@ import java.util.stream.Stream;
 public final class UpstreamCacheManager {
 
     private static final UpstreamCacheManager INSTANCE = new UpstreamCacheManager();
-
-    private static final Map<String, List<Upstream>> UPSTREAM_MAP = Maps.newConcurrentMap();
 
     // Include unhealthy configured gray nodes so legacy traffic never falls back to ordinary nodes.
     private static final Map<String, Boolean> LEGACY_GRAY_SELECTORS = Maps.newConcurrentMap();
@@ -237,7 +234,6 @@ public final class UpstreamCacheManager {
         task.withBatch(() -> {
             registeredProbeSources.remove(key);
             readiness.members(key, Stream.empty());
-            UPSTREAM_MAP.remove(key);
             LEGACY_GRAY_SELECTORS.remove(key);
             task.triggerRemoveAll(key);
         });
@@ -328,16 +324,13 @@ public final class UpstreamCacheManager {
                 .filter(admitted.negate()).collect(Collectors.toList());
         final List<Upstream> offlineUpstreamList = partitionedUpstreams.get(false).stream()
                 .filter(admitted).collect(Collectors.toList());
-        List<Upstream> existUpstreamList = MapUtils.computeIfAbsent(UPSTREAM_MAP, selectorId, k -> Lists.newArrayList());
+        List<Upstream> existUpstreamList = task.getHealthyUpstream().getOrDefault(selectorId, Lists.newArrayList());
 
         removeStaleUpstreams(selectorId, actualUpstreamList, existUpstreamList);
         updateUpstreamMetadata(selectorId, actualUpstreamList, existUpstreamList);
         processOfflineUpstreams(selectorId, offlineUpstreamList, existUpstreamList);
         processValidUpstreams(selectorId, validUpstreamList, existUpstreamList);
         processExcludedUpstreams(selectorId, excludedUpstreamList);
-
-        List<Upstream> healthyUpstreamList = task.getHealthyUpstreamListBySelectorId(selectorId);
-        UPSTREAM_MAP.put(selectorId, Objects.isNull(healthyUpstreamList) ? Lists.newArrayList() : healthyUpstreamList);
     }
 
     private void reconcileProbeSources(final String selectorId, final List<Upstream> upstreams) {
@@ -378,6 +371,13 @@ public final class UpstreamCacheManager {
         }
     }
 
+    /**
+     * Takes over what Admin reports for the cached instances of both health pools.
+     *
+     * <p>The status of Admin and the local probe answer different questions, and neither overrides the other: the probe
+     * decides in which pool an instance is, and the effective weight is 0 as long as Admin reports the instance offline.
+     * An instance that was switched off in Admin therefore does not become selectable by weight because its port answers.
+     */
     private void updateUpstreamMetadata(final String selectorId, final List<Upstream> upstreams, final List<Upstream> existingHealthy) {
         Map<UpstreamIdentity, Upstream> existing = new HashMap<>(getCurrentUnhealthyMap(selectorId));
         existingHealthy.forEach(upstream -> existing.put(upstream.identity(), upstream));
@@ -390,6 +390,7 @@ public final class UpstreamCacheManager {
                     cached.setLabels(upstream.getLabels());
                     task.markHealthyUpstreamChanged(selectorId);
                 }
+                cached.setStatus(upstream.isStatus());
                 cached.setGray(upstream.isGray());
                 cached.setDraining(upstream.isDraining());
                 cached.setReady(upstream.isReady());

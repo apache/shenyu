@@ -42,6 +42,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingDeque;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -65,6 +66,9 @@ public abstract class AbstractLogCollector<T extends AbstractLogConsumeClient<?,
     private volatile BlockingQueue<L> bufferQueue;
 
     private final Map<String, BlockingQueue<L>> bufferQueueS = Maps.newConcurrentMap();
+
+    // Selector queues are created on the first log and retained across collector restarts.
+    private final CountDownLatch firstSelectorLog = new CountDownLatch(1);
 
     private final Map<String, Long> lastPushTimeS = Maps.newConcurrentMap();
 
@@ -133,6 +137,7 @@ public abstract class AbstractLogCollector<T extends AbstractLogConsumeClient<?,
             String selectorId = log.getSelectorId();
             BlockingQueue<L> bufferQueue = bufferQueueS.computeIfAbsent(selectorId, bufferQueueS -> initQueue(selectorId));
             multiClientMetrics.recordAdmission(bufferQueue.offer(log));
+            firstSelectorLog.countDown();
         } else {
             BlockingQueue<L> queue = bufferQueue;
             boolean admitted;
@@ -172,6 +177,9 @@ public abstract class AbstractLogCollector<T extends AbstractLogConsumeClient<?,
     }
 
     void processMultiClientBufferQueues(final int batchSize, final int diffTimeMSForPush) {
+        if (bufferQueueS.isEmpty() && !awaitFirstSelectorLog(diffTimeMSForPush)) {
+            return;
+        }
         bufferQueueS.forEach((selectorId, bufferQueue) -> {
             List<L> logs = new ArrayList<>();
             Long lastPushTime = lastPushTimeS.get(selectorId);
@@ -181,6 +189,15 @@ public abstract class AbstractLogCollector<T extends AbstractLogConsumeClient<?,
                 LOG.error("Log collector failed to consume logs for selector {}", selectorId, e);
             }
         });
+    }
+
+    private boolean awaitFirstSelectorLog(final int timeoutMillis) {
+        try {
+            return firstSelectorLog.await(timeoutMillis, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     private BlockingQueue<L> initQueue(final String selectorId) {

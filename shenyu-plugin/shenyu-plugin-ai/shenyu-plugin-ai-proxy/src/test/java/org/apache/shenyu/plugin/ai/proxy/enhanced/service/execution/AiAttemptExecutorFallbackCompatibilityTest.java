@@ -116,6 +116,6 @@ class AiAttemptExecutorFallbackCompatibilityTest {
         request.setBody("{\"model\":\"test-model\"}".getBytes(StandardCharsets.UTF_8));
         return new AiPreparedExchange(request, AiResponseAdapter.identity(), AiProtocolResponseInspector.identity(),
                 "openai-chat", "openai-chat", false, true, ShenyuAiRequest.Operation.CHAT_COMPLETION,
-                true, "openai", "test-model", "test-model", false);
+                true, "openai", "test-model", "test-model", false, "test-model");
     }
 }

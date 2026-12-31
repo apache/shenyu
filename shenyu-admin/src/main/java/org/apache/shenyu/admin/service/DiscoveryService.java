@@ -95,6 +95,18 @@ public interface DiscoveryService {
     String delete(String discoveryId, String namespaceId);
 
     /**
+     * Restore Eureka subscriptions for this Admin.
+     *
+     * @param async run off the cluster election thread
+     */
+    void startEurekaDiscovery(boolean async);
+
+    /**
+     * Relinquish Eureka subscriptions on shutdown or loss of leadership.
+     */
+    void stopEurekaDiscovery();
+
+    /**
      * syncData.
      */
     void syncData();

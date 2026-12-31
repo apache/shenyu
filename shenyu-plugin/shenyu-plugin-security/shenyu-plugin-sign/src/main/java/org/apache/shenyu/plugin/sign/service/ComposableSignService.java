@@ -30,16 +30,17 @@ import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.DateUtils;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.result.ShenyuResultEnum;
-import org.apache.shenyu.plugin.base.utils.PathMatchUtils;
 import org.apache.shenyu.plugin.sign.api.SignParameters;
 import org.apache.shenyu.plugin.sign.api.VerifyResult;
 import org.apache.shenyu.plugin.sign.api.VerifySupplier;
 import org.apache.shenyu.plugin.sign.cache.SignAuthDataCache;
 import org.apache.shenyu.plugin.sign.extractor.SignParameterExtractor;
 import org.apache.shenyu.plugin.sign.provider.SignProvider;
+import org.apache.shenyu.plugin.sign.utils.AuthPathMatcher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpMethod;
 import org.springframework.web.server.ServerWebExchange;
 
 import java.nio.charset.StandardCharsets;
@@ -116,7 +117,8 @@ public class ComposableSignService implements SignService {
 
         String requestId = exchange.getRequest().getId();
         String path = exchange.getRequest().getURI().getRawPath();
-        VerifyResult result = verify(signParameters, appAuthData, signFunction, requestId, path);
+        final String requestMethod = Optional.ofNullable(exchange.getRequest().getMethod()).map(HttpMethod::name).orElse(null);
+        VerifyResult result = verify(signParameters, appAuthData, signFunction, requestId, path, requestMethod);
 
         if (result.isSuccess()) {
             handleExchange(exchange, appAuthData, shenyuContext);
@@ -129,22 +131,35 @@ public class ComposableSignService implements SignService {
                                 final AppAuthData appAuthData,
                                 final BiFunction<String, SignParameters, String> signFunction,
                                 final String requestId,
-                                final String path) {
+                                final String path,
+                                final String requestMethod) {
 
         return VerifySupplier
                 .apply(() -> verifySignParameters(signParameters, requestId, path))
                 .and(() -> verifyExpires(signParameters))
                 .and(() -> verifyAuthConfig(appAuthData, signParameters, requestId, path))
-                .and(() -> verifyPath(appAuthData, signParameters, requestId, path))
+                .and(() -> verifyPath(appAuthData, signParameters, requestId, path, requestMethod))
                 .and(() -> verifySign(appAuthData.getAppSecret(), signParameters, signFunction, requestId, path))
                 .verify();
 
     }
 
+    /**
+     * An authorized path entry is either a plain path pattern (any request method) or "METHOD path" (that method only),
+     * see {@link AuthPathMatcher}.
+     *
+     * @param appAuthData the credential
+     * @param signParameters the parsed sign parameters
+     * @param requestId the request id for log redaction
+     * @param path the request path for log redaction
+     * @param requestMethod the HTTP method of the request
+     * @return the verify result
+     */
     private VerifyResult verifyPath(final AppAuthData appAuthData,
                                     final SignParameters signParameters,
                                     final String requestId,
-                                    final String path) {
+                                    final String path,
+                                    final String requestMethod) {
         if (BooleanUtils.isNotTrue(appAuthData.getOpen())) {
             return VerifyResult.success();
         }
@@ -157,7 +172,7 @@ public class ComposableSignService implements SignService {
 
         String requestPath = signParameters.getUri().getRawPath();
         boolean match = pathDataList.stream().filter(AuthPathData::getEnabled)
-                .anyMatch(e -> PathMatchUtils.match(e.getPath(), requestPath));
+                .anyMatch(e -> AuthPathMatcher.match(e.getPath(), requestMethod, signParameters.getUri().getRawPath()));
         if (!match) {
             logVerificationFailure("SIGN_PATH_NOT_MATCHED", requestId, requestPath);
             return VerifyResult.fail(Constants.SIGN_PATH_NOT_EXIST);
