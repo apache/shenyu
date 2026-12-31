@@ -109,17 +109,33 @@ public class WebsocketDataHandler {
     }
 
     public void executor(final ConfigGroupEnum type, final String json, final String eventType, final String namespaceId, final Delivery delivery) {
+        applyIncremental(type, json, eventType, namespaceId, delivery);
+    }
+
+    /**
+     * Observe the same subscriber completion for the delivery and the rule acknowledgement.
+     *
+     * @param type configuration group
+     * @param json configuration rows
+     * @param eventType change type
+     * @param namespaceId namespace of the established connection
+     * @param delivery lifecycle diagnostics for this frame
+     * @return whether the payload was applied
+     */
+    public CompletableFuture<Boolean> applyIncremental(final ConfigGroupEnum type, final String json, final String eventType,
+                                                       final String namespaceId, final Delivery delivery) {
         final String fingerprint = fingerprintOf(json, eventType);
         PayloadApplication previous = lastApplications.get(type);
         if (Objects.nonNull(previous) && previous.matchesAppliedOrPending(fingerprint)) {
             delivery.application(previous.applied() == APPLIED ? null : previous.applied(), true);
             LOG.info("skip {} event of group {} because the same payload is applied or pending", eventType, type);
-            return;
+            return previous.applied();
         }
         try {
             CompletableFuture<Boolean> result = apply(type, json, eventType, namespaceId);
             lastApplications.put(type, new PayloadApplication(fingerprint, result));
             delivery.application(result == APPLIED ? null : result, false);
+            return result;
         } catch (RuntimeException ex) {
             // The failed payload may have modified the cache before throwing.
             if (Objects.nonNull(previous)) {

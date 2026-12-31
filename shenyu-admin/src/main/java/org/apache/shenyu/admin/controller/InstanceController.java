@@ -21,6 +21,7 @@ import com.github.pagehelper.PageInfo;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import org.apache.shenyu.admin.aspect.annotation.RestApi;
+import org.apache.shenyu.admin.listener.websocket.WebsocketCollector;
 import org.apache.shenyu.admin.model.page.CommonPager;
 import org.apache.shenyu.admin.model.page.PageCondition;
 import org.apache.shenyu.admin.model.page.PageParameter;
@@ -32,12 +33,15 @@ import org.apache.shenyu.admin.model.vo.InstanceDiagnosticsVO;
 import org.apache.shenyu.admin.model.vo.InstanceInfoVO;
 import org.apache.shenyu.admin.service.InstanceInfoService;
 import org.apache.shenyu.admin.service.MachineAccessPolicy;
+import org.apache.shenyu.admin.service.NamespaceUserService;
 import org.apache.shenyu.admin.service.PageService;
 import org.apache.shenyu.admin.service.impl.InstanceCheckService;
 import org.apache.shenyu.admin.service.impl.InstanceDiagnosticsService;
 import org.apache.shenyu.admin.utils.ResultUtil;
+import org.apache.shenyu.admin.utils.SessionUtil;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.register.common.dto.InstanceBeatInfoDTO;
+import org.apache.shiro.authz.UnauthorizedException;
 import org.apache.shiro.authz.annotation.RequiresPermissions;
 import org.springframework.util.CollectionUtils;
 import org.springframework.validation.annotation.Validated;
@@ -47,6 +51,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -63,14 +68,18 @@ public class InstanceController implements PagedController<InstanceQueryConditio
 
     private final MachineAccessPolicy machineAccessPolicy;
 
+    private final NamespaceUserService namespaceUserService;
+
     public InstanceController(final InstanceInfoService instanceInfoService,
                               final InstanceCheckService instanceCheckService,
                               final InstanceDiagnosticsService instanceDiagnosticsService,
-                              final MachineAccessPolicy machineAccessPolicy) {
+                              final MachineAccessPolicy machineAccessPolicy,
+                              final NamespaceUserService namespaceUserService) {
         this.instanceInfoService = instanceInfoService;
         this.instanceCheckService = instanceCheckService;
         this.instanceDiagnosticsService = instanceDiagnosticsService;
         this.machineAccessPolicy = machineAccessPolicy;
+        this.namespaceUserService = namespaceUserService;
     }
 
     /**
@@ -139,6 +148,22 @@ public class InstanceController implements PagedController<InstanceQueryConditio
             return ShenyuAdminResult.error(ShenyuResultMessage.NOT_FOUND_EXCEPTION);
         }
         return ShenyuAdminResult.success(ShenyuResultMessage.QUERY_SUCCESS, diagnosticsVO);
+    }
+
+    /**
+     * Read current Admin-local application status for a namespace's latest Divide rule update.
+     *
+     * @param namespaceId target namespace
+     * @return latest observations if available
+     */
+    @GetMapping("/rule-application")
+    @RequiresPermissions("system:instance:edit")
+    public ShenyuAdminResult ruleApplication(@RequestParam("namespaceId") final String namespaceId) {
+        if (!SessionUtil.isAdmin() && !Objects.requireNonNullElse(
+                namespaceUserService.listNamespaceIdByUserId(SessionUtil.visitorId()), List.of()).contains(namespaceId)) {
+            throw new UnauthorizedException("Current user is not a member of namespace " + namespaceId);
+        }
+        return ShenyuAdminResult.success(ShenyuResultMessage.QUERY_SUCCESS, WebsocketCollector.latestRuleApplication(namespaceId));
     }
 
     /**
