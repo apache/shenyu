@@ -88,7 +88,6 @@ public class MetaDataServiceImpl implements MetaDataService {
 
     @Override
     public void saveOrUpdateMetaData(final MetaDataDO exist, final MetaDataRegisterDTO metaDataDTO) {
-        DataEventTypeEnum eventType;
         MetaDataDO metaDataDO = MetaDataTransfer.INSTANCE.mapRegisterDTOToEntity(metaDataDTO);
         if (Objects.isNull(exist)) {
             Timestamp currentTime = new Timestamp(System.currentTimeMillis());
@@ -96,17 +95,21 @@ public class MetaDataServiceImpl implements MetaDataService {
             metaDataDO.setDateCreated(currentTime);
             metaDataDO.setDateUpdated(currentTime);
             metaDataMapper.insert(metaDataDO);
-            eventType = DataEventTypeEnum.CREATE;
-        } else {
-            metaDataDO.setId(exist.getId());
-            // the update sql keeps the stored enabled status, so the event must carry it too
-            metaDataDO.setEnabled(exist.getEnabled());
-            metaDataMapper.update(metaDataDO);
-            eventType = DataEventTypeEnum.UPDATE;
+            eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.META_DATA, DataEventTypeEnum.CREATE,
+                    Collections.singletonList(MetaDataTransfer.INSTANCE.mapToData(metaDataDO))));
+            return;
         }
-        // publish MetaData's  event
-        eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.META_DATA, eventType,
-                Collections.singletonList(MetaDataTransfer.INSTANCE.mapToData(metaDataDO))));
+        metaDataDO.setId(exist.getId());
+        // the update sql keeps the stored enabled status, so the event must carry it too
+        metaDataDO.setEnabled(exist.getEnabled());
+        if (metaDataMapper.update(metaDataDO) > 0) {
+            if (shouldDeleteBefore(exist, metaDataDO)) {
+                eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.META_DATA,
+                        DataEventTypeEnum.DELETE, Collections.singletonList(buildRemovedMetaData(exist, metaDataDO))));
+            }
+            eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.META_DATA, DataEventTypeEnum.UPDATE,
+                    Collections.singletonList(MetaDataTransfer.INSTANCE.mapToData(metaDataDO))));
+        }
     }
 
     @Override
@@ -330,21 +333,18 @@ public class MetaDataServiceImpl implements MetaDataService {
         Assert.isNull(metaDataMapper.pathExistedExclude(metaDataDTO.getPath(), metaDataDTO.getNamespaceId(),
                 Collections.singletonList(metaDataDTO.getId())), AdminConstants.DATA_PATH_IS_EXIST);
         MetaDataDO metaDataDO = MetaDataTransfer.INSTANCE.mapToEntity(metaDataDTO);
-        Optional.ofNullable(metaDataMapper.selectById(metaDataDTO.getId()))
+        final MetaDataDO before = metaDataMapper.selectById(metaDataDO.getId());
+        Optional.ofNullable(before)
                 .ifPresent(e -> metaDataDTO.setEnabled(e.getEnabled()));
         metaDataDO.setPathDesc(Optional.ofNullable(metaDataDO.getPathDesc()).orElse(""));
-        final MetaDataDO before = metaDataMapper.selectById(metaDataDO.getId());
         final List<MetaData> changedMetaData = new LinkedList<>();
         if (metaDataMapper.update(metaDataDO) > 0) {
             publisher.onUpdated(metaDataDO, before);
-            // the path-based config centers store each record under its path; when the
-            // path changed the old node must be deleted or it keeps serving stale data
-            if (Objects.nonNull(before) && !Objects.equals(before.getPath(), metaDataDO.getPath())) {
-                final MetaData removed = MetaDataTransfer.INSTANCE.mapToData(metaDataDTO);
-                removed.setId(before.getId());
-                removed.setPath(before.getPath());
+            // Path-based config centers key records by path and gateway RPC handlers key registrations
+            // by path and dispatch by rpcType; remove the previous record before publishing the update.
+            if (shouldDeleteBefore(before, metaDataDO)) {
                 eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.META_DATA,
-                        DataEventTypeEnum.DELETE, Collections.singletonList(removed)));
+                        DataEventTypeEnum.DELETE, Collections.singletonList(buildRemovedMetaData(before, metaDataDO))));
             }
             changedMetaData.add(MetaDataTransfer.INSTANCE.mapToData(metaDataDTO));
             // update other rpc_ext for the same service
@@ -368,6 +368,25 @@ public class MetaDataServiceImpl implements MetaDataService {
             eventPublisher.publishEvent(new DataChangedEvent(ConfigGroupEnum.META_DATA, DataEventTypeEnum.UPDATE, changedMetaData));
         }
         return ShenyuResultMessage.UPDATE_SUCCESS;
+    }
+
+    private boolean shouldDeleteBefore(final MetaDataDO before, final MetaDataDO after) {
+        if (Objects.isNull(before)) {
+            return false;
+        }
+        boolean pathChanged = StringUtils.isNotBlank(before.getPath())
+                && !Objects.equals(before.getPath(), after.getPath());
+        boolean rpcTypeChanged = StringUtils.isNotBlank(before.getRpcType())
+                && !Objects.equals(before.getRpcType(), after.getRpcType());
+        return pathChanged || rpcTypeChanged;
+    }
+
+    private MetaData buildRemovedMetaData(final MetaDataDO before, final MetaDataDO after) {
+        final MetaData removed = MetaDataTransfer.INSTANCE.mapToData(before);
+        if (StringUtils.isBlank(removed.getNamespaceId())) {
+            removed.setNamespaceId(after.getNamespaceId());
+        }
+        return removed;
     }
 
 }

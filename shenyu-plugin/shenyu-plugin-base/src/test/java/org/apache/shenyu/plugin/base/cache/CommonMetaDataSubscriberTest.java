@@ -274,6 +274,84 @@ class CommonMetaDataSubscriberTest {
         assertThrows(IllegalStateException.class, () -> new CommonMetaDataSubscriber(List.of(first, second)));
     }
 
+    @Test
+    void testRpcTypeChangeDeleteThenUpdateRemovesOldHandlerOnceBeforeSubscribingNewHandler() {
+        MetaDataHandler dubbo = handler("dubbo");
+        MetaDataHandler grpc = handler("grpc");
+        CommonMetaDataSubscriber subscriber = new CommonMetaDataSubscriber(List.of(dubbo, grpc));
+        MetaData oldDubbo = MetaData.builder().id("1").path("/order/find").rpcType("dubbo").build();
+        subscriber.onSubscribe(oldDubbo);
+        clearInvocations(dubbo, grpc);
+
+        subscriber.unSubscribe(oldDubbo);
+        MetaData newGrpc = MetaData.builder().id("1").path("/order/find").rpcType("grpc").build();
+        subscriber.onSubscribe(newGrpc);
+
+        InOrder order = inOrder(dubbo, grpc);
+        order.verify(dubbo).remove(oldDubbo);
+        order.verify(grpc).handle(newGrpc);
+        verifyNoMoreInteractions(dubbo, grpc);
+    }
+
+    @Test
+    void testInPlaceRpcTypeChangeRetiresOldHandlerBeforeSubscribingNewHandler() {
+        MetaDataHandler dubbo = handler("dubbo");
+        MetaDataHandler grpc = handler("grpc");
+        CommonMetaDataSubscriber subscriber = new CommonMetaDataSubscriber(List.of(dubbo, grpc));
+        MetaData oldDubbo = MetaData.builder().id("1").path("/order/find").rpcType("dubbo").build();
+        subscriber.onSubscribe(oldDubbo);
+        clearInvocations(dubbo, grpc);
+
+        MetaData newGrpc = MetaData.builder().id("1").path("/order/find").rpcType("grpc").build();
+        subscriber.onSubscribe(newGrpc);
+
+        InOrder order = inOrder(dubbo, grpc);
+        order.verify(dubbo).remove(oldDubbo);
+        order.verify(grpc).handle(newGrpc);
+        clearInvocations(dubbo, grpc);
+
+        subscriber.unSubscribe(MetaData.builder().path("/order/find").build());
+        verify(grpc).remove(newGrpc);
+        verifyNoInteractions(dubbo);
+    }
+
+    @Test
+    void testPathAndRpcTypeChangeWithoutDeleteRetiresOldHandlerOnOldPath() {
+        MetaDataHandler dubbo = handler("dubbo");
+        MetaDataHandler grpc = handler("grpc");
+        CommonMetaDataSubscriber subscriber = new CommonMetaDataSubscriber(List.of(dubbo, grpc));
+        MetaData oldDubbo = MetaData.builder().id("1").path("/order/v1").rpcType("dubbo").build();
+        subscriber.onSubscribe(oldDubbo);
+        clearInvocations(dubbo, grpc);
+
+        MetaData newGrpc = MetaData.builder().id("1").path("/order/v2").rpcType("grpc").build();
+        subscriber.onSubscribe(newGrpc);
+
+        InOrder order = inOrder(dubbo, grpc);
+        order.verify(dubbo).remove(oldDubbo);
+        order.verify(grpc).handle(newGrpc);
+    }
+
+    @Test
+    void testStaleOldRpcTypeRemovalAfterSwitchKeepsNewSubscriptionTracked() {
+        MetaDataHandler dubbo = handler("dubbo");
+        MetaDataHandler grpc = handler("grpc");
+        CommonMetaDataSubscriber subscriber = new CommonMetaDataSubscriber(List.of(dubbo, grpc));
+        MetaData oldDubbo = MetaData.builder().id("1").path("/order/find").rpcType("dubbo").build();
+        MetaData newGrpc = MetaData.builder().id("1").path("/order/find").rpcType("grpc").build();
+        subscriber.onSubscribe(oldDubbo);
+        subscriber.onSubscribe(newGrpc);
+        clearInvocations(dubbo, grpc);
+
+        subscriber.unSubscribe(oldDubbo);
+        verify(dubbo).remove(oldDubbo);
+        clearInvocations(dubbo, grpc);
+
+        subscriber.unSubscribe(MetaData.builder().path("/order/find").build());
+        verify(grpc).remove(newGrpc);
+        verifyNoInteractions(dubbo);
+    }
+
     private static MetaDataHandler handler(final String rpcType) {
         MetaDataHandler handler = mock(MetaDataHandler.class);
         when(handler.rpcType()).thenReturn(rpcType);
