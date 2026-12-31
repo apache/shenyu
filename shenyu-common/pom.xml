@@ -143,6 +143,8 @@
                                  must also be produced when the build skips test compilation. -->
                             <skip>false</skip>
                             <includes>
+                                <include>META-INF/LICENSE</include>
+                                <include>META-INF/NOTICE</include>
                                 <include>matching-condition/corpus-v1.json</include>
                             </includes>
                         </configuration>
@@ -175,4 +177,66 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <profile>
+            <id>apache-release</id>
+            <build>
+                <plugins>
+                    <!-- This classifier contains only the JSON corpus. Its source is the
+                         corpus itself and its documentation is the matching contract. -->
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-resources-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>matching-condition-docs</id>
+                                <phase>process-test-resources</phase>
+                                <goals><goal>copy-resources</goal></goals>
+                                <configuration>
+                                    <outputDirectory>${project.build.testOutputDirectory}</outputDirectory>
+                                    <resources>
+                                        <resource>
+                                            <directory>${project.basedir}/../docs</directory>
+                                            <includes><include>matching-conditions.md</include></includes>
+                                        </resource>
+                                    </resources>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-jar-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>matching-condition-sources</id>
+                                <goals><goal>test-jar</goal></goals>
+                                <configuration>
+                                    <classifier>tests-sources</classifier>
+                                    <includes>
+                                        <include>matching-condition/corpus-v1.json</include>
+                                        <include>META-INF/LICENSE</include>
+                                        <include>META-INF/NOTICE</include>
+                                    </includes>
+                                </configuration>
+                            </execution>
+                            <execution>
+                                <id>matching-condition-javadoc</id>
+                                <goals><goal>test-jar</goal></goals>
+                                <configuration>
+                                    <classifier>tests-javadoc</classifier>
+                                    <includes>
+                                        <include>matching-conditions.md</include>
+                                        <include>META-INF/LICENSE</include>
+                                        <include>META-INF/NOTICE</include>
+                                    </includes>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

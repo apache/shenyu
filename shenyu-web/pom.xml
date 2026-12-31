@@ -104,6 +104,8 @@
                         </goals>
                         <configuration>
                             <includes>
+                                <include>META-INF/LICENSE</include>
+                                <include>META-INF/NOTICE</include>
                                 <include>org/apache/shenyu/web/contract/ContractProbe*.class</include>
                                 <include>org/apache/shenyu/web/contract/LegacyPluginRuntime.class</include>
                                 <include>org/apache/shenyu/web/contract/PluginContractAssertions*.class</include>
@@ -122,4 +124,52 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <profile>
+            <id>apache-release</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-source-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>contract-test-sources</id>
+                                <goals><goal>test-jar-no-fork</goal></goals>
+                                <configuration>
+                                    <classifier>tests-sources</classifier>
+                                    <includes>
+                                        <include>org/apache/shenyu/web/contract/*.java</include>
+                                        <include>META-INF/LICENSE</include>
+                                        <include>META-INF/NOTICE</include>
+                                    </includes>
+                                    <excludes><exclude>**/*Test*.java</exclude></excludes>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-javadoc-plugin</artifactId>
+                        <executions>
+                            <execution>
+                                <id>contract-test-javadoc</id>
+                                <goals><goal>test-jar</goal></goals>
+                                <configuration>
+                                    <testClassifier>tests-javadoc</testClassifier>
+                                    <sourcepath>src/test/java</sourcepath>
+                                    <sourceFileIncludes>
+                                        <sourceFileInclude>org/apache/shenyu/web/contract/*.java</sourceFileInclude>
+                                    </sourceFileIncludes>
+                                    <sourceFileExcludes><sourceFileExclude>**/*Test*.java</sourceFileExclude></sourceFileExcludes>
+                                    <testJavadocDirectory>${project.build.directory}/maven-shared-archive-resources</testJavadocDirectory>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>
