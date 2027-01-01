@@ -57,7 +57,7 @@ from Admin plugin enum listings. The redirect starter MUST register `redirectDis
 
 `RedirectDispatcherPlugin#sortAfter()` MUST return the set containing `redirect` and its
 `sortBefore()` MUST remain empty. `PluginEnum.REDIRECT_DISPATCHER`'s default code MUST remain
-`PluginEnum.REDIRECT.code + 2` and is used as the dispatcher's default `getOrder()`.
+`PluginEnum.REDIRECT.code + 1` and is used as the dispatcher's default `getOrder()`.
 
 Because the dispatcher has no Admin `PluginData`, the gateway resolves its anchor declarations
 through `ShenyuPluginCatalog` and `PluginOrderResolver` and applies the effective order through

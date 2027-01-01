@@ -79,8 +79,7 @@ public final class RedirectPluginTest {
 
     @Test
     public void testRootRedirectStashesHandle() {
-        RuleData ruleData = RuleData.builder().selectorId("selector-root").id("rule-root")
-                .handle("{\"redirectURI\":\"" + Constants.URI_ROOT_PATH_PREFIX + "test\"}").build();
+        RuleData ruleData = RuleData.builder().selectorId("selector-root").id("rule-root").build();
         RedirectHandle redirectHandle = new RedirectHandle();
         redirectHandle.setRedirectURI(Constants.URI_ROOT_PATH_PREFIX + "test");
         RedirectPluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), redirectHandle);
@@ -97,8 +96,7 @@ public final class RedirectPluginTest {
 
     @Test
     public void testExternalRedirectWritesResponse() {
-        RuleData ruleData = RuleData.builder().selectorId("selector-external").id("rule-external")
-                .handle("{\"redirectURI\":\"http://test.com/test\"}").build();
+        RuleData ruleData = RuleData.builder().selectorId("selector-external").id("rule-external").build();
         RedirectHandle redirectHandle = new RedirectHandle();
         redirectHandle.setRedirectURI("http://test.com/test");
         RedirectPluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), redirectHandle);

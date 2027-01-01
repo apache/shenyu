@@ -154,7 +154,7 @@ public enum PluginEnum {
      * It is not configured or persisted separately and only runs after redirect through
      * {@code ShenyuPlugin#sortAfter()}; the code is only its default order.
      */
-    REDIRECT_DISPATCHER(REDIRECT.code + 2, 0, "redirectDispatcher"),
+    REDIRECT_DISPATCHER(REDIRECT.code + 1, 0, "redirectDispatcher"),
 
     /**
      * Request plugin enum.

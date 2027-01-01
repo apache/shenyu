@@ -18,9 +18,13 @@
 package org.apache.shenyu.plugin.redirect;
 
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.RuleData;
+import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.RedirectHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
+import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
+import org.apache.shenyu.plugin.redirect.handler.RedirectPluginDataHandler;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -42,6 +46,7 @@ import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -121,6 +126,29 @@ public final class RedirectDispatchPluginTest {
 
         verify(chain).execute(exchange);
         verifyNoInteractions(dispatcherHandler);
+    }
+
+    @Test
+    public void testRedirectStashIsConsumedByDispatcherOnSameExchange() {
+        RuleData ruleData = RuleData.builder().selectorId("selector-flow").id("rule-flow").build();
+        RedirectHandle redirectHandle = new RedirectHandle();
+        redirectHandle.setRedirectURI(Constants.URI_ROOT_PATH_PREFIX + "target?key=value");
+        RedirectPluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), redirectHandle);
+        ShenyuPluginChain downstream = mock(ShenyuPluginChain.class);
+        when(chain.execute(exchange)).thenAnswer(invocation -> redirectDispatcherPlugin.execute(exchange, downstream));
+        when(dispatcherHandler.handle(any())).thenReturn(Mono.empty());
+
+        RedirectPlugin redirectPlugin = new RedirectPlugin();
+        StepVerifier.create(redirectPlugin.doExecute(exchange, chain, mock(SelectorData.class), ruleData))
+                .verifyComplete();
+
+        ArgumentCaptor<ServerWebExchange> captor = ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(dispatcherHandler).handle(captor.capture());
+        assertThat(captor.getValue().getRequest().getURI(),
+                is(URI.create(Constants.URI_ROOT_PATH_PREFIX + "target?key=value")));
+        assertFalse(exchange.getAttributes().containsKey(Constants.REDIRECT_HANDLE));
+        verifyNoInteractions(downstream);
+        new RedirectPluginDataHandler().removeRule(ruleData);
     }
 
     @Test

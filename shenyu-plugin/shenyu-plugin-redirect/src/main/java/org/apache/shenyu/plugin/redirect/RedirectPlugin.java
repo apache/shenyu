@@ -41,6 +41,14 @@ import java.util.Objects;
  */
 public class RedirectPlugin extends AbstractShenyuPlugin {
 
+    /**
+     * The root path prefix of a local redirect URI.
+     *
+     * @deprecated use {@link Constants#URI_ROOT_PATH_PREFIX} instead, retained for 2.7.x compatibility
+     */
+    @Deprecated
+    public static final String ROOT_PATH_PREFIX = Constants.URI_ROOT_PATH_PREFIX;
+
     private static final Logger LOG = LoggerFactory.getLogger(RedirectPlugin.class);
 
     @Override

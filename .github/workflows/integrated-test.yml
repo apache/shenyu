@@ -25,6 +25,8 @@ on:
         options:
           - all
           - shenyu-integrated-test-http
+          - shenyu-integrated-test-rewrite
+          - shenyu-integrated-test-redirect
   pull_request:
   push:
     branches:
