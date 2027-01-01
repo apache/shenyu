@@ -28,6 +28,7 @@ import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.AgentGatewayHttpToolConfig;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.plugin.agent.gateway.AgentGatewayConstants;
+import org.apache.shenyu.plugin.agent.gateway.AgentGatewayDeadlines;
 import org.apache.shenyu.plugin.agent.gateway.delegation.AgentHttpIdentityDelegator;
 import org.apache.shenyu.plugin.agent.gateway.delegation.AgentIdentityDelegationException;
 import org.apache.shenyu.plugin.agent.gateway.delegation.AgentIdentityDelegationException.Reason;
@@ -83,8 +84,6 @@ import java.util.function.Function;
  */
 public final class AgentHttpToolExecutor implements AgentHttpToolInvoker {
 
-    private static final Duration MAX_TIMER_DURATION = Duration.ofNanos(Long.MAX_VALUE);
-
     private final ServerWebExchange origin;
 
     private final ShenyuPluginChain chain;
@@ -127,7 +126,7 @@ public final class AgentHttpToolExecutor implements AgentHttpToolInvoker {
             if (delegated && Objects.isNull(identityDelegator)) {
                 return Mono.error(new AgentIdentityDelegationException(Reason.UNCONFIGURED));
             }
-            Duration remaining = Duration.between(Instant.now(), invocation.getDeadline());
+            Duration remaining = AgentGatewayDeadlines.remainingTimerDuration(invocation.getDeadline());
             if (remaining.isNegative() || remaining.isZero()) {
                 return Mono.error(delegated ? new AgentIdentityDelegationException(Reason.DEADLINE_EXCEEDED) : new TimeoutException("HTTP tool deadline expired"));
             }
@@ -138,16 +137,15 @@ public final class AgentHttpToolExecutor implements AgentHttpToolInvoker {
                 return Mono.error(new DataBufferLimitException("HTTP tool request exceeds its configured budget"));
             }
             URI target = URI.create("http://localhost" + path);
-            Duration timeout = remaining.compareTo(MAX_TIMER_DURATION) > 0 ? MAX_TIMER_DURATION : remaining;
             if (!delegated) {
-                return dispatch(tool, target, body, null, view).timeout(timeout);
+                return dispatch(tool, target, body, null, view).timeout(remaining);
             }
             return resolveCredential(tool, invocation, currentPolicy)
                     .flatMap(credential -> {
                         DelegatedHttpRoute route = new DelegatedHttpRoute(tool, credential, invocation.getDeadline(), currentPolicy);
                         route.checkValidity();
                         return dispatch(tool, target, body, route, view);
-                    }).timeout(timeout,
+                    }).timeout(remaining,
                             Mono.error(() -> new AgentIdentityDelegationException(Reason.DEADLINE_EXCEEDED)));
         });
     }

@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.agent.gateway.protocol;
 
 import org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig;
 import org.apache.shenyu.common.metrics.AgentAdmissionMetrics;
+import org.apache.shenyu.plugin.agent.gateway.AgentGatewayDeadlines;
 import reactor.core.publisher.Mono;
 
 import java.time.Instant;
@@ -33,8 +34,6 @@ import java.util.Deque;
 
 /** Deterministic gateway resource admission with bounded deadline-aware queues. */
 public final class AgentResourceAdmission implements AutoCloseable {
-
-    private static final Duration MAX_TIMER_DURATION = Duration.ofNanos(Long.MAX_VALUE);
 
     private volatile AgentGatewayAdmissionConfig config;
 
@@ -95,6 +94,7 @@ public final class AgentResourceAdmission implements AutoCloseable {
                         .then(Mono.defer(() -> Instant.now().isBefore(deadline) ? action : Mono.error(AgentAdmissionException.deadline())))
                         .doFinally(signal -> scope.release(acquired.wait));
             } catch (RuntimeException error) {
+                // Defensive release if pipeline assembly throws before doFinally attaches.
                 scope.release(acquired.wait);
                 return Mono.error(error);
             }
@@ -105,17 +105,13 @@ public final class AgentResourceAdmission implements AutoCloseable {
         if (!wait.queued) {
             return Mono.empty();
         }
-        Duration remaining = Duration.between(Instant.now(), deadline);
+        Duration remaining = AgentGatewayDeadlines.remainingTimerDuration(deadline);
         if (remaining.isNegative() || remaining.isZero()) {
             return Mono.error(AgentAdmissionException.deadline());
         }
         return wait.admission()
-                .timeout(clampTimerDuration(remaining))
+                .timeout(remaining)
                 .onErrorMap(TimeoutException.class, error -> AgentAdmissionException.deadline());
-    }
-
-    private static Duration clampTimerDuration(final Duration remaining) {
-        return remaining.compareTo(MAX_TIMER_DURATION) > 0 ? MAX_TIMER_DURATION : remaining;
     }
 
     private Scope remote(final String name) {

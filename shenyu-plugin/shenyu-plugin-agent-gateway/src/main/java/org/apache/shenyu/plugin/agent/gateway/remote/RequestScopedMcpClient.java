@@ -26,6 +26,7 @@ import org.apache.http.HttpHost;
 import org.apache.http.HttpRequest;
 import org.apache.shenyu.common.tracing.AgentTraceContext;
 import org.apache.shenyu.plugin.agent.gateway.AgentGatewayConstants;
+import org.apache.shenyu.plugin.agent.gateway.AgentGatewayDeadlines;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpProgress;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpRemoteCatalog;
 import reactor.core.publisher.Mono;
@@ -307,7 +308,7 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
         return Mono.deferContextual(context -> {
             McpTransportContext transport = context.getOrDefault(McpTransportContext.KEY, McpTransportContext.EMPTY);
             Instant deadline = transport.get("deadline") instanceof Instant value ? value : Instant.now().plus(RemoteMcpHttpSupport.DEFAULT_REQUEST_TIMEOUT);
-            Duration remaining = Duration.between(Instant.now(), deadline);
+            Duration remaining = AgentGatewayDeadlines.remainingTimerDuration(deadline);
             if (remaining.isNegative() || remaining.isZero()) {
                 return Mono.error(new TimeoutException("Deadline expired before session recovery"));
             }
@@ -390,7 +391,7 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
             message.set("params", JSON.valueToTree(params));
             McpTransportContext transportContext = context.getOrDefault(McpTransportContext.KEY, McpTransportContext.EMPTY);
             Instant deadline = transportContext.get("deadline") instanceof Instant value ? value : Instant.now().plus(RemoteMcpHttpSupport.DEFAULT_REQUEST_TIMEOUT);
-            Duration budget = Duration.between(Instant.now(), deadline);
+            Duration budget = AgentGatewayDeadlines.remainingTimerDuration(deadline);
             if (budget.isNegative() || budget.isZero()) {
                 return Mono.error(new TimeoutException("Deadline expired before upstream side effect"));
             }

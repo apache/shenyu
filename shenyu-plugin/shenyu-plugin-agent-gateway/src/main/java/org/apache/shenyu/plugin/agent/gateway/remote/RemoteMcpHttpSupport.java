@@ -24,6 +24,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.modelcontextprotocol.common.McpTransportContext;
+import org.apache.shenyu.plugin.agent.gateway.AgentGatewayDeadlines;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
 import reactor.core.publisher.Sinks;
@@ -98,7 +99,7 @@ final class RemoteMcpHttpSupport {
     Mono<HttpResponse<byte[]>> post(final HttpRequest.Builder builder, final ObjectNode message, final McpTransportContext context,
                                     final Function<byte[], HttpRequest.BodyPublisher> publisher, final HttpResponse.BodyHandler<byte[]> handler) {
         Instant deadline = context.get("deadline") instanceof Instant value ? value : Instant.now().plus(DEFAULT_REQUEST_TIMEOUT);
-        Duration budget = Duration.between(Instant.now(), deadline);
+        Duration budget = AgentGatewayDeadlines.remainingTimerDuration(deadline);
         if (budget.isNegative() || budget.isZero()) {
             return Mono.error(new TimeoutException("Deadline expired before upstream side effect"));
         }
