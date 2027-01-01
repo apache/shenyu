@@ -432,6 +432,55 @@ class AgentResourceAdmissionTest {
     }
 
     @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void unboundedAndFarFutureDeadlinesAdmitAndReleasePermitsCleanly(final boolean remote) {
+        controller = new AgentResourceAdmission(new AgentGatewayAdmissionConfig(1, 0, 1, 0, 1, 0));
+        for (Instant deadline : List.of(Instant.MAX, Instant.now().plus(Duration.ofDays(365L * 300)))) {
+            Mono<String> call = remote ? controller.withRemote("orders", deadline, Mono.just("ok"))
+                    : controller.withLocal(deadline, Mono.just("ok"));
+            StepVerifier.create(call).expectNext("ok").verifyComplete();
+            assertTrue(controller.snapshot().stream().allMatch(state -> state.inFlight() == 0 && state.queued() == 0),
+                    "permits must be released after unbounded deadline");
+        }
+        Mono<String> followUp = remote ? controller.withRemote("orders", Instant.now().plusSeconds(5), Mono.just("next"))
+                : controller.withLocal(Instant.now().plusSeconds(5), Mono.just("next"));
+        StepVerifier.create(followUp).expectNext("next").verifyComplete();
+        assertTrue(controller.snapshot().stream().allMatch(state -> state.inFlight() == 0 && state.queued() == 0));
+    }
+
+    @Test
+    void queuedWaiterWithUnboundedDeadlinePromotesAndCancelsWithoutLeakingPermits() throws Exception {
+        controller = new AgentResourceAdmission(new AgentGatewayAdmissionConfig(1, 1, 1, 1, 1, 1));
+        Sinks.Empty<Void> active = Sinks.empty();
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            StepVerifier.create(controller.withLocal(Instant.now().plusSeconds(5), active.asMono())).expectComplete().verifyLater();
+            await(controller, AgentAdmissionMetrics.Scope.GLOBAL, 1);
+
+            Future<?> promoted = executor.submit(() -> StepVerifier.create(controller.withLocal(Instant.MAX, Mono.just("promoted")))
+                    .expectNext("promoted").verifyComplete());
+            awaitQueued(controller, 1);
+            active.tryEmitEmpty();
+            promoted.get(5, TimeUnit.SECONDS);
+            assertTrue(controller.snapshot().stream().allMatch(state -> state.inFlight() == 0 && state.queued() == 0));
+
+            Sinks.Empty<Void> secondActive = Sinks.empty();
+            StepVerifier.create(controller.withLocal(Instant.now().plusSeconds(5), secondActive.asMono())).expectComplete().verifyLater();
+            await(controller, AgentAdmissionMetrics.Scope.GLOBAL, 1);
+            reactor.core.Disposable cancelled = controller.withLocal(Instant.MAX, Mono.just("unused")).subscribe();
+            awaitQueued(controller, 1);
+            cancelled.dispose();
+            awaitQueued(controller, 0);
+            assertEquals(1, controller.snapshot().get(0).inFlight());
+            secondActive.tryEmitEmpty();
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(2))
+                    .until(() -> controller.snapshot().stream().allMatch(state -> state.inFlight() == 0 && state.queued() == 0));
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"global", "local", "remote"})
     void reloadPromotionAndActiveCompletionUseConsistentLockOrder(final String scope) throws Exception {
         boolean global = "global".equals(scope);

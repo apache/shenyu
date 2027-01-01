@@ -19,6 +19,7 @@ package org.apache.shenyu.plugin.agent.gateway.protocol;
 
 import org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig;
 import org.apache.shenyu.common.metrics.AgentAdmissionMetrics;
+import org.apache.shenyu.plugin.agent.gateway.AgentGatewayDeadlines;
 import reactor.core.publisher.Mono;
 
 import java.time.Instant;
@@ -88,13 +89,29 @@ public final class AgentResourceAdmission implements AutoCloseable {
             if (Objects.nonNull(acquired.error)) {
                 return Mono.error(acquired.error);
             }
-            return acquired.wait.admission()
-                    .timeout(Duration.between(Instant.now(), deadline))
-                    .onErrorMap(TimeoutException.class,
-                            error -> AgentAdmissionException.deadline())
-                    .then(Mono.defer(() -> Instant.now().isBefore(deadline) ? action : Mono.error(AgentAdmissionException.deadline())))
-                    .doFinally(signal -> scope.release(acquired.wait));
+            try {
+                return awaitAdmission(acquired.wait, deadline)
+                        .then(Mono.defer(() -> Instant.now().isBefore(deadline) ? action : Mono.error(AgentAdmissionException.deadline())))
+                        .doFinally(signal -> scope.release(acquired.wait));
+            } catch (RuntimeException error) {
+                // Defensive release if pipeline assembly throws before doFinally attaches.
+                scope.release(acquired.wait);
+                return Mono.error(error);
+            }
         });
+    }
+
+    private static Mono<Void> awaitAdmission(final Wait wait, final Instant deadline) {
+        if (!wait.queued) {
+            return Mono.empty();
+        }
+        Duration remaining = AgentGatewayDeadlines.remainingTimerDuration(deadline);
+        if (remaining.isNegative() || remaining.isZero()) {
+            return Mono.error(AgentAdmissionException.deadline());
+        }
+        return wait.admission()
+                .timeout(remaining)
+                .onErrorMap(TimeoutException.class, error -> AgentAdmissionException.deadline());
     }
 
     private Scope remote(final String name) {

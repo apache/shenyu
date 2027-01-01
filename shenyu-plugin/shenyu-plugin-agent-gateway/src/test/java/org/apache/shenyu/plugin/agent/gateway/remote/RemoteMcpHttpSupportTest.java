@@ -18,15 +18,26 @@
 package org.apache.shenyu.plugin.agent.gateway.remote;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpServer;
+import io.modelcontextprotocol.common.McpTransportContext;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
+import reactor.test.StepVerifier;
 
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -147,5 +158,36 @@ class RemoteMcpHttpSupportTest {
         assertThrows(IllegalArgumentException.class, () -> RemoteMcpHttpSupport.parseMediaType(List.of()));
         assertThrows(IllegalArgumentException.class,
                 () -> RemoteMcpHttpSupport.parseMediaType(List.of("application/json", "text/event-stream")));
+    }
+
+    @Test
+    void postClampsUnboundedAndFarFutureDeadlinesOnRealHttpClient() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            byte[] response = PAYLOAD.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, response.length);
+            exchange.getResponseBody().write(response);
+            exchange.close();
+        });
+        server.start();
+        try {
+            URI endpoint = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/mcp");
+            RemoteServerBinding.Config config = new RemoteServerBinding.Config("orders", endpoint, "service/orders", "v1");
+            HttpClient http = RemoteMcpHttpSupport.newHttpClient(null);
+            RemoteMcpHttpSupport support = new RemoteMcpHttpSupport(http, config);
+            ObjectNode message = RemoteMcpHttpSupport.JSON.createObjectNode()
+                    .put("jsonrpc", "2.0").put("id", "1").put("method", "tools/list");
+            for (Instant deadline : List.of(Instant.MAX, Instant.now().plus(Duration.ofDays(365L * 300)))) {
+                McpTransportContext context = McpTransportContext.create(Map.of("deadline", deadline));
+                StepVerifier.create(support.post(HttpRequest.newBuilder(endpoint), message, context,
+                                HttpRequest.BodyPublishers::ofByteArray))
+                        .assertNext(response -> assertEquals(200, response.statusCode()))
+                        .verifyComplete();
+                await().atMost(Duration.ofSeconds(2)).untilAsserted(() -> assertEquals(0, support.pending()));
+            }
+        } finally {
+            server.stop(0);
+        }
     }
 }

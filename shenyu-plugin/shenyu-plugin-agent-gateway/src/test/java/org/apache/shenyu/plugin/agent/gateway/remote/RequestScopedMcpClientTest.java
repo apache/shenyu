@@ -1004,6 +1004,74 @@ class RequestScopedMcpClientTest {
     }
 
     @Test
+    void unboundedAndFarFutureDeadlinesSucceedAcrossSessionTransportAndRemoteDispatcher() throws Exception {
+        try (Fixture fixture = new Fixture(false)) {
+            RequestScopedMcpClient client = fixture.client();
+            var admission = org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpResourceAdmission.create(
+                    new org.apache.shenyu.common.dto.AgentGatewayAdmissionConfig(1, 0, 1, 0, 1, 0));
+            try {
+                StepVerifier.create(client.callRaw(new McpSchema.CallToolRequest("lookup", Map.of("token", "unbounded-init")))
+                        .contextWrite(context -> context.put(McpTransportContext.KEY,
+                                McpTransportContext.create(Map.of("deadline", Instant.MAX)))))
+                        .assertNext(result -> assertEquals("unbounded-init", result.path("structuredContent").path("token").textValue()))
+                        .verifyComplete();
+                awaitIdle(client);
+
+                Instant farFuture = Instant.now().plus(Duration.ofDays(365L * 300));
+                StepVerifier.create(client.callRaw(new McpSchema.CallToolRequest("lookup", Map.of("token", "far-future")))
+                        .contextWrite(context -> context.put(McpTransportContext.KEY,
+                                McpTransportContext.create(Map.of("deadline", farFuture)))))
+                        .assertNext(result -> assertEquals("far-future", result.path("structuredContent").path("token").textValue()))
+                        .verifyComplete();
+                awaitIdle(client);
+
+                ObjectNode definition = RemoteMcpHttpSupport.JSON.createObjectNode()
+                        .put("name", "orders.lookup")
+                        .put("description", "lookup");
+                definition.putObject("inputSchema").put("type", "object");
+                AgentMcpRemoteCatalog.Snapshot snapshot = new AgentMcpRemoteCatalog.Snapshot() {
+                    @Override
+                    public Map<String, ObjectNode> definitions() {
+                        return Map.of("orders.lookup", definition);
+                    }
+
+                    @Override
+                    public Mono<ObjectNode> invoke(final String toolName, final JsonObject arguments,
+                                                   final AgentMcpExecutionContext context) {
+                        return client.callRaw(new McpSchema.CallToolRequest("lookup", Map.of("token", "dispatcher-remote")))
+                                .contextWrite(view -> view.put(McpTransportContext.KEY,
+                                        McpTransportContext.create(Map.of("deadline", context.getDeadline()))));
+                    }
+                };
+                final AgentMcpDispatcher dispatcher = new AgentMcpDispatcher(new AgentToolRegistry(List.of()), "fixture", "1",
+                        operation -> operation.apply(snapshot),
+                        new org.apache.shenyu.plugin.agent.gateway.resource.AgentResourceRegistry(List.of()),
+                        admission, new org.apache.shenyu.plugin.agent.gateway.prompt.AgentPromptRegistry(List.of()), null);
+                String body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"orders.lookup\",\"_meta\":{"
+                        + "\"io.modelcontextprotocol/protocolVersion\":\"2026-07-28\",\"io.modelcontextprotocol/clientCapabilities\":{}}}}";
+                org.springframework.http.HttpHeaders headers = new org.springframework.http.HttpHeaders();
+                headers.set("MCP-Protocol-Version", "2026-07-28");
+                headers.set("Mcp-Method", "tools/call");
+                headers.set("Mcp-Name", "orders.lookup");
+                var request = new org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpRequestParser()
+                        .parse(body.getBytes(StandardCharsets.UTF_8), headers, 8192);
+                StepVerifier.create(dispatcher.dispatch(request,
+                                () -> new AgentMcpExecutionContext("req-remote", "alice", "rule", 1,
+                                        Set.of("orders.lookup"), Set.of("orders.lookup"))))
+                        .assertNext(response -> assertEquals("dispatcher-remote",
+                                response.path("result").path("structuredContent").path("token").textValue()))
+                        .verifyComplete();
+                await().atMost(WAIT).untilAsserted(() -> assertTrue(admission.snapshot().stream()
+                        .allMatch(state -> state.inFlight() == 0 && state.queued() == 0)));
+                awaitIdle(client);
+            } finally {
+                admission.close();
+                client.closeGracefully().block(WAIT);
+            }
+        }
+    }
+
+    @Test
     void safeDirectoryFailureDoesNotClaimUnknownMutatingOutcome() {
         AgentMcpRemoteCatalog catalog = operation -> Mono.error(new RemoteSessionExpiredException());
         AgentMcpDispatcher dispatcher = new AgentMcpDispatcher(new AgentToolRegistry(List.of()), "fixture", "1", catalog);

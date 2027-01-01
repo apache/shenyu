@@ -475,6 +475,28 @@ class AgentMcpDispatcherTest {
     }
 
     @Test
+    void shouldAdmitAndReleaseLocalToolWithDefaultUnboundedDeadline() {
+        AgentMcpResourceAdmission.ResourceAdmissionController admission = AgentMcpResourceAdmission.create(
+                new AgentGatewayAdmissionConfig(1, 0, 1, 0, 1, 0));
+        try {
+            AgentToolProvider tool = provider("order_status", input -> Mono.just(input.getArguments()));
+            AgentMcpDispatcher dispatcher = new AgentMcpDispatcher(new AgentToolRegistry(List.of(tool)),
+                    "shenyu-agent-gateway", AgentGatewayConstants.MCP_SERVER_VERSION, null, admission);
+            StepVerifier.create(dispatcher.dispatch(request("tools/call", "1", "order_status"),
+                            () -> new AgentMcpExecutionContext("internal-A", "A", "rule", 1, Set.of("order_status"), Set.of("order_status"))))
+                    .assertNext(response -> assertFalse(response.path("result").path("isError").booleanValue()))
+                    .verifyComplete();
+            assertTrue(admission.snapshot().stream().allMatch(state -> state.inFlight() == 0 && state.queued() == 0));
+            StepVerifier.create(dispatcher.dispatch(request("tools/call", "2", "order_status"), () -> context("A", Set.of("order_status"))))
+                    .assertNext(response -> assertFalse(response.path("result").path("isError").booleanValue()))
+                    .verifyComplete();
+            assertTrue(admission.snapshot().stream().allMatch(state -> state.inFlight() == 0 && state.queued() == 0));
+        } finally {
+            admission.close();
+        }
+    }
+
+    @Test
     void quotaDenialPreventsLocalExecutionAndMapsToQuotaProtocolFailure() {
         AtomicInteger calls = new AtomicInteger();
         AgentMcpQuotaGovernor governor = quotaGovernor(false,
