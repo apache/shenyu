@@ -277,16 +277,13 @@ public class HttpSyncDataService implements SyncDataService {
     private Request listenerRequest(final String server) {
         MultiValueMap<String, String> params = new LinkedMultiValueMap<>(8);
         for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
-            // The server may already have rolled back to the last good digest.
-            if (factory.recoveryDelaySeconds(group) > 0) {
-                params.put(group.name(), Lists.newArrayList(UNAPPLIED_SNAPSHOT_VERSION));
-                continue;
-            }
-            ConfigData<?> cacheConfig = factory.cacheConfigData(group);
-            if (Objects.nonNull(cacheConfig)) {
-                String value = String.join(",", cacheConfig.getMd5(), String.valueOf(cacheConfig.getLastModifyTime()));
-                params.put(group.name(), Lists.newArrayList(value));
-            }
+            // Admin requires every group, even when validation rejected its first snapshot.
+            final boolean recovering = factory.recoveryDelaySeconds(group) > 0;
+            final ConfigData<?> cacheConfig = factory.cacheConfigData(group);
+            final String value = recovering || Objects.isNull(cacheConfig)
+                    ? UNAPPLIED_SNAPSHOT_VERSION
+                    : String.join(",", cacheConfig.getMd5(), String.valueOf(cacheConfig.getLastModifyTime()));
+            params.put(group.name(), Lists.newArrayList(value));
         }
         params.put("namespaceId", Lists.newArrayList(shenyuConfig.getNamespace()));
         LOG.debug("listener params: [{}]", params);

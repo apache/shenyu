@@ -39,6 +39,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -52,6 +53,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -72,6 +74,8 @@ final class HttpSnapshotRecoveryTest {
     private final PluginDataSubscriber subscriber = mock(PluginDataSubscriber.class);
 
     private final List<String> advertised = new ArrayList<>();
+
+    private Request lastListenerRequest;
 
     @BeforeEach
     @AfterEach
@@ -145,6 +149,41 @@ final class HttpSnapshotRecoveryTest {
             } finally {
                 service.close();
             }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            """
+            {"id":"s1","pluginName":"divide","namespaceId":"foreign"}
+            """,
+            """
+            {"id":"s1"}
+            """
+    })
+    void requestsAllGroupsAfterInitialSelectorValidationFails(final String invalidRow) throws Exception {
+        final List<String> payloads = List.of(
+                """
+                {"data":{"SELECTOR":{"md5":"bad","lastModifyTime":1,"data":[%s]},
+                         "RULE":{"md5":"r1","lastModifyTime":1,"data":[]}}}
+                """.formatted(invalidRow),
+                """
+                {"data":{"SELECTOR":{"md5":"good","lastModifyTime":2,"data":[{"id":"s1","pluginName":"divide"}]}}}
+                """
+        );
+        final HttpSyncDataService service = serviceWithPayloads(ConfigGroupEnum.SELECTOR, subscriber, payloads);
+        try {
+            poll(service);
+            assertEquals("0,0", lastListenerRequest.url().queryParameter("SELECTOR"));
+            assertEquals("r1,1", lastListenerRequest.url().queryParameter("RULE"));
+            for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
+                assertNotNull(lastListenerRequest.url().queryParameter(group.name()), group.name());
+            }
+            poll(service);
+            assertEquals(List.of("0,0", "good,2"), advertised);
+            verifyApplyCount(ConfigGroupEnum.SELECTOR, 1);
+        } finally {
+            service.close();
         }
     }
 
@@ -383,6 +422,7 @@ final class HttpSnapshotRecoveryTest {
         when(client.newCall(any(Request.class))).thenAnswer(invocation -> {
             final Request request = invocation.getArgument(0);
             if ("POST".equals(request.method())) {
+                lastListenerRequest = request;
                 advertised.add(request.url().queryParameter(group.name()));
                 return response(remaining.isEmpty() ? "{\"data\":[]}" : "{\"data\":[\"RULE\",\"SELECTOR\"]}");
             }

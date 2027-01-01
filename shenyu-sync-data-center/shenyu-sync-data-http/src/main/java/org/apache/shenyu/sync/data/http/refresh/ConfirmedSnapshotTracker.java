@@ -29,6 +29,8 @@ import java.util.function.Consumer;
 
 /**
  * Coordinates application confirmation and bounded retry backoff for HTTP snapshots.
+ * Polls during deferred work advertise the group as unapplied until completion confirms the digest.
+ * Subscriber runtime exceptions join the tracked failure. Errors propagate to the caller.
  *
  * @param <T> the snapshot row type
  */

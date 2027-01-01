@@ -184,7 +184,7 @@ public final class DataRefreshFactory {
     /**
      * Delay polling while a fetched snapshot is pending or needs to be retried.
      *
-     * @param groups the groups requested in the fetch
+     * @param groups only the groups requested in this fetch, so unrelated retries do not delay the poll
      * @return the maximum delay in seconds across the requested groups, or zero when no recovery is needed
      */
     public int recoveryDelaySeconds(final ConfigGroupEnum... groups) {
