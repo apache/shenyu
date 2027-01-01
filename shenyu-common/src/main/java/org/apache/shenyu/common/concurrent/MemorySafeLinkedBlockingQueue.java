@@ -87,29 +87,31 @@ public class MemorySafeLinkedBlockingQueue<E> extends LinkedBlockingQueue<E> {
 
     @Override
     public void put(final E e) throws InterruptedException {
-        if (!hasRemainedMemory()) {
-            rejector.reject(e, this);
-            return;
+        if (checkMemory(e)) {
+            super.put(e);
         }
-        super.put(e);
     }
 
     @Override
     public boolean offer(final E e, final long timeout, final TimeUnit unit) throws InterruptedException {
-        if (!hasRemainedMemory()) {
-            rejector.reject(e, this);
-            return false;
-        }
-        return super.offer(e, timeout, unit);
+        return checkMemory(e) && super.offer(e, timeout, unit);
     }
 
     @Override
     public boolean offer(final E e) {
-        if (!hasRemainedMemory()) {
-            rejector.reject(e, this);
-            return false;
+        return checkMemory(e) && offerWithoutMemoryCheck(e);
+    }
+
+    final boolean checkMemory(final E e) {
+        if (hasRemainedMemory()) {
+            return true;
         }
-        return super.offer(e);
+        reject(e);
+        return false;
+    }
+
+    final void reject(final E e) {
+        rejector.reject(e, this);
     }
 
     boolean offerWithoutMemoryCheck(final E e) {

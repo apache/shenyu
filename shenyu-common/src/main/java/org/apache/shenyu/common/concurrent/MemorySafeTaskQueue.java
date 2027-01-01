@@ -17,18 +17,27 @@
 
 package org.apache.shenyu.common.concurrent;
 
+import com.google.common.util.concurrent.Monitor;
+
 import java.util.Collection;
+import java.util.concurrent.TimeUnit;
 
 /**
- * MemorySafeTaskQueue in the {@link org.apache.shenyu.common.concurrent.ShenyuThreadPoolExecutor}.
- * It offer a task if the executor's submittedTaskCount less than currentPoolThreadSize
- * or the currentPoolThreadSize more than executor's maximumPoolSize.
- * That can make the executor create new worker
- * when the task num is bigger than corePoolSize but less than maximumPoolSize.
+ * Free-memory checked queue for {@link ShenyuThreadPoolExecutor}. Below the maximum
+ * pool size, {@code offer} queues work only for a worker waiting in {@code take}
+ * or timed {@code poll}. If queued tasks cover all waiters, it returns
+ * {@code false} to let the executor start another worker. Fixed and full pools
+ * queue tasks subject to the usual memory check.
  */
 public class MemorySafeTaskQueue<R extends Runnable> extends MemorySafeLinkedBlockingQueue<Runnable> implements TaskQueue<Runnable> {
 
     private static final long serialVersionUID = -1998413481091670338L;
+
+    private final Monitor mutations = new Monitor();
+
+    private final Monitor.Guard notFull = mutations.newGuard(() -> super.remainingCapacity() > 0);
+
+    private final TaskQueueWaiters waiters = new TaskQueueWaiters(this, mutations);
 
     private EagerExecutorService executor;
 
@@ -38,6 +47,10 @@ public class MemorySafeTaskQueue<R extends Runnable> extends MemorySafeLinkedBlo
 
     public MemorySafeTaskQueue(final Collection<? extends Runnable> c, final int maxFreeMemory) {
         super(c, maxFreeMemory);
+    }
+
+    final Monitor mutationMonitor() {
+        return mutations;
     }
 
     @Override
@@ -51,8 +64,59 @@ public class MemorySafeTaskQueue<R extends Runnable> extends MemorySafeLinkedBlo
     }
 
     @Override
+    public Runnable take() throws InterruptedException {
+        return executor instanceof ShenyuThreadPoolExecutor pool && pool.canGrow() ? waiters.take() : super.take();
+    }
+
+    @Override
+    public Runnable poll(final long timeout, final TimeUnit unit) throws InterruptedException {
+        return executor instanceof ShenyuThreadPoolExecutor pool && pool.canGrow() ? waiters.poll(timeout, unit) : super.poll(timeout, unit);
+    }
+
+    @Override
     public boolean offer(final Runnable runnable) {
-        return TaskQueue.super.offer(runnable);
+        if (!(executor instanceof ShenyuThreadPoolExecutor pool)) {
+            return TaskQueue.super.offer(runnable);
+        }
+        if (!pool.needsIdleWorker()) {
+            return doOffer(runnable);
+        }
+        mutations.enter();
+        try {
+            if (!waiters.hasSpareWorker()) {
+                return false;
+            }
+            if (hasRemainedMemory()) {
+                return super.offerWithoutMemoryCheck(runnable);
+            }
+        } finally {
+            mutations.leave();
+        }
+        // A user-supplied rejector can call back into the executor.
+        reject(runnable);
+        return false;
+    }
+
+    @Override
+    public boolean offer(final Runnable runnable, final long timeout, final TimeUnit unit) throws InterruptedException {
+        if (!checkMemory(runnable)) {
+            return false;
+        }
+        // Match LinkedBlockingQueue: even a zero-timeout retry can wait for the lock.
+        mutations.enterInterruptibly();
+        try {
+            return mutations.waitFor(notFull, timeout, unit) && super.offerWithoutMemoryCheck(runnable);
+        } finally {
+            mutations.leave();
+        }
+    }
+
+    @Override
+    public void put(final Runnable runnable) throws InterruptedException {
+        if (checkMemory(runnable)) {
+            mutations.enterWhen(notFull);
+            enqueueAndLeave(runnable);
+        }
     }
 
     @Override
@@ -60,4 +124,26 @@ public class MemorySafeTaskQueue<R extends Runnable> extends MemorySafeLinkedBlo
         return super.offer(runnable);
     }
 
+    @Override
+    boolean offerWithoutMemoryCheck(final Runnable runnable) {
+        if ((executor instanceof ShenyuThreadPoolExecutor pool && pool.canGrow()) || waiters.hasWaiters()) {
+            mutations.enter();
+            return enqueueAndLeave(runnable);
+        }
+        final boolean offered = super.offerWithoutMemoryCheck(runnable);
+        // Growth may have been enabled while the fixed-pool offer was in progress.
+        if (waiters.hasWaiters()) {
+            mutations.enter();
+            mutations.leave();
+        }
+        return offered;
+    }
+
+    private boolean enqueueAndLeave(final Runnable runnable) {
+        try {
+            return super.offerWithoutMemoryCheck(runnable);
+        } finally {
+            mutations.leave();
+        }
+    }
 }

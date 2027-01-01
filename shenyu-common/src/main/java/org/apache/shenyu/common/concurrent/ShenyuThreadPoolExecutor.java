@@ -26,7 +26,9 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
 
 /**
- * ShenyuThreadPoolExecutor.
+ * Eager executor for the memory-aware task queues. In a growable pool, blocking
+ * queue consumers are assumed to be pool workers. An external caller of
+ * {@code getQueue().take()} or timed {@code poll} also counts as a waiter.
  */
 public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements EagerExecutorService {
 
@@ -44,6 +46,16 @@ public class ShenyuThreadPoolExecutor extends ThreadPoolExecutor implements Eage
                 unwrapHandler(Objects.requireNonNull(handler, "handler must not be null")),
                 rejectedCount));
         workQueue.setExecutor(this);
+    }
+
+    boolean canGrow() {
+        return getMaximumPoolSize() > getCorePoolSize();
+    }
+
+    boolean needsIdleWorker() {
+        // Read the pool size before locking the queue. shutdownNow drains it while holding mainLock.
+        final int maximum = getMaximumPoolSize();
+        return maximum > getCorePoolSize() && getPoolSize() < maximum;
     }
 
     /**
