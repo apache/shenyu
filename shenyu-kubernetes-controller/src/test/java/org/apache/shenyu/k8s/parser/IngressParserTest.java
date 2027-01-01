@@ -109,6 +109,82 @@ public class IngressParserTest {
     }
 
     @Test
+    public void testDispatchAddsSingleContextPathConfigForMultiplePrefixPathsInSingleRule() {
+        V1IngressRule rule = new V1IngressRuleBuilder().withNewHttp().withPaths(
+                new V1HTTPIngressPathBuilder()
+                        .withPath("/alpha")
+                        .withPathType("Prefix")
+                        .withNewBackend()
+                            .withNewService().withName(SERVICE_NAME).withNewPort().withNumber(9090).endPort().endService()
+                        .endBackend()
+                        .build(),
+                new V1HTTPIngressPathBuilder()
+                        .withPath("/beta")
+                        .withPathType("Prefix")
+                        .withNewBackend()
+                            .withNewService().withName(SERVICE_NAME).withNewPort().withNumber(9090).endPort().endService()
+                        .endBackend()
+                        .build())
+                .endHttp().build();
+        Map<String, String> annotations = new HashMap<>();
+        annotations.put(IngressConstants.K8S_INGRESS_CLASS_ANNOTATION_KEY, IngressConstants.SHENYU_INGRESS_CLASS);
+        annotations.put(IngressConstants.PLUGIN_CONTEXT_PATH_PATH, "/test");
+        V1Ingress ingress = new V1IngressBuilder()
+                .withNewMetadata().withName("multi-prefix-rule").withNamespace(NAMESPACE)
+                .withAnnotations(annotations).withLabels(new HashMap<>()).endMetadata()
+                .withNewSpec().withRules(rule).endSpec()
+                .withKind("Ingress")
+                .build();
+
+        List<ShenyuMemoryConfig> configs = ingressParser.parse(ingress, mock(CoreV1Api.class));
+
+        assertEquals(2, configs.size());
+        long contextPathRouteCount = pluginNames(configs).stream()
+                .filter(PluginEnum.CONTEXT_PATH.getName()::equals)
+                .count();
+        assertEquals(2L, contextPathRouteCount);
+    }
+
+    @Test
+    public void testDispatchAddsSingleContextPathConfigForMultiplePrefixRules() {
+        V1IngressRule firstRule = new V1IngressRuleBuilder().withHost("a.example.com").withNewHttp().withPaths(
+                new V1HTTPIngressPathBuilder()
+                        .withPath("/alpha")
+                        .withPathType("Prefix")
+                        .withNewBackend()
+                            .withNewService().withName(SERVICE_NAME).withNewPort().withNumber(9090).endPort().endService()
+                        .endBackend()
+                        .build())
+                .endHttp().build();
+        V1IngressRule secondRule = new V1IngressRuleBuilder().withHost("b.example.com").withNewHttp().withPaths(
+                new V1HTTPIngressPathBuilder()
+                        .withPath("/beta")
+                        .withPathType("Prefix")
+                        .withNewBackend()
+                            .withNewService().withName(SERVICE_NAME).withNewPort().withNumber(9090).endPort().endService()
+                        .endBackend()
+                        .build())
+                .endHttp().build();
+        Map<String, String> annotations = new HashMap<>();
+        annotations.put(IngressConstants.K8S_INGRESS_CLASS_ANNOTATION_KEY, IngressConstants.SHENYU_INGRESS_CLASS);
+        annotations.put(IngressConstants.PLUGIN_CONTEXT_PATH_PATH, "/test");
+        V1Ingress ingress = new V1IngressBuilder()
+                .withNewMetadata().withName("multi-prefix-rules").withNamespace(NAMESPACE)
+                .withAnnotations(annotations).withLabels(new HashMap<>()).endMetadata()
+                .withNewSpec().withRules(firstRule, secondRule).endSpec()
+                .withKind("Ingress")
+                .build();
+
+        List<ShenyuMemoryConfig> configs = ingressParser.parse(ingress, mock(CoreV1Api.class));
+
+        assertEquals(2, configs.size());
+        long contextPathRouteCount = pluginNames(configs).stream()
+                .filter(PluginEnum.CONTEXT_PATH.getName()::equals)
+                .count();
+        assertEquals(2L, contextPathRouteCount);
+    }
+
+    @Test
     public void testDispatchToDubboWhenEnabled() {
         Map<String, String> annotations = new HashMap<>();
         annotations.put(IngressConstants.PLUGIN_DUBBO_ENABLED, "true");

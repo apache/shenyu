@@ -152,11 +152,11 @@ public class IngressParser implements K8sResourceListParser<V1Ingress> {
             if (Objects.isNull(rule.getHttp())) {
                 continue;
             }
-            List<V1HTTPIngressPath> paths = rule.getHttp().getPaths();
-            for (V1HTTPIngressPath path : paths) {
+            for (V1HTTPIngressPath path : CollectionUtils.emptyIfNull(rule.getHttp().getPaths())) {
                 if ("Prefix".equals(path.getPathType())) {
                     ContextPathParser contextPathParser = new ContextPathParser(serviceLister, endpointsLister);
                     shenyuMemoryConfigList.add(contextPathParser.parse(ingress, coreV1Api));
+                    return;
                 }
             }
         }
