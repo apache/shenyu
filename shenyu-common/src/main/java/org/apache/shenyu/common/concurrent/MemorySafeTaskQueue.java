@@ -99,10 +99,16 @@ public class MemorySafeTaskQueue<R extends Runnable> extends MemorySafeLinkedBlo
 
     @Override
     public boolean offer(final Runnable runnable, final long timeout, final TimeUnit unit) throws InterruptedException {
-        if (!checkMemory(runnable) || !mutations.enterWhen(notFull, timeout, unit)) {
+        if (!checkMemory(runnable)) {
             return false;
         }
-        return enqueueAndLeave(runnable);
+        // Match LinkedBlockingQueue: even a zero-timeout retry can wait for the lock.
+        mutations.enterInterruptibly();
+        try {
+            return mutations.waitFor(notFull, timeout, unit) && super.offerWithoutMemoryCheck(runnable);
+        } finally {
+            mutations.leave();
+        }
     }
 
     @Override
@@ -120,7 +126,7 @@ public class MemorySafeTaskQueue<R extends Runnable> extends MemorySafeLinkedBlo
 
     @Override
     boolean offerWithoutMemoryCheck(final Runnable runnable) {
-        if (executor instanceof ShenyuThreadPoolExecutor pool && pool.canGrow() || waiters.hasWaiters()) {
+        if ((executor instanceof ShenyuThreadPoolExecutor pool && pool.canGrow()) || waiters.hasWaiters()) {
             mutations.enter();
             return enqueueAndLeave(runnable);
         }

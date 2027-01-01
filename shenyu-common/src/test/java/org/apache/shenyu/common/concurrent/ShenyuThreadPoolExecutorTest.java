@@ -178,6 +178,30 @@ public class ShenyuThreadPoolExecutorTest {
     }
 
     @Test
+    public void testZeroTimeoutRetryWaitsForQueueLock() throws Exception {
+        MemorySafeTaskQueue<Runnable> queue = new MemorySafeTaskQueue<>(1);
+        ShenyuThreadPoolExecutor executor = getTestExecutor(queue);
+        CountDownLatch ran = new CountDownLatch(1);
+        Monitor monitor = queue.mutationMonitor();
+        try {
+            Future<Boolean> retry;
+            monitor.enter();
+            try {
+                // The first worker starts directly and must contend for the monitor on retry.
+                retry = executor.submit(() -> queue.retryOffer(ran::countDown, 0, TimeUnit.MILLISECONDS));
+                await().atMost(5, TimeUnit.SECONDS).until(() -> monitor.hasQueuedThreads() || retry.isDone());
+            } finally {
+                monitor.leave();
+            }
+            assertTrue(retry.get(5, TimeUnit.SECONDS));
+            assertTrue(ran.await(5, TimeUnit.SECONDS));
+        } finally {
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     public void testFailedMemoryCheckReleasesIdleWorker() throws Exception {
         MemoryLimitedTaskQueue<Runnable> queue = new MemoryLimitedTaskQueue<>(1, instrumentation);
         ShenyuThreadPoolExecutor executor = getTestExecutor(queue);
@@ -233,8 +257,11 @@ public class ShenyuThreadPoolExecutorTest {
         try {
             executor.allowCoreThreadTimeOut(true);
             executor.setKeepAliveTime(10, TimeUnit.MILLISECONDS);
-            assertTrue(executor.prestartCoreThread());
-            await().atMost(5, TimeUnit.SECONDS).until(() -> executor.getPoolSize() == 0);
+            Thread worker = executor.submit(Thread::currentThread).get(5, TimeUnit.SECONDS);
+            // processWorkerExit can still start a replacement after the pool size drops to zero.
+            worker.join(TimeUnit.SECONDS.toMillis(5));
+            assertFalse(worker.isAlive());
+            assertEquals(0, executor.getPoolSize());
             assertFalse(queue.offer(() -> { }));
             executor.setKeepAliveTime(60, TimeUnit.SECONDS);
             FutureTask<Void> first = new FutureTask<>(gate::runTask);
