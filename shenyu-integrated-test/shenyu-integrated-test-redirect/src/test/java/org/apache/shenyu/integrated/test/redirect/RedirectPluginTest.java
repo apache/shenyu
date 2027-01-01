@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-package org.apache.shenyu.integrated.test.http.combination;
+package org.apache.shenyu.integrated.test.redirect;
 
 import org.apache.shenyu.common.dto.ConditionData;
 import org.apache.shenyu.common.dto.convert.rule.RedirectHandle;
@@ -37,14 +37,17 @@ import java.util.List;
 import java.util.Map;
 
 import static org.hamcrest.CoreMatchers.is;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.hamcrest.MatcherAssert.assertThat;
 
+/**
+ * The integrated test for the redirect plugin itself: root-path redispatch, absolute redirect and pass-through.
+ */
 public final class RedirectPluginTest extends AbstractPluginDataInit {
-    
+
     @BeforeAll
     public static void setup() throws IOException {
         String pluginResult = initPlugin(PluginEnum.REDIRECT.getName(), "");
@@ -52,7 +55,7 @@ public final class RedirectPluginTest extends AbstractPluginDataInit {
         String selectorAndRulesResult = initSelectorAndRules(PluginEnum.REDIRECT.getName(), "", buildSelectorConditionList(), buildRuleLocalDataList());
         assertThat(selectorAndRulesResult, is("success"));
     }
-    
+
     @Test
     public void testRedirectPlugin() throws IOException {
         final String redirectUserId = "111";
@@ -73,7 +76,7 @@ public final class RedirectPluginTest extends AbstractPluginDataInit {
         assertNotNull(result);
         assertEquals(notRedirectUserId, result.get("userId"));
     }
-    
+
     private static List<ConditionData> buildSelectorConditionList() {
         ConditionData conditionData = new ConditionData();
         conditionData.setParamType(ParamTypeEnum.URI.getName());
@@ -81,14 +84,14 @@ public final class RedirectPluginTest extends AbstractPluginDataInit {
         conditionData.setParamValue("/http/test/path/111");
         return Collections.singletonList(conditionData);
     }
-    
+
     private static List<RuleLocalData> buildRuleLocalDataList() {
         List<RuleLocalData> ruleLocalDataList = new ArrayList<>();
         ruleLocalDataList.add(buildRuleLocalData("http://localhost:9195/http/test/path/222?name=redirectToOuterPath", "/http/test/path/111", "redirectToOuterPath"));
         ruleLocalDataList.add(buildRuleLocalData("/actuator/health", "/http/test/path/111", "redirectToInnerPath"));
         return ruleLocalDataList;
     }
-    
+
     private static RuleLocalData buildRuleLocalData(final String redirectURI, final String uri, final String query) {
         RuleLocalData ruleLocalData = new RuleLocalData();
         RedirectHandle redirectHandle = new RedirectHandle();
@@ -97,14 +100,14 @@ public final class RedirectPluginTest extends AbstractPluginDataInit {
         ruleLocalData.setConditionDataList(buildRuleConditionList(uri, query));
         return ruleLocalData;
     }
-    
+
     private static List<ConditionData> buildRuleConditionList(final String uri, final String query) {
         List<ConditionData> results = new ArrayList<>();
         results.add(buildConditionData(ParamTypeEnum.URI.getName(), uri));
         results.add(buildConditionData(ParamTypeEnum.QUERY.getName(), query));
         return results;
     }
-    
+
     private static ConditionData buildConditionData(final String paramType, final String paramValue) {
         ConditionData conditionData = new ConditionData();
         conditionData.setParamType(paramType);
@@ -113,7 +116,7 @@ public final class RedirectPluginTest extends AbstractPluginDataInit {
         conditionData.setParamValue(paramValue);
         return conditionData;
     }
-    
+
     @AfterAll
     public static void clean() throws IOException {
         cleanPluginData(PluginEnum.REDIRECT.getName());

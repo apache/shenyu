@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.plugin.redirect;
 
+import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.RedirectHandle;
@@ -30,17 +31,22 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
-import org.springframework.web.reactive.DispatcherHandler;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.is;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.mockito.ArgumentMatchers.any;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -56,31 +62,54 @@ public final class RedirectPluginTest {
     @Mock
     private ShenyuPluginChain chain;
 
-    @Mock
-    private DispatcherHandler dispatcherHandler;
-
     @BeforeEach
     public void setUp() {
         exchange = MockServerWebExchange.from(MockServerHttpRequest.get("localhost").build());
-        redirectPlugin = new RedirectPlugin(dispatcherHandler);
+        redirectPlugin = new RedirectPlugin();
     }
 
     @Test
-    public void testRedirectPlugin() {
-        RuleData ruleData = new RuleData();
+    public void testRedirectPluginWithoutHandle() {
+        RuleData ruleData = RuleData.builder().selectorId("selector-missing").id("rule-missing").build();
         when(chain.execute(exchange)).thenReturn(Mono.empty());
-        SelectorData selectorData = mock(SelectorData.class);
-        StepVerifier.create(redirectPlugin.doExecute(exchange, chain, selectorData, ruleData)).expectSubscription().verifyComplete();
-        ruleData.setHandle("{\"redirectURI\":\"/test\"}");
+        StepVerifier.create(redirectPlugin.doExecute(exchange, chain, mock(SelectorData.class), ruleData))
+                .verifyComplete();
+        verify(chain).execute(exchange);
+    }
+
+    @Test
+    public void testRootRedirectStashesHandle() {
+        RuleData ruleData = RuleData.builder().selectorId("selector-root").id("rule-root")
+                .handle("{\"redirectURI\":\"" + Constants.URI_ROOT_PATH_PREFIX + "test\"}").build();
         RedirectHandle redirectHandle = new RedirectHandle();
-        redirectHandle.setRedirectURI("/test");
+        redirectHandle.setRedirectURI(Constants.URI_ROOT_PATH_PREFIX + "test");
         RedirectPluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), redirectHandle);
-        when(dispatcherHandler.handle(any())).thenReturn(Mono.empty());
-        StepVerifier.create(redirectPlugin.doExecute(exchange, chain, selectorData, ruleData)).expectSubscription().verifyComplete();
+        when(chain.execute(exchange)).thenReturn(Mono.empty());
+
+        StepVerifier.create(redirectPlugin.doExecute(exchange, chain, mock(SelectorData.class), ruleData))
+                .verifyComplete();
+
+        assertSame(redirectHandle, exchange.getAttribute(Constants.REDIRECT_HANDLE));
+        assertFalse(exchange.getResponse().isCommitted());
+        assertNull(exchange.getResponse().getHeaders().getFirst(HttpHeaders.LOCATION));
+        verify(chain).execute(exchange);
+    }
+
+    @Test
+    public void testExternalRedirectWritesResponse() {
+        RuleData ruleData = RuleData.builder().selectorId("selector-external").id("rule-external")
+                .handle("{\"redirectURI\":\"http://test.com/test\"}").build();
+        RedirectHandle redirectHandle = new RedirectHandle();
         redirectHandle.setRedirectURI("http://test.com/test");
         RedirectPluginDataHandler.CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), redirectHandle);
-        ruleData.setHandle("{\"redirectURI\":\"http://test.com/test\"}");
-        StepVerifier.create(redirectPlugin.doExecute(exchange, chain, selectorData, ruleData)).expectSubscription().verifyComplete();
+
+        StepVerifier.create(redirectPlugin.doExecute(exchange, chain, mock(SelectorData.class), ruleData))
+                .verifyComplete();
+
+        assertThat(exchange.getResponse().getRawStatusCode(), is(HttpStatus.FOUND.value()));
+        assertThat(exchange.getResponse().getHeaders().getFirst(HttpHeaders.LOCATION), is("http://test.com/test"));
+        assertNull(exchange.getAttribute(Constants.REDIRECT_HANDLE));
+        verify(chain, never()).execute(exchange);
     }
 
     @Test
@@ -98,7 +127,7 @@ public final class RedirectPluginTest {
     @Test
     public void testRemoveRuleWithoutHandle() {
         RuleData ruleData = RuleData.builder().selectorId("selector").id("rule")
-                .handle("{\"redirectURI\":\"/test\"}").build();
+                .handle("{\"redirectURI\":\"" + Constants.URI_ROOT_PATH_PREFIX + "test\"}").build();
         RedirectPluginDataHandler handler = new RedirectPluginDataHandler();
         handler.handlerRule(ruleData);
         ruleData.setHandle(null);

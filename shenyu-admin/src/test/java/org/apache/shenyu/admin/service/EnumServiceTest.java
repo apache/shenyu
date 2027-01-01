@@ -33,7 +33,6 @@ import java.util.stream.Stream;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.comparesEqualTo;
-import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
@@ -59,9 +58,9 @@ public final class EnumServiceTest {
         List<String> pluginNames = enumService.list().get("pluginEnums").stream()
                 .map(EnumVO::getName)
                 .collect(Collectors.toList());
-        assertThat(pluginNames, hasItem(PluginEnum.REWRITE.getName()));
+        assertThat(pluginNames, hasItems(PluginEnum.REWRITE.getName(), PluginEnum.REDIRECT.getName()));
         assertThat(pluginNames, not(hasItems(PluginEnum.POST_REWRITE_WAF.getName(),
-                PluginEnum.HYSTRIX.getName(), PluginEnum.CASDOOR.getName())));
+                PluginEnum.REDIRECT_DISPATCHER.getName(), PluginEnum.HYSTRIX.getName(), PluginEnum.CASDOOR.getName())));
     }
 
     /**
