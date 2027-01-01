@@ -34,6 +34,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
 import org.springframework.core.io.buffer.DefaultDataBufferFactory;
 import org.springframework.data.redis.core.ReactiveRedisTemplate;
@@ -52,8 +53,10 @@ import reactor.test.StepVerifier;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
@@ -472,6 +475,59 @@ public final class SensitiveWordPluginTest {
     }
 
     @Test
+    public void testChunkedBodySplitAcrossBuffersCountsEveryByte() {
+        mockRedisDictionary("forbidden");
+        byte[] body = "你好世界".getBytes(StandardCharsets.UTF_8);
+        cacheHandle(handle(customized -> {
+            customized.setMaxBodySize(10L);
+            customized.setFailClosed(true);
+        }));
+        MockServerWebExchange rejected = exchangeWithBuffers(splitEachByte(body), StandardCharsets.UTF_8, false);
+        StepVerifier.create(plugin.doExecute(rejected, chain, null, ruleData)).verifyComplete();
+        verify(chain, never()).execute(any(ServerWebExchange.class));
+        StepVerifier.create(rejected.getResponse().getBodyAsString())
+                .expectNextMatches(response -> response.contains("sensitive content detected"))
+                .verifyComplete();
+
+        cacheHandle(handle(customized -> {
+            customized.setMaxBodySize(12L);
+            customized.setFailClosed(true);
+        }));
+        clearInvocations(chain);
+        MockServerWebExchange accepted = exchangeWithBuffers(splitEachByte(body), StandardCharsets.UTF_8, false);
+        StepVerifier.create(plugin.doExecute(accepted, chain, null, ruleData)).verifyComplete();
+        verify(chain).execute(any(ServerWebExchange.class));
+    }
+
+    @Test
+    public void testChunkedBodyWithEmptyBufferBetweenChunksIsCounted() {
+        mockRedisDictionary("forbidden");
+        byte[] payload = "hello!".getBytes(StandardCharsets.UTF_8);
+        cacheHandle(handle(customized -> {
+            customized.setMaxBodySize(5L);
+            customized.setFailClosed(true);
+        }));
+        MockServerWebExchange rejected = exchangeWithBuffers(List.of(
+                new DefaultDataBufferFactory().wrap(Arrays.copyOfRange(payload, 0, 2)),
+                new DefaultDataBufferFactory().wrap(new byte[0]),
+                new DefaultDataBufferFactory().wrap(Arrays.copyOfRange(payload, 2, payload.length))), StandardCharsets.UTF_8, false);
+        StepVerifier.create(plugin.doExecute(rejected, chain, null, ruleData)).verifyComplete();
+        verify(chain, never()).execute(any(ServerWebExchange.class));
+
+        cacheHandle(handle(customized -> {
+            customized.setMaxBodySize(6L);
+            customized.setFailClosed(true);
+        }));
+        clearInvocations(chain);
+        MockServerWebExchange accepted = exchangeWithBuffers(List.of(
+                new DefaultDataBufferFactory().wrap(Arrays.copyOfRange(payload, 0, 2)),
+                new DefaultDataBufferFactory().wrap(new byte[0]),
+                new DefaultDataBufferFactory().wrap(Arrays.copyOfRange(payload, 2, payload.length))), StandardCharsets.UTF_8, false);
+        StepVerifier.create(plugin.doExecute(accepted, chain, null, ruleData)).verifyComplete();
+        verify(chain).execute(any(ServerWebExchange.class));
+    }
+
+    @Test
     public void testTheDictionaryIsBuiltOffTheRedisIoThreads() {
         final Scheduler redisIo = Schedulers.newParallel("simulated-redis-io");
         try {
@@ -583,12 +639,25 @@ public final class SensitiveWordPluginTest {
     }
 
     private MockServerWebExchange exchangeWithBody(final byte[] body, final Charset charset, final boolean declaredLength) {
+        return exchangeWithBuffers(List.of(new DefaultDataBufferFactory().wrap(body)), charset, declaredLength);
+    }
+
+    private MockServerWebExchange exchangeWithBuffers(final List<DataBuffer> buffers, final Charset charset,
+                                                     final boolean declaredLength) {
         MockServerHttpRequest.BodyBuilder builder = MockServerHttpRequest.post("/ai/chat")
                 .contentType(new MediaType(MediaType.TEXT_PLAIN, charset));
         if (declaredLength) {
-            builder.header(HttpHeaders.CONTENT_LENGTH, String.valueOf(body.length));
+            builder.header(HttpHeaders.CONTENT_LENGTH, String.valueOf(buffers.stream().mapToInt(DataBuffer::readableByteCount).sum()));
         }
-        return MockServerWebExchange.from(builder.body(Flux.just(new DefaultDataBufferFactory().wrap(body))));
+        return MockServerWebExchange.from(builder.body(Flux.fromIterable(buffers)));
+    }
+
+    private List<DataBuffer> splitEachByte(final byte[] body) {
+        List<DataBuffer> buffers = new ArrayList<>(body.length);
+        for (byte value : body) {
+            buffers.add(new DefaultDataBufferFactory().wrap(new byte[]{value}));
+        }
+        return buffers;
     }
 
     private MockServerWebExchange jsonExchange(final String body) {
