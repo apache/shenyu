@@ -87,17 +87,26 @@ public class WebSocketPluginDataHandler implements PluginDataHandler {
     @Override
     public void removeSelector(final SelectorData selectorData) {
         UpstreamCacheManager.getInstance().removeByKey(selectorData.getId());
-        CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE));
+        removeHandle(selectorData.getId(), Constants.DEFAULT_RULE);
         if (Objects.nonNull(retirement)) {
             retirement.selectorChanged(selectorData, true);
         }
     }
 
     @Override
-    public void onSelectorCacheCleared() {
+    public void reconcileSelectorRefresh(final List<SelectorData> selectors) {
         if (Objects.nonNull(retirement)) {
-            retirement.selectorsCleared();
+            retirement.selectorsCleared(selectors);
         }
+    }
+
+    @Override
+    public boolean reconcileRuleRefresh(final List<RuleData> rules) {
+        if (Objects.isNull(retirement)) {
+            return false;
+        }
+        retirement.rulesCleared(rules);
+        return true;
     }
     
     @Override
@@ -117,12 +126,18 @@ public class WebSocketPluginDataHandler implements PluginDataHandler {
     
     @Override
     public void removeRule(final RuleData ruleData) {
-        Optional.ofNullable(ruleData.getHandle()).ifPresent(s -> CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(ruleData)));
+        if (Objects.nonNull(retirement) || Objects.nonNull(ruleData.getHandle())) {
+            removeHandle(ruleData.getSelectorId(), ruleData.getId());
+        }
         if (Objects.nonNull(retirement)) {
             retirement.ruleChanged(ruleData, true);
         }
     }
     
+    static void removeHandle(final String selectorId, final String ruleId) {
+        CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(selectorId, ruleId));
+    }
+
     @Override
     public String pluginNamed() {
         return PluginEnum.WEB_SOCKET.getName();

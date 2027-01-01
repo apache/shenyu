@@ -58,7 +58,7 @@ public class WebSocketPluginConfiguration {
 
     /**
      * Bind the gateway-local retirement limits when explicitly enabled.
-     * @param grace initial grace period
+     * @param grace initial grace period (e.g. 30s). A value without a unit is in milliseconds.
      * @param maxSessions capacity including handshakes
      * @return policy shared with the sync handlers
      */

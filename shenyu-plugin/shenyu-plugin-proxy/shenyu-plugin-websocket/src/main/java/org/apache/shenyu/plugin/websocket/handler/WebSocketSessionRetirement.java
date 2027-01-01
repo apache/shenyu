@@ -23,10 +23,13 @@ import org.apache.shenyu.common.dto.BaseData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.metrics.StreamRetirementMetrics;
 import org.apache.shenyu.common.metrics.StreamRetirementMetrics.Snapshot;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.loadbalancer.entity.UpstreamIdentity;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.web.reactive.socket.CloseStatus;
 import org.springframework.web.reactive.socket.WebSocketSession;
 import reactor.core.Disposable;
@@ -48,6 +51,8 @@ import java.util.stream.Collectors;
 /** Per-gateway reservations spanning upstream connection establishment and the live relay. */
 public final class WebSocketSessionRetirement implements AutoCloseable {
 
+    private static final Logger LOG = LoggerFactory.getLogger(WebSocketSessionRetirement.class);
+
     private static final Duration CLOSE_TIMEOUT = Duration.ofSeconds(1);
 
     private final long graceNanos;
@@ -60,6 +65,9 @@ public final class WebSocketSessionRetirement implements AutoCloseable {
 
     // Keep only current rows. A request can arrive with an old match while the sync callback invalidates caches.
     private final Map<Route, BaseData> routes = new HashMap<>();
+
+    // A legacy selector clear also drops child rules. Compare them on replay, but reject stale matches in between.
+    private final Set<Route> awaitingReplay = new HashSet<>();
 
     private boolean closed;
 
@@ -100,13 +108,17 @@ public final class WebSocketSessionRetirement implements AutoCloseable {
     private synchronized Session admit(final SelectorData selector, final RuleData rule) {
         String namespace = namespace(selector.getNamespaceId());
         Route route = new Route(namespace, selector.getId(), rule.getId());
-        if (closed || sessions.size() >= maxSessions || !routes.containsKey(new Route(namespace, null, null))) {
+        if (closed) {
+            LOG.debug("Reject WebSocket admission for {} because the policy is closed", route);
             return null;
         }
-        if (!selector.equals(routes.get(new Route(namespace, selector.getId(), null)))) {
+        if (sessions.size() >= maxSessions) {
+            LOG.debug("Reject WebSocket admission for {} because capacity {} is exhausted", route, maxSessions);
             return null;
         }
-        if (selector.getContinued() && !rule.equals(routes.get(route))) {
+        if (!routes.containsKey(new Route(namespace, null, null)) || !current(route.selector(), selector)
+                || selector.getContinued() && !current(route, rule)) {
+            LOG.debug("Reject WebSocket admission for {} because the route is missing or stale", route);
             return null;
         }
         Session session = new Session(route);
@@ -114,26 +126,56 @@ public final class WebSocketSessionRetirement implements AutoCloseable {
         return session;
     }
 
+    private boolean current(final Route route, final BaseData data) {
+        return !awaitingReplay.contains(route) && data.equals(routes.get(route));
+    }
+
     void pluginChanged(final String namespace, final PluginData data) {
         update(new Route(namespace(namespace), null, null), data);
     }
 
     void selectorChanged(final SelectorData selector, final boolean removed) {
-        update(new Route(namespace(selector.getNamespaceId()), selector.getId(), null), removed ? null : selector);
-    }
-
-    void selectorsCleared() {
-        List<Session> active;
-        synchronized (this) {
-            // The plugin row survives a legacy selector clear. Its selectors and child rules must be replayed.
-            routes.keySet().removeIf(route -> Objects.nonNull(route.selectorId));
-            active = List.copyOf(sessions);
-        }
-        active.forEach(Session::expire);
+        update(Route.of(selector), removed ? null : selector);
     }
 
     void ruleChanged(final RuleData rule, final boolean removed) {
-        update(new Route(namespace(rule.getNamespaceId()), rule.getSelectorId(), rule.getId()), removed ? null : rule);
+        update(Route.of(rule), removed ? null : rule);
+    }
+
+    void selectorsCleared(final List<SelectorData> selectors) {
+        Set<Route> incoming = selectors.stream().filter(Objects::nonNull)
+                .filter(row -> PluginEnum.WEB_SOCKET.getName().equals(row.getPluginName()))
+                .map(Route::of).collect(Collectors.toSet());
+        prepareReplay(incoming, true);
+    }
+
+    void rulesCleared(final List<RuleData> rules) {
+        Set<Route> incoming = rules.stream().filter(Objects::nonNull)
+                .filter(row -> PluginEnum.WEB_SOCKET.getName().equals(row.getPluginName()))
+                .map(Route::of).collect(Collectors.toSet());
+        prepareReplay(incoming, false);
+    }
+
+    private void prepareReplay(final Set<Route> incoming, final boolean selectors) {
+        List<Session> withdrawn;
+        synchronized (this) {
+            Set<Route> removed = new HashSet<>();
+            for (Route key : routes.keySet()) {
+                if (selectors ? Objects.isNull(key.selectorId) : Objects.isNull(key.ruleId)) {
+                    continue;
+                }
+                if (incoming.contains(selectors ? key.selector() : key)) {
+                    awaitingReplay.add(key);
+                } else {
+                    removed.add(key);
+                }
+            }
+            routes.keySet().removeAll(removed);
+            awaitingReplay.removeAll(removed);
+            withdrawn = sessions.stream().filter(session -> removed.contains(session.route) || removed.contains(session.route.selector())).toList();
+            removed.forEach(key -> WebSocketPluginDataHandler.removeHandle(key.selectorId, Objects.requireNonNullElse(key.ruleId, Constants.DEFAULT_RULE)));
+        }
+        withdrawn.forEach(Session::expire);
     }
 
     private static String namespace(final String value) {
@@ -147,6 +189,7 @@ public final class WebSocketSessionRetirement implements AutoCloseable {
             if (closed) {
                 return;
             }
+            awaitingReplay.remove(key);
             if (withdraw) {
                 routes.remove(key);
             } else if (data.equals(routes.put(key, data))) {
@@ -191,6 +234,7 @@ public final class WebSocketSessionRetirement implements AutoCloseable {
         synchronized (this) {
             closed = true;
             routes.clear();
+            awaitingReplay.clear();
             active = List.copyOf(sessions);
         }
         unregister.run();
@@ -198,6 +242,18 @@ public final class WebSocketSessionRetirement implements AutoCloseable {
     }
 
     private record Route(String namespace, String selectorId, String ruleId) {
+
+        private static Route of(final SelectorData selector) {
+            return new Route(WebSocketSessionRetirement.namespace(selector.getNamespaceId()), selector.getId(), null);
+        }
+
+        private static Route of(final RuleData rule) {
+            return new Route(WebSocketSessionRetirement.namespace(rule.getNamespaceId()), rule.getSelectorId(), rule.getId());
+        }
+
+        private Route selector() {
+            return new Route(namespace, selectorId, null);
+        }
 
         private boolean includes(final Route route) {
             boolean matchesSelector = Objects.isNull(selectorId) || selectorId.equals(route.selectorId);
@@ -218,7 +274,9 @@ public final class WebSocketSessionRetirement implements AutoCloseable {
 
         private final Mono<Void> closeProxy = Mono.defer(() -> closePeer(this.proxy)).timeout(CLOSE_TIMEOUT, Mono.empty()).cache();
 
-        private final Mono<Void> closing = Mono.when(closeClient, closeProxy);
+        // Do not cache a no-op for a peer whose upgrade can still complete after expiry.
+        private final Mono<Void> closing = Mono.defer(() -> Mono.when(Objects.isNull(this.client) ? Mono.empty() : closeClient,
+                Objects.isNull(this.proxy) ? Mono.empty() : closeProxy));
 
         private UpstreamIdentity upstream;
 
@@ -267,10 +325,12 @@ public final class WebSocketSessionRetirement implements AutoCloseable {
          * Record each upgrade so expiry can close the available peers.
          * @param upstreamSession upstream connection
          * @param downstreamSession client connection, if upgraded
+         * @return whether to close the newly registered peer immediately
          */
-        public void connected(final WebSocketSession upstreamSession, final WebSocketSession downstreamSession) {
+        public boolean connected(final WebSocketSession upstreamSession, final WebSocketSession downstreamSession) {
             proxy = upstreamSession;
             client = downstreamSession;
+            return stopping;
         }
 
         /**

@@ -83,7 +83,16 @@ class WebSocketSessionRetirementTest {
             final Disposable matched = pending().subscribe();
             final Disposable defaultRule = policy.track(direct, synthetic, session -> Mono.never(), Mono.empty()).subscribe();
             assertEquals(2, policy.size());
-            // Legacy MYSELF clears selectors (and their child rules) before replaying either group.
+            List<SelectorData> selectors = List.of(selector, direct);
+            subscriber.prepareSelectorRefresh(selectors);
+            subscriber.onSelectorRefresh(selectors);
+            subscriber.prepareRuleRefresh(List.of(rule));
+            subscriber.onRuleRefresh(List.of(rule));
+            assertFalse(matched.isDisposed());
+            assertFalse(defaultRule.isDisposed());
+            assertEquals(0, policy.snapshot().retiring());
+
+            // A clear without a replacement must still withdraw both routes.
             subscriber.refreshSelectorDataAll();
             subscriber.onSelectorRefresh(List.of());
             subscriber.refreshRuleDataAll();

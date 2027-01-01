@@ -17,15 +17,24 @@
 
 package org.apache.shenyu.plugin.websocket;
 
+import org.apache.shenyu.common.config.ShenyuConfig.RuleMatchCache;
+import org.apache.shenyu.common.config.ShenyuConfig.SelectorMatchCache;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.common.metrics.StreamRetirementMetrics;
+import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.base.cache.BaseDataCache;
+import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
+import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
+import org.apache.shenyu.plugin.sync.data.websocket.handler.RuleDataHandler;
+import org.apache.shenyu.plugin.sync.data.websocket.handler.SelectorDataHandler;
 import org.apache.shenyu.plugin.websocket.handler.WebSocketPluginDataHandler;
 import org.apache.shenyu.plugin.websocket.handler.WebSocketSessionRetirement;
 import org.apache.shenyu.plugin.websocket.handler.WebSocketUpstreamDataHandler;
@@ -58,6 +67,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -155,6 +166,62 @@ class WebSocketRetirementTest {
     }
 
     @Test
+    void legacyReplayKeepsTheRelayUntilTheRuleIsOmitted() throws Exception {
+        selector.setPluginName(PluginEnum.WEB_SOCKET.getName());
+        rule.setPluginName(selector.getPluginName());
+        start(Duration.ofMinutes(1), 2);
+        CommonPluginDataSubscriber subscriber = new CommonPluginDataSubscriber(List.of(handler), new SelectorMatchCache(), new RuleMatchCache());
+        SelectorDataHandler selectors = new SelectorDataHandler(subscriber);
+        RuleDataHandler rules = new RuleDataHandler(subscriber);
+        String selectorRows = GsonUtils.getInstance().toJson(List.of(selector));
+        String ruleRows = GsonUtils.getInstance().toJson(List.of(rule));
+        try {
+            selectors.handle(selectorRows, "MYSELF");
+            rules.handle(ruleRows, "MYSELF");
+            publish(echo("old"));
+            Client first = connect();
+            first.echo("a", "old:a");
+            selectors.handle(selectorRows, "MYSELF");
+            assertUnavailable();
+            rules.handle(ruleRows, "MYSELF");
+            assertEquals(1, GatewayRuntimeMetrics.getActiveWebSocketStreams());
+            assertEquals(0, snapshot().retiring());
+            first.echo("b", "old:b");
+            rules.handle(ruleRows, "MYSELF");
+            first.echo("c", "old:c");
+            assertEquals(0, snapshot().retiring());
+            selectors.handle(selectorRows, "MYSELF");
+            rules.handle("[]", "MYSELF");
+            assertClosed(first);
+            assertNull(WebSocketPluginDataHandler.CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(rule)));
+            assertUnavailable();
+            assertEquals(1, connections.get());
+            rules.handle(ruleRows, "MYSELF");
+            connect().echo("d", "old:d");
+        } finally {
+            subscriber.destroy();
+            BaseDataCache.getInstance().cleanSelectorData();
+        }
+    }
+
+    @Test
+    void disabledRuleDropsCachedHandleAndClosesBothPeersDuringGrace() throws Exception {
+        start(Duration.ofMinutes(1), 1);
+        publish(echo("old"));
+        Client first = connect();
+        first.echo("a", "old:a");
+        publish(echo("new"));
+        assertEquals(1, snapshot().retiring());
+        String key = CacheKeyUtils.INST.getKey(rule);
+        assertNotNull(WebSocketPluginDataHandler.CACHED_HANDLE.get().obtainHandle(key));
+        handler.handlerRule(RuleData.builder().selectorId(selector.getId()).id(rule.getId()).enabled(false).build());
+        assertNull(WebSocketPluginDataHandler.CACHED_HANDLE.get().obtainHandle(key));
+        assertClosed(first);
+        assertUnavailable();
+        assertEquals(1, connections.get());
+    }
+
+    @Test
     void ruleDeletionInterruptsGraceAndRejectsAStaleMatch() throws Exception {
         start(Duration.ofMinutes(1), 1);
         publish(echo("old"));
@@ -206,7 +273,9 @@ class WebSocketRetirementTest {
     }
 
     private StreamRetirementMetrics.Snapshot snapshot() {
-        return StreamRetirementMetrics.WEB_SOCKET.snapshots().get(0);
+        List<StreamRetirementMetrics.Snapshot> snapshots = StreamRetirementMetrics.WEB_SOCKET.snapshots();
+        assertEquals(1, snapshots.size());
+        return snapshots.get(0);
     }
 
     private void start(final Duration grace, final int capacity) {

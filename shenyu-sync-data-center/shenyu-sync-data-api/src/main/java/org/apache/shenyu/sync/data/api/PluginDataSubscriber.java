@@ -134,6 +134,15 @@ public interface PluginDataSubscriber {
      */
     default void refreshSelectorDataAll() {
     }
+
+    /**
+     * Clear the selector group before a legacy replay. Resource owners can distinguish
+     * omitted rows from rows about to be republished by onSelectorRefresh.
+     * @param rows complete replacement group
+     */
+    default void prepareSelectorRefresh(List<SelectorData> rows) {
+        refreshSelectorDataAll();
+    }
     
     /**
      * Refresh selector data.
@@ -174,6 +183,15 @@ public interface PluginDataSubscriber {
      * Refresh rule data.
      */
     default void refreshRuleDataAll() {
+    }
+
+    /**
+     * Clear the rule group before a legacy replay. Resource owners can distinguish
+     * omitted rows from rows about to be republished by onRuleRefresh.
+     * @param rows complete replacement group
+     */
+    default void prepareRuleRefresh(List<RuleData> rows) {
+        refreshRuleDataAll();
     }
     
     /**

@@ -603,11 +603,16 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
     
     @Override
     public void refreshSelectorDataAll() {
+        prepareSelectorRefresh(List.of());
+    }
+
+    @Override
+    public void prepareSelectorRefresh(final List<SelectorData> rows) {
         LOG.debug("start refresh all selector data");
+        handlerMap.values().forEach(handler -> handler.reconcileSelectorRefresh(rows));
         writeBatch(ConfigGroupEnum.SELECTOR, () -> BaseDataCache.getInstance().cleanSelectorData());
         recorder.cleared(ConfigGroupEnum.SELECTOR);
         MatchDataCache.getInstance().cleanSelectorData();
-        handlerMap.values().forEach(PluginDataHandler::onSelectorCacheCleared);
     }
     
     @Override
@@ -633,10 +638,19 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
     
     @Override
     public void refreshRuleDataAll() {
+        prepareRuleRefresh(List.of());
+    }
+
+    @Override
+    public void prepareRuleRefresh(final List<RuleData> rows) {
         LOG.debug("start refresh all rule data");
         BaseDataCache cache = BaseDataCache.getInstance();
-        // Legacy REFRESH clears before replay. Rules absent from the replacement need their handler cleanup too.
-        cache.getRuleMap().values().forEach(rules -> rules.forEach(rule -> runGuarded(rule, () -> removeRuleHandle(rule, Mutation.UNKNOWN))));
+        Set<String> reconciled = handlerMap.entrySet().stream()
+                .filter(entry -> entry.getValue().reconcileRuleRefresh(rows))
+                .map(Map.Entry::getKey).collect(Collectors.toSet());
+        cache.getRuleMap().values().stream().flatMap(List::stream)
+                .filter(rule -> !reconciled.contains(rule.getPluginName()))
+                .forEach(rule -> runGuarded(rule, () -> removeRuleHandle(rule, Mutation.UNKNOWN)));
         writeBatch(ConfigGroupEnum.RULE, cache::cleanRuleData);
         recorder.cleared(ConfigGroupEnum.RULE);
         MatchDataCache.getInstance().cleanRuleDataData();

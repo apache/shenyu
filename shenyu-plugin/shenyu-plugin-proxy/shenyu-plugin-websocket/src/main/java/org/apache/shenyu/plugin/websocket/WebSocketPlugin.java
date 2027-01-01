@@ -186,8 +186,8 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
     }
 
     private Mono<Void> upgradeClient(final ServerWebExchange exchange, final WebSocketSession proxy, final List<String> offered, final Session reservation) {
-        if (Objects.nonNull(reservation)) {
-            reservation.connected(proxy, null);
+        if (Objects.nonNull(reservation) && reservation.connected(proxy, null)) {
+            return reservation.finish();
         }
         String selected = proxy.getHandshakeInfo().getSubProtocol();
         if (!matchesOffer(offered, selected)) {
@@ -200,18 +200,24 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
         Sinks.Empty<Void> finished = Sinks.empty();
         AtomicBoolean started = new AtomicBoolean();
         WebSocketHandler downstream = withProtocols(agreed, session -> {
-            if (Objects.nonNull(reservation)) {
-                reservation.connected(proxy, session);
-            }
             started.set(true);
-            Mono<Void> sessionFlow = Objects.equals(selected, session.getHandshakeInfo().getSubProtocol())
-                    ? trackedRelay(session, proxy, reservation)
-                    : Mono.when(session.close(CloseStatus.PROTOCOL_ERROR), proxy.close(CloseStatus.PROTOCOL_ERROR));
-            return sessionFlow.takeUntilOther(finished.asMono()).doFinally(signal -> finished.tryEmitEmpty());
+            return handleDownstream(session, proxy, selected, reservation, finished).doFinally(signal -> finished.tryEmitEmpty());
         });
         return webSocketService.handleRequest(negotiated, downstream)
                 .then(Mono.defer(() -> started.get() ? finished.asMono() : proxy.close()))
                 .doFinally(signal -> finished.tryEmitEmpty());
+    }
+
+    private Mono<Void> handleDownstream(final WebSocketSession session, final WebSocketSession proxy, final String selected,
+                                        final Session reservation, final Sinks.Empty<Void> finished) {
+        if (Objects.nonNull(reservation) && reservation.connected(proxy, session)) {
+            // The handshake may have signalled finished already. Let this late peer complete its close write.
+            return reservation.finish();
+        }
+        Mono<Void> sessionFlow = Objects.equals(selected, session.getHandshakeInfo().getSubProtocol())
+                ? trackedRelay(session, proxy, reservation)
+                : Mono.when(session.close(CloseStatus.PROTOCOL_ERROR), proxy.close(CloseStatus.PROTOCOL_ERROR));
+        return sessionFlow.takeUntilOther(finished.asMono());
     }
 
     private static boolean matchesOffer(final List<String> offered, final String selected) {
