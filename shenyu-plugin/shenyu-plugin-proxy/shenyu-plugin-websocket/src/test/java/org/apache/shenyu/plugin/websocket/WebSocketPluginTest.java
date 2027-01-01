@@ -33,6 +33,11 @@ import org.apache.shenyu.loadbalancer.cache.UpstreamCacheManager;
 import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.plugin.api.result.DefaultShenyuEntity;
+import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
+import org.apache.shenyu.plugin.api.result.ShenyuResult;
+import org.apache.shenyu.plugin.api.result.ShenyuResultEnum;
+import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.websocket.handler.WebSocketPluginDataHandler;
 import org.apache.shenyu.plugin.websocket.handler.WebSocketUpstreamDataHandler;
 import org.junit.jupiter.api.AfterEach;
@@ -41,6 +46,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.MockedStatic;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
@@ -150,6 +156,66 @@ public class WebSocketPluginTest {
         SelectorData selectorData1 = new SelectorData();
         selectorData1.setId("1");
         assertEquals(webSocketPlugin.doExecute(exchange, chain, selectorData1, new RuleData()), chain.execute(exchange));
+    }
+
+    @Test
+    public void shouldReturnRuleNotFoundWhenRuleHandleIsNotCached() {
+        initMockInfo();
+        ConfigurableApplicationContext context = mock(ConfigurableApplicationContext.class);
+        when(context.getBean(ShenyuResult.class)).thenReturn(new DefaultShenyuResult());
+        ConfigurableApplicationContext previous = (ConfigurableApplicationContext) SpringBeanUtils.getInstance().getApplicationContext();
+        SpringBeanUtils.getInstance().setApplicationContext(context);
+        try {
+            RuleData uncachedRule = RuleData.builder()
+                    .pluginName(PluginEnum.WEB_SOCKET.getName())
+                    .selectorId("mock")
+                    .id("uncached-rule")
+                    .name("uncached-rule")
+                    .build();
+            MockServerWebExchange request = MockServerWebExchange.from(MockServerHttpRequest.get("/ws/uncached").build());
+            request.getAttributes().put(Constants.CONTEXT, exchange.getAttribute(Constants.CONTEXT));
+
+            StepVerifier.create(webSocketPlugin.doExecute(request, chain, selectorData, uncachedRule)).verifyComplete();
+
+            DefaultShenyuEntity response = GsonUtils.getGson().fromJson(request.getResponse().getBodyAsString().block(), DefaultShenyuEntity.class);
+            assertNotNull(response);
+            assertEquals(ShenyuResultEnum.RULE_NOT_FOUND.getCode(), response.getCode());
+            verifyNoInteractions(webSocketClient, webSocketService);
+        } finally {
+            SpringBeanUtils.getInstance().setApplicationContext(previous);
+        }
+    }
+
+    @Test
+    public void shouldReturnRuleNotFoundWhenRuleHandleRemovedBeforeExecution() {
+        initMockInfo();
+        ConfigurableApplicationContext context = mock(ConfigurableApplicationContext.class);
+        when(context.getBean(ShenyuResult.class)).thenReturn(new DefaultShenyuResult());
+        ConfigurableApplicationContext previous = (ConfigurableApplicationContext) SpringBeanUtils.getInstance().getApplicationContext();
+        SpringBeanUtils.getInstance().setApplicationContext(context);
+        try {
+            WebSocketPluginDataHandler handler = new WebSocketPluginDataHandler();
+            RuleData removedRule = RuleData.builder()
+                    .pluginName(PluginEnum.WEB_SOCKET.getName())
+                    .selectorId("mock")
+                    .id("removed-rule")
+                    .name("removed-rule")
+                    .handle("{\"loadBalance\":\"random\"}")
+                    .build();
+            handler.handlerRule(removedRule);
+            handler.removeRule(removedRule);
+            MockServerWebExchange request = MockServerWebExchange.from(MockServerHttpRequest.get("/ws/removed").build());
+            request.getAttributes().put(Constants.CONTEXT, exchange.getAttribute(Constants.CONTEXT));
+
+            StepVerifier.create(webSocketPlugin.doExecute(request, chain, selectorData, removedRule)).verifyComplete();
+
+            DefaultShenyuEntity response = GsonUtils.getGson().fromJson(request.getResponse().getBodyAsString().block(), DefaultShenyuEntity.class);
+            assertNotNull(response);
+            assertEquals(ShenyuResultEnum.RULE_NOT_FOUND.getCode(), response.getCode());
+            verifyNoInteractions(webSocketClient, webSocketService);
+        } finally {
+            SpringBeanUtils.getInstance().setApplicationContext(previous);
+        }
     }
 
     /**
