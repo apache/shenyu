@@ -221,7 +221,7 @@ shenyu:
       - /index**
       - /platform/login
       - /platform/secretInfo
-      # WebsocketConfigurator authenticates gateway handshakes separately from the Shiro login filter.
+      # WebsocketHandshakeFilter checks gateway credentials before upgrade. WebsocketConfigurator rechecks them during upgrade.
       # Keep the Admin port on trusted networks and enforce network-level access controls.
       - /websocket
       - /error

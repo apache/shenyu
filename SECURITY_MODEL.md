@@ -60,10 +60,17 @@ RBAC in ShenYu is **not** a hard security boundary. It does **not** protect agai
 
 ## 4. WebSocket Sync Channel
 
-Admin exempts `/websocket` from the Shiro login filter so a gateway can connect without an interactive user session. `WebsocketConfigurator` authenticates the handshake before configuration is sent.
+Admin exempts `/websocket` from the Shiro login filter. Gateways still need credentials to read configuration.
 
-- By default, the gateway must send the shared sync token in `X-Shenyu-Sync-Token`. Admin rejects a blank configured token or a missing, blank or mismatched request token.
-- When `shenyu.admin.machine-auth.enabled` is true and the gateway supplies a nonblank `X-Access-Token`, the machine access policy validates the token, the `system:machine:sync` capability and namespace membership. Success replaces the shared-token check. Failure rejects the handshake without falling back to the shared token. If the access token is absent or blank, the shared-token check still applies.
+**The shipped configuration fails closed.** Admin's `shenyu.sync.websocket.token` defaults to an empty value and machine authentication is off. For shared-token sync, set `SHENYU_SYNC_WEBSOCKET_TOKEN` to the same nonblank value on Admin and the gateway. The gateway sends `X-Shenyu-Sync-Token` only when its token is nonblank. An unset Admin token rejects every shared-token handshake, even if the gateway sends a token.
+
+`WebsocketHandshakeFilter.doFilterInternal` checks the request before Tomcat upgrades the connection.
+
+- Missing or blank `namespaceId` or `ClientPort` headers return HTTP 400.
+- With `shenyu.admin.machine-auth.enabled=true` and a nonblank `X-Access-Token`, the [machine access policy](shenyu-admin/MACHINE_AUTH_CONTRACTS.md) replaces the shared-token check. Invalid credentials return HTTP 401. A namespace denial returns HTTP 403. A failed scoped check never falls back to the shared token.
+- Otherwise, an empty Admin token or a missing, blank or mismatched `X-Shenyu-Sync-Token` returns HTTP 401.
+
+`WebsocketConfigurator.modifyHandshake` repeats the check during the upgrade. An authenticated gateway can read the full configuration of its namespace(s), including rules, upstream addresses and authentication keys. The shared token has no per-namespace scope.
 
 Restrict access to trusted gateways on a private network and use TLS (WSS) between hosts. Origin checks complement authentication. Do not log handshake headers, signing keys or configuration payloads.
 
