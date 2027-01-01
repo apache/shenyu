@@ -74,11 +74,16 @@ $sourcePaths = @(
     'shenyu-plugin/shenyu-plugin-base/src/main/java/org/apache/shenyu/plugin/base/cache/BaseDataCache.java',
     'shenyu-plugin/shenyu-plugin-base/src/main/java/org/apache/shenyu/plugin/base/cache/MatchDataCache.java',
     'shenyu-plugin/shenyu-plugin-base/src/main/java/org/apache/shenyu/plugin/base/cache/SelectorCacheState.java',
+    'shenyu-plugin/shenyu-plugin-base/src/main/java/org/apache/shenyu/plugin/base/cache/SelectorSnapshot.java',
     'shenyu-plugin/shenyu-plugin-base/src/main/java/org/apache/shenyu/plugin/base/AbstractShenyuPlugin.java',
     'shenyu-plugin/shenyu-plugin-proxy/shenyu-plugin-divide/src/main/java/org/apache/shenyu/plugin/divide/DividePlugin.java'
 )
+$candidateSources = $sourcePaths + @(
+    'shenyu-common/src/main/java/org/apache/shenyu/common/dto/DtoSnapshots.java',
+    'shenyu-plugin/shenyu-plugin-base/src/main/java/org/apache/shenyu/plugin/base/cache/MatchCacheEligibility.java'
+)
 # Do not silently benchmark stale target/classes. Build prerequisites separately, never here.
-foreach ($relative in ($sourcePaths + 'shenyu-common/src/main/java/org/apache/shenyu/common/dto/DtoSnapshots.java')) {
+foreach ($relative in $candidateSources) {
     $source = Join-Path $workspace $relative
     $compiled = Join-Path $workspace ($relative.Replace('/src/main/java/', '/target/classes/').Replace('.java', '.class'))
     if (!(Test-Path -LiteralPath $compiled) -or (Get-Item $source).LastWriteTimeUtc -gt (Get-Item $compiled).LastWriteTimeUtc) {
@@ -139,7 +144,7 @@ function Wait-Ready([string]$Path, [Diagnostics.Process]$Process) {
     }
 }
 try {
-    # Export all ten changed baseline classes. DtoSnapshots did not exist at the baseline.
+    # Export only the eleven changed classes that existed at the baseline.
     $sources = @()
     foreach ($relative in $sourcePaths) {
         $name = [IO.Path]::GetFileName($relative)
@@ -172,8 +177,8 @@ try {
         (Join-Path $PSScriptRoot 'DivideGatewayBenchmark.java'))
     Wait-Tool $compile 'Benchmark compilation'
     $sourceHashes = [ordered]@{}
-    foreach ($relative in ($sourcePaths + @('shenyu-common/src/main/java/org/apache/shenyu/common/dto/DtoSnapshots.java',
-            'docs/benchmarks/divide-gateway/DivideGatewayBenchmark.java', 'docs/benchmarks/divide-gateway/run-config-views.ps1'))) {
+    foreach ($relative in ($candidateSources + @('docs/benchmarks/divide-gateway/DivideGatewayBenchmark.java',
+            'docs/benchmarks/divide-gateway/run-config-views.ps1'))) {
         $sourceHashes[$relative] = (Get-FileHash -LiteralPath (Join-Path $workspace $relative) -Algorithm SHA256).Hash
     }
     [IO.File]::WriteAllText((Join-Path $run 'configuration.json'), (@{

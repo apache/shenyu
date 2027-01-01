@@ -366,7 +366,7 @@ public final class BaseDataCache {
         final List<SelectorData> publishedList = Objects.isNull(remaining) || remaining.isEmpty() ? null : List.copyOf(remaining);
         // The snapshot is built before the shared list is touched, so a failure here
         // cannot leave a changed list paired with a snapshot of the old one.
-        final SelectorSnapshot snapshot = Objects.isNull(publishedList) ? null : SelectorSnapshot.of(publishedList);
+        final SelectorSnapshot snapshot = Objects.isNull(publishedList) ? null : SelectorSnapshot.of(publishedList, published);
         current.getSelectors().compute(pluginName, (key, value) -> publishedList);
         publishSelectorState(current.withSnapshot(pluginName, snapshot));
         // The child rules of a removed selector go with it. A rule left behind would
@@ -607,7 +607,7 @@ public final class BaseDataCache {
         final SelectorCacheState current = selectorState;
         final List<SelectorData> publishedList = upsertSorted(current.getSelectors().get(data.getPluginName()),
                 List.of(data), SelectorData::getId, SelectorData::getSort);
-        final SelectorSnapshot snapshot = SelectorSnapshot.of(publishedList);
+        final SelectorSnapshot snapshot = SelectorSnapshot.of(publishedList, published);
         current.getSelectors().compute(data.getPluginName(), (key, value) -> publishedList);
         publishSelectorState(current.withSnapshot(data.getPluginName(), snapshot));
     }
@@ -708,7 +708,7 @@ public final class BaseDataCache {
             final List<SelectorData> merged = publicationRows(upsertSorted(current.getSelectors().get(pluginName), batch,
                     SelectorData::getId, SelectorData::getSort), SelectorData.class);
             if (!merged.isEmpty()) {
-                replacements.put(pluginName, SelectorSnapshot.of(merged));
+                replacements.put(pluginName, SelectorSnapshot.of(merged, published));
             }
             next.compute(pluginName, (key, value) -> merged.isEmpty() ? null : merged);
         });

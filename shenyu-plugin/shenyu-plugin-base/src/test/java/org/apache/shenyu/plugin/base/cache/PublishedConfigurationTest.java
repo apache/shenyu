@@ -73,6 +73,32 @@ class PublishedConfigurationTest {
     }
 
     @Test
+    void pathEligibilityFollowsTheEntireFrozenSnapshotButLegacyConditionsStayLive() {
+        SelectorData source = selector("one", 0);
+        cache.cacheSelectData(source);
+        SelectorSnapshot original = view.obtainSelectorSnapshot("divide");
+        SelectorSnapshot legacy = cache.obtainSelectorSnapshot("divide");
+        assertTrue(original.isPathOnly());
+        assertTrue(legacy.isPathOnly());
+        source.getConditionList().get(0).setParamType("header");
+        assertFalse(legacy.isPathOnly());
+        assertTrue(original.isPathOnly());
+
+        SelectorData other = selector("two", 1);
+        other.getConditionList().get(0).setOperator("custom");
+        cache.refreshSelectorData(List.of(other));
+        SelectorSnapshot mixed = view.obtainSelectorSnapshot("divide");
+        assertFalse(mixed.isPathOnly());
+        assertFalse(mixed.isIndexBuilt());
+        cache.removeSelectData(other);
+        assertTrue(view.obtainSelectorSnapshot("divide").isPathOnly());
+        assertFalse(mixed.isPathOnly());
+        cache.cacheSelectData(source);
+        assertFalse(view.obtainSelectorSnapshot("divide").isPathOnly());
+        assertTrue(original.isPathOnly());
+    }
+
+    @Test
     void publicationDetachesNestedConditionsFromTheSynchronizationDto() {
         SelectorData source = selector("one", 0);
         cache.cacheSelectData(source);

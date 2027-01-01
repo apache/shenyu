@@ -35,6 +35,7 @@ import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.utils.RequestUrlUtils;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
+import org.apache.shenyu.plugin.base.cache.MatchCacheEligibility;
 import org.apache.shenyu.plugin.base.cache.MatchDataCache;
 import org.apache.shenyu.plugin.base.cache.SelectorIndex;
 import org.apache.shenyu.plugin.base.cache.SelectorSnapshot;
@@ -53,7 +54,6 @@ import reactor.core.publisher.Mono;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 
 /**
  * abstract shenyu plugin please extends.
@@ -61,11 +61,6 @@ import java.util.Set;
 public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
 
     private static final Logger LOG = LoggerFactory.getLogger(AbstractShenyuPlugin.class);
-
-    private static final String URI_CONDITION_TYPE = "uri";
-
-    private static final Set<String> PATH_ONLY_OPERATORS = Set.of("=", "equals", "contains", "startsWith", "endsWith",
-            "match", "regex", "exclude", "pathPattern", "isBlank");
 
     private volatile ShenyuConfig.SelectorMatchCache selectorMatchConfig;
 
@@ -147,7 +142,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             return handleSelectorIfNull(pluginName, exchange, chain);
         }
         if (Objects.isNull(selectorData)) {
-            selectorData = defaultMatchSelector(exchange, candidates(snapshot, exchange), selectors, keys);
+            selectorData = defaultMatchSelector(exchange, candidates(snapshot, exchange), snapshot, keys);
             if (Objects.isNull(selectorData)) {
                 reportDecision(Decision.SELECTOR_UNMATCHED, null, null, false,
                         selectorCache, CacheResolution.NOT_CONSULTED);
@@ -161,7 +156,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
                     selectorCache, CacheResolution.NOT_CONSULTED);
             return executeWithCachePolicy(exchange, chain, selectorData, defaultRuleData(selectorData));
         }
-        return matchRuleAndExecute(exchange, chain, pluginName, selectors, keys, selectorData, selectorCache);
+        return matchRuleAndExecute(exchange, chain, pluginName, snapshot, keys, selectorData, selectorCache);
     }
 
     /**
@@ -170,14 +165,14 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
      * @param exchange the exchange
      * @param chain the chain
      * @param pluginName the plugin name
-     * @param selectors the plugin's selectors
+     * @param snapshot the complete selector snapshot
      * @param keys the match cache keys of this request
      * @param selectorData the selected selector
      * @param selectorCache how the selector was resolved
      * @return the completion of the plugin execution
      */
     private Mono<Void> matchRuleAndExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain,
-                                           final String pluginName, final List<SelectorData> selectors,
+                                           final String pluginName, final SelectorSnapshot snapshot,
                                            final MatchCacheKeys keys, final SelectorData selectorData,
                                            final CacheResolution selectorCache) {
         List<RuleData> rules = useReadOnlyConfiguration() ? BaseDataCache.getInstance().readOnly().obtainRuleData(selectorData.getId())
@@ -210,7 +205,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             return handleRuleIfNull(pluginName, exchange, chain);
         }
         if (Objects.isNull(ruleData)) {
-            ruleData = defaultMatchRule(exchange, rules, selectorData.getId(), keys, selectors);
+            ruleData = defaultMatchRule(exchange, rules, selectorData.getId(), keys, snapshot);
             if (Objects.isNull(ruleData)) {
                 reportDecision(Decision.RULE_UNMATCHED, selectorData, null, false,
                         selectorCache, ruleCache);
@@ -386,7 +381,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         }
         List<ConditionData> conditionList = selectorData.getConditionList();
         if (CollectionUtils.isNotEmpty(conditionList)) {
-            boolean isUriCondition = conditionList.stream().allMatch(v -> URI_CONDITION_TYPE.equals(v.getParamType()));
+            boolean isUriCondition = conditionList.stream().allMatch(v -> Constants.URI.equals(v.getParamType()));
             if (isUriCondition) {
                 storeSelectorMatch(keys, selectorData, selectors);
             }
@@ -406,7 +401,7 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         }
         List<ConditionData> conditionList = ruleData.getConditionDataList();
         if (CollectionUtils.isNotEmpty(conditionList)) {
-            boolean isUriCondition = conditionList.stream().allMatch(v -> URI_CONDITION_TYPE.equals(v.getParamType()));
+            boolean isUriCondition = conditionList.stream().allMatch(v -> Constants.URI.equals(v.getParamType()));
             if (isUriCondition) {
                 storeRuleMatch(keys, ruleData, selectors, selectorId, rules);
             }
@@ -571,39 +566,34 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
         return index.candidates(index.keyingValue(exchange));
     }
 
-    private SelectorData defaultMatchSelector(final ServerWebExchange exchange, final List<SelectorData> selectors,
-                                              final MatchCacheKeys keys) {
-        return defaultMatchSelector(exchange, selectors, selectors, keys);
-    }
-
     /**
      * Match a selector over the given candidates.
      *
      * <p>{@code candidates} is the set the winner is chosen from, and
-     * {@code allSelectors} is the plugin's complete selector list. The two differ when
+     * {@code snapshot} holds the plugin's complete selector list. The two differ when
      * the selector index narrows the candidates: the cache eligibility checks below
      * must consider every selector, because they decide whether the match is decided by
      * the path alone.
      *
      * @param exchange the exchange
      * @param candidates the candidates the winner is chosen from
-     * @param allSelectors the plugin's complete selector list
+     * @param snapshot the complete selector snapshot
      * @param keys the match cache keys of this request
      * @return the matching selector, or {@code null}
      */
     private SelectorData defaultMatchSelector(final ServerWebExchange exchange, final List<SelectorData> candidates,
-                                              final List<SelectorData> allSelectors, final MatchCacheKeys keys) {
+                                              final SelectorSnapshot snapshot, final MatchCacheKeys keys) {
         Pair<Boolean, SelectorData> matchSelectorPair = matchSelector(exchange, candidates);
         SelectorData selectorData = matchSelectorPair.getRight();
         if (Boolean.FALSE.equals(selectorMatchConfig.getCache().getEnabled())
-                || !matchSelectorPair.getLeft() || !pathOnlySelectorSet(allSelectors)) {
+                || !matchSelectorPair.getLeft() || !snapshot.isPathOnly()) {
             return selectorData;
         }
         SelectorData cacheEntry = selectorData;
         if (Objects.isNull(cacheEntry)) {
             cacheEntry = useReadOnlyConfiguration() ? frozenEmptySelector : SelectorData.builder().pluginName(matchPluginName()).build();
         }
-        cacheSelectorData(keys, cacheEntry, allSelectors);
+        cacheSelectorData(keys, cacheEntry, snapshot.getSelectors());
         return selectorData;
     }
 
@@ -614,21 +604,21 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
      * @param rules the rules of the selected selector
      * @param selectorId the selected selector id
      * @param keys the match cache keys of this request
-     * @param selectors the plugin selectors, used to fence the read-only rule refill
+     * @param snapshot the complete selector snapshot used to fence the read-only rule refill
      * @return the matching rule, or {@code null}
      */
     private RuleData defaultMatchRule(final ServerWebExchange exchange, final List<RuleData> rules, final String selectorId,
-                                      final MatchCacheKeys keys, final List<SelectorData> selectors) {
+                                      final MatchCacheKeys keys, final SelectorSnapshot snapshot) {
         Pair<Boolean, RuleData> matchRulePair = matchRule(exchange, rules);
         RuleData ruleData = matchRulePair.getRight();
         if (Boolean.FALSE.equals(ruleMatchConfig.getCache().getEnabled())) {
             return ruleData;
         }
-        if (!matchRulePair.getLeft() || !pathOnlyRuleSet(rules)) {
+        if (!matchRulePair.getLeft() || !MatchCacheEligibility.pathOnlyRuleSet(rules)) {
             return ruleData;
         }
         // Published rule entries use (plugin, path), so the selector must also be path-determined.
-        if (useReadOnlyConfiguration() && !pathOnlySelectorSet(selectors)) {
+        if (useReadOnlyConfiguration() && !snapshot.isPathOnly()) {
             return ruleData;
         }
         RuleData cacheEntry = ruleData;
@@ -636,41 +626,8 @@ public abstract class AbstractShenyuPlugin implements ShenyuPlugin {
             cacheEntry = useReadOnlyConfiguration() ? frozenEmptyRule
                     : RuleData.builder().pluginName(matchPluginName()).selectorId(selectorId).build();
         }
-        cacheRuleData(selectorId, keys, cacheEntry, selectors, rules);
+        cacheRuleData(selectorId, keys, cacheEntry, snapshot.getSelectors(), rules);
         return ruleData;
-    }
-
-    private boolean pathOnlyConditions(final List<ConditionData> conditions) {
-        // A path cache hit skips the entire candidate set, including candidates that did not
-        // match the warming request but could win for different request attributes.
-        // Time predicates and unknown SPI operators can depend on state outside the URI.
-        return CollectionUtils.isNotEmpty(conditions) && conditions.stream().allMatch(condition -> Objects.nonNull(condition)
-                && URI_CONDITION_TYPE.equals(condition.getParamType()) && Objects.nonNull(condition.getOperator())
-                && PATH_ONLY_OPERATORS.contains(condition.getOperator()));
-    }
-
-    private boolean pathOnlySelectorSet(final List<SelectorData> selectors) {
-        for (SelectorData selector : selectors) {
-            if (!Boolean.TRUE.equals(selector.getEnabled())) {
-                continue;
-            }
-            if (Boolean.TRUE.equals(selector.getMatchRestful()) || !pathOnlyConditions(selector.getConditionList())) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private boolean pathOnlyRuleSet(final List<RuleData> rules) {
-        for (RuleData rule : rules) {
-            if (!Boolean.TRUE.equals(rule.getEnabled())) {
-                continue;
-            }
-            if (Boolean.TRUE.equals(rule.getMatchRestful()) || !pathOnlyConditions(rule.getConditionDataList())) {
-                return false;
-            }
-        }
-        return true;
     }
 
     /**

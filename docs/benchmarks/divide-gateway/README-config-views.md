@@ -18,9 +18,13 @@ limitations under the License.
 # Config-view comparison (issue #8223)
 
 This mode of the Divide HTTP harness compares the gateway before and after
-Divide adopts frozen BaseDataCache views. See the historical [measured comparison](config-views-results.md)
-and [individual samples](config-views-results.csv). The upstream and circuit
-breaker scenarios in `run.ps1` remain separate.
+Divide adopts frozen BaseDataCache views. The [selector eligibility retest](config-views-eligibility.md)
+compares the optimized snapshot with both the previous PR version and upstream.
+The [retired-holder measurements](config-views-refill.md) cover the preceding
+version's forwarding rate sweep, update bursts, cache churn and fixed-key retention.
+The [earlier comparison](config-views-results.md) and [original samples](config-views-results.csv)
+predate the holder change. The upstream and circuit breaker scenarios in `run.ps1`
+remain separate.
 
 ## Prerequisites and invocation
 
@@ -75,12 +79,12 @@ The baseline is the merged upstream parent `befaa1b92d09962125e179063a5478af4196
 It includes [generation-keyed matches](https://github.com/apache/shenyu/pull/9491)
 and the same plugin name lookup as the candidate. The runner exports exactly
 BaseData, ConditionData, PluginData,
-RuleData, SelectorData, BaseDataCache, MatchDataCache, SelectorCacheState, AbstractShenyuPlugin and
+RuleData, SelectorData, BaseDataCache, MatchDataCache, SelectorCacheState, SelectorSnapshot, AbstractShenyuPlugin and
 DividePlugin using `git show`, then compiles them as classpath overrides.
-It does not export DtoSnapshots or alter any baseline source. The harness is
-compiled against those baseline APIs and does not reference `readOnly()` or
-DtoSnapshots. Timed requests run the actual variant's Divide execute/matching
-and HTTP forwarding. A small subclass only exposes the rule version/observation
+`DtoSnapshots` and `MatchCacheEligibility` are candidate-only sources. Both are
+checked for stale classes and included in the source manifest. The harness is
+compiled against the baseline APIs without altering any baseline source. Timed
+requests run the actual variant's Divide execute/matching and HTTP forwarding. A small subclass only exposes the rule version/observation
 time as response headers and overrides no-selector/no-rule to return explicit
 `404 config-no-match`, never a URIPlugin NPE or an accidentally accepted 502.
 

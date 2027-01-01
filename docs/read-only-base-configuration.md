@@ -121,8 +121,14 @@ Both channels use `matchPluginName()` for configuration, cached matches and
 negative entries. The legacy path keeps [selector-scoped rule keys](https://github.com/apache/shenyu/pull/8103)
 and [generation-keyed matches](https://github.com/apache/shenyu/pull/9491).
 The published cache keys by plugin and path. A rule entry therefore requires
-both selector and rule candidates to be path-determined. Each request captures
-the current published match-cache holder before reading its candidate lists,
+both selector and rule candidates to be path-determined. Each frozen selector
+snapshot records that decision for its full selector list at publication. Both
+selector and rule refills reuse it even if the index narrows the candidates.
+Legacy snapshots recheck their mutable selectors on demand. Rule eligibility
+still uses the current rule bucket.
+
+Each request captures the current published match-cache holder before reading
+its candidate lists,
 and uses that same holder for cache reads and stores. Publication installs its
 new configuration before retiring the holder; normal match-cache invalidation
 also retires it. A later request captures the new empty holder, so adding or
@@ -153,6 +159,11 @@ no configuration deep copy, whole-map reconstruction, serialization, remote call
 or global read lock. The extra index and publication allocation are **not free**;
 measurement must report update allocations/convergence and peak/retained memory
 as well as steady-state forwarding.
+
+The [selector snapshot retest](benchmarks/divide-gateway/config-views-eligibility.md)
+measured 26.6% lower allocation per request under cache churn than the previous
+PR version. Miss and warm-hit tails still varied, and the shared-host sweep does
+not establish isolated gateway capacity. The performance gate remains open.
 
 The historical [Divide HTTP comparison](benchmarks/divide-gateway/config-views-results.md)
 and [raw samples](benchmarks/divide-gateway/config-views-results.csv) cover

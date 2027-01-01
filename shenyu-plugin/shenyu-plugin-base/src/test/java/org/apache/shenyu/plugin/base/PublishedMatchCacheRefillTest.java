@@ -240,6 +240,22 @@ class PublishedMatchCacheRefillTest {
     }
 
     @Test
+    void nonMatchingHeaderSelectorDisablesBothRefillsUntilRemoved() {
+        base.cacheSelectData(selector(OLD, true, List.of(uri(PATH))));
+        base.cacheRuleData(rule(OLD, List.of(uri(PATH))));
+        SelectorData other = selector(NEW, true, List.of(header("other")));
+        base.cacheSelectData(other);
+        assertEquals(OLD, request().getAttribute("rule"));
+        assertNull(matches.readOnly().obtainSelectorData(PLUGIN, PATH));
+        assertNull(matches.readOnly().obtainRuleData(PLUGIN, PATH));
+
+        base.removeSelectData(other);
+        assertEquals(OLD, request().getAttribute("rule"));
+        assertNotNull(matches.readOnly().obtainSelectorData(PLUGIN, PATH));
+        assertNotNull(matches.readOnly().obtainRuleData(PLUGIN, PATH));
+    }
+
+    @Test
     void doesNotReusePathOnlyRuleAcrossSelectorsChosenByRequestAttributes() {
         SelectorData selectorA = selector("tenant-a", true, List.of(header("a")));
         SelectorData selectorB = selector("tenant-b", true, List.of(header("b")));
