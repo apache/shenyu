@@ -33,10 +33,14 @@ import org.apache.shenyu.plugin.ai.sensitive.word.handler.SensitiveWordPluginDat
 import org.apache.shenyu.plugin.ai.sensitive.word.handler.SensitiveWordPluginDataHandler.CachedDictionary;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.data.redis.core.ReactiveRedisTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.codec.HttpMessageReader;
+import org.springframework.http.server.reactive.ServerHttpRequest;
+import org.springframework.http.server.reactive.ServerHttpRequestDecorator;
 import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
@@ -46,6 +50,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The sensitive word plugin, it rejects the request when its body contains a word of the dictionary
@@ -120,8 +125,12 @@ public class SensitiveWordPlugin extends AbstractShenyuPlugin {
             return oversized(exchange, chain, handle, declaredSize);
         }
         AiPassthroughPolicy.markIncompatible(exchange);
-        return ServerWebExchangeUtils.rewriteRequestBody(exchange, readers,
-                        body -> check(exchange, redisTemplate, handle, body))
+        AtomicLong receivedBytes = new AtomicLong();
+        ServerWebExchange countedExchange = exchange.mutate()
+                .request(new ByteCountingRequest(exchange.getRequest(), receivedBytes))
+                .build();
+        return ServerWebExchangeUtils.rewriteRequestBody(countedExchange, readers,
+                        body -> check(countedExchange, redisTemplate, handle, body, receivedBytes.get()))
                 .flatMap(chain::execute)
                 .onErrorResume(error -> {
                     if (error instanceof ResponsiveException) {
@@ -134,17 +143,18 @@ public class SensitiveWordPlugin extends AbstractShenyuPlugin {
     private Mono<String> check(final ServerWebExchange exchange,
                                final ReactiveRedisTemplate<String, String> redisTemplate,
                                final SensitiveWordHandle handle,
-                               final String body) {
-        // A body of n characters is at least n bytes, so this only ever matches a body that is
-        // oversized for sure: it catches the requests whose size was not declared up front.
-        if (isOversized(handle, body.length())) {
+                               final String body,
+                               final long bodyBytes) {
+        // The body size is the number of bytes received before any reader decodes the body, the same
+        // unit as the declared Content-Length check, so the limit does not depend on the charset.
+        if (isOversized(handle, bodyBytes)) {
             if (handle.isFailClosed()) {
-                LOG.warn("sensitive word plugin: the body of {} characters exceeds maxBodySize {} and failClosed"
-                        + " is set, the request is rejected", body.length(), handle.getMaxBodySize());
+                LOG.warn("sensitive word plugin: the body of {} bytes exceeds maxBodySize {} and failClosed"
+                        + " is set, the request is rejected", bodyBytes, handle.getMaxBodySize());
                 return Mono.error(new ResponsiveException(SENSITIVE_WORD_CODE, REJECT_MESSAGE, exchange));
             }
-            LOG.warn("sensitive word plugin: the body of {} characters exceeds maxBodySize {},"
-                    + " the body is not scanned", body.length(), handle.getMaxBodySize());
+            LOG.warn("sensitive word plugin: the body of {} bytes exceeds maxBodySize {},"
+                    + " the body is not scanned", bodyBytes, handle.getMaxBodySize());
             return Mono.just(body);
         }
         return dictionary(exchange, redisTemplate, handle)
@@ -348,5 +358,23 @@ public class SensitiveWordPlugin extends AbstractShenyuPlugin {
     @Override
     public int getOrder() {
         return PluginEnum.SENSITIVE_WORD.getCode();
+    }
+
+    /**
+     * Counts the incoming body bytes before a message reader decodes them.
+     */
+    private static final class ByteCountingRequest extends ServerHttpRequestDecorator {
+
+        private final AtomicLong bytes;
+
+        private ByteCountingRequest(final ServerHttpRequest delegate, final AtomicLong bytes) {
+            super(delegate);
+            this.bytes = bytes;
+        }
+
+        @Override
+        public Flux<DataBuffer> getBody() {
+            return super.getBody().doOnNext(buffer -> bytes.addAndGet(buffer.readableByteCount()));
+        }
     }
 }
