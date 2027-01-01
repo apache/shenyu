@@ -157,7 +157,7 @@ public class ShenyuClientInvocationHandler implements InvocationHandler {
                 requestTemplate.setPath(shenyuClientFactoryBean.getPath() + requestTemplate.getPath());
             }
             methodHandlerMap.put(requestTemplate.getMethod(),
-                    new ShenyuClientMethodHandler(shenyuClient, requestTemplate, shenyuSdkClient, annotatedArgumentProcessors));
+                    new ShenyuClientMethodHandler(shenyuClient, requestTemplate, shenyuSdkClient, annotatedArgumentProcessors, apiClass));
         }
     }
 
