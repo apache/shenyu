@@ -204,6 +204,143 @@ class PublishedConfigurationTest {
     }
 
     @Test
+    void customUpdatesRemovePreviouslyPublishedValuesAndRetainOtherRows() {
+        publishStandardRows();
+        PluginData plugin = customPlugin();
+        SelectorData selector = customSelector("one");
+        RuleData rule = customRule("one");
+        cache.cachePluginData(plugin);
+        cache.cacheSelectData(selector);
+        cache.cacheRuleData(rule);
+        assertSame(plugin, cache.obtainPluginData("divide"));
+        assertSame(selector, cache.obtainSelectorData("divide").get(0));
+        assertSame(rule, cache.obtainRuleData("selector").get(0));
+        assertOnlyOtherRowsRemainPublished();
+    }
+
+    @Test
+    void customBatchUpdatesRemovePreviouslyPublishedValuesAndRetainOtherRows() {
+        publishStandardRows();
+        cache.refreshPluginData(List.of(customPlugin()));
+        cache.refreshSelectorData(List.of(customSelector("one")));
+        cache.refreshRuleData(List.of(customRule("one")));
+        assertOnlyOtherRowsRemainPublished();
+        cache.refreshPluginData(List.of(PluginData.builder().name("divide").enabled(true).build()));
+        cache.refreshSelectorData(List.of(selector("one", 0)));
+        cache.refreshRuleData(List.of(rule("one", 0)));
+        assertTrue(view.obtainPluginData("divide").getEnabled());
+        assertEquals(List.of("one", "other"), view.obtainSelectorData("divide").stream().map(SelectorData::getId).toList());
+        assertEquals(List.of("one", "other"), view.obtainRuleData("selector").stream().map(RuleData::getId).toList());
+    }
+
+    @Test
+    void customReplacementClearsEmptyPublishedBucketsAndSelectorChildren() {
+        RuleData child = rule("child", 0);
+        child.setSelectorId("one");
+        cache.cacheSelectData(selector("one", 0));
+        cache.cacheRuleData(child);
+        cache.cacheSelectData(customSelector("one"));
+        assertNull(view.obtainSelectorData("divide"));
+        assertNull(view.obtainSelectorSnapshot("divide"));
+        assertNull(view.obtainRuleData("one"));
+        assertSame(child, cache.obtainRuleData("one").get(0));
+        cache.cacheSelectData(selector("one", 0));
+        cache.cacheRuleData(child);
+        cache.refreshSelectorData(List.of(customSelector("one")));
+        assertNull(view.obtainSelectorData("divide"));
+        assertNull(view.obtainSelectorSnapshot("divide"));
+        assertNull(view.obtainRuleData("one"));
+        assertSame(child, cache.obtainRuleData("one").get(0));
+        cache.cacheRuleData(rule("one", 0));
+        cache.refreshRuleData(List.of(customRule("one")));
+        assertNull(view.obtainRuleData("selector"));
+    }
+
+    @Test
+    void customSelectorWithoutIdRetainsLegacyAcceptance() {
+        SelectorData standard = selector(null, 0);
+        SelectorData custom = customSelector(null);
+        cache.cacheSelectData(standard);
+        cache.cacheSelectData(custom);
+        assertSame(custom, cache.obtainSelectorData("divide").get(0));
+        assertNull(view.obtainSelectorData("divide"));
+        cache.cacheSelectData(standard);
+        cache.refreshSelectorData(List.of(custom));
+        assertSame(custom, cache.obtainSelectorData("divide").get(0));
+        assertNull(view.obtainSelectorData("divide"));
+    }
+
+    @Test
+    void customRemovalMessagesRemovePublishedRowsByKey() {
+        publishStandardRows();
+        cache.removePluginData(customPlugin());
+        cache.removeSelectData(customSelector("one"));
+        cache.removeRuleData(customRule("one"));
+        assertOnlyOtherRowsRemainPublished();
+    }
+
+    @Test
+    void customBatchRemovalMessagesRemovePublishedRowsByKey() {
+        publishStandardRows();
+        cache.removeSelectDataBatch(List.of(customSelector("one")));
+        cache.removeRuleDataBatch(List.of(customRule("one")));
+        cache.cleanPluginDataSelf(List.of(customPlugin()));
+        assertOnlyOtherRowsRemainPublished();
+    }
+
+    @Test
+    void rejectedMixedBatchDoesNotRemovePreviousPublishedCustomTargets() {
+        publishStandardRows();
+        SelectorData invalid = selector("invalid", 0);
+        invalid.setConditionList(List.of(new ConditionData() { }));
+        assertThrows(IllegalArgumentException.class, () -> cache.refreshSelectorData(List.of(customSelector("one"), invalid)));
+        assertEquals(List.of("one", "other"), view.obtainSelectorData("divide").stream().map(SelectorData::getId).toList());
+        assertEquals(List.of("one", "other"), cache.obtainSelectorData("divide").stream().map(SelectorData::getId).toList());
+        RuleData invalidRule = rule("invalid", 0);
+        invalidRule.setConditionDataList(List.of(new ConditionData() { }));
+        assertThrows(IllegalArgumentException.class, () -> cache.refreshRuleData(List.of(customRule("one"), invalidRule)));
+        assertEquals(List.of("one", "other"), view.obtainRuleData("selector").stream().map(RuleData::getId).toList());
+        assertEquals(List.of("one", "other"), cache.obtainRuleData("selector").stream().map(RuleData::getId).toList());
+    }
+
+    @Test
+    void deferredCustomRemovalCannotRemoveAReplacementPublishedRule() {
+        RuleData original = customRule("one");
+        cache.cacheRuleData(original);
+        cache.cacheRuleData(rule("one", 0));
+        RuleData replacement = view.obtainRuleData("selector").get(0);
+        assertEquals(0, cache.removeRuleDataIfCurrent(original));
+        assertSame(replacement, view.obtainRuleData("selector").get(0));
+        cache.getRuleMap().put("selector", List.of(original));
+        assertSame(replacement, view.obtainRuleData("selector").get(0));
+        assertEquals(1, cache.removeRuleDataIfCurrent(original));
+        assertNull(view.obtainRuleData("selector"));
+    }
+
+    @Test
+    void deferredRemovalCannotRemoveAnEqualValuedReplacement() {
+        RuleData original = rule("one", 0);
+        RuleData replacement = rule("one", 0);
+        cache.cacheRuleData(original);
+        cache.cacheRuleData(replacement);
+        RuleData published = view.obtainRuleData("selector").get(0);
+        assertEquals(0, cache.removeRuleDataIfCurrent(original));
+        assertSame(replacement, cache.obtainRuleData("selector").get(0));
+        assertSame(published, view.obtainRuleData("selector").get(0));
+    }
+
+    @Test
+    void deferredRemovalClearsTheSnapshotAfterSourceHandleMutation() {
+        RuleData original = rule("one", 0);
+        cache.cacheRuleData(original);
+        original.setHandle("changed");
+        assertEquals("original", view.obtainRuleData("selector").get(0).getHandle());
+        assertEquals(1, cache.removeRuleDataIfCurrent(original));
+        assertNull(cache.obtainRuleData("selector"));
+        assertNull(view.obtainRuleData("selector"));
+    }
+
+    @Test
     void isolatedMatchCacheRejectsMutableInjectionAndReceivesInvalidations() {
         MatchDataCache matches = MatchDataCache.getInstance();
         SelectorData source = selector("one", 0);
@@ -261,6 +398,43 @@ class PublishedConfigurationTest {
             executor.shutdownNow();
             assertTrue(executor.awaitTermination(10, TimeUnit.SECONDS));
         }
+    }
+
+    private void publishStandardRows() {
+        cache.cachePluginData(PluginData.builder().name("divide").enabled(true).build());
+        cache.cacheSelectData(selector("one", 0));
+        cache.cacheSelectData(selector("other", 1));
+        cache.cacheRuleData(rule("one", 0));
+        cache.cacheRuleData(rule("other", 1));
+    }
+
+    private void assertOnlyOtherRowsRemainPublished() {
+        assertNull(view.obtainPluginData("divide"));
+        assertEquals(List.of("other"), view.obtainSelectorData("divide").stream().map(SelectorData::getId).toList());
+        assertEquals(List.of("other"), view.obtainRuleData("selector").stream().map(RuleData::getId).toList());
+    }
+
+    private PluginData customPlugin() {
+        PluginData data = new PluginData() { };
+        data.setName("divide");
+        data.setEnabled(true);
+        return data;
+    }
+
+    private SelectorData customSelector(final String id) {
+        SelectorData data = new SelectorData() { };
+        data.setId(id);
+        data.setPluginName("divide");
+        data.setSort(0);
+        return data;
+    }
+
+    private RuleData customRule(final String id) {
+        RuleData data = new RuleData() { };
+        data.setId(id);
+        data.setSelectorId("selector");
+        data.setSort(0);
+        return data;
     }
 
     private SelectorData selector(final String id, final int sort) {

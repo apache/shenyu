@@ -582,9 +582,9 @@ public final class MatchCacheGenerationTest {
     private String pluginCacheKey(final String path) {
         try {
             final Class<?> keysClass = Class.forName("org.apache.shenyu.plugin.base.AbstractShenyuPlugin$MatchCacheKeys");
-            final Method of = keysClass.getDeclaredMethod("of", String.class, boolean.class, boolean.class);
+            final Method of = keysClass.getDeclaredMethod("of", String.class, boolean.class, boolean.class, boolean.class);
             of.setAccessible(true);
-            final Object keys = of.invoke(null, path, true, true);
+            final Object keys = of.invoke(null, path, true, true, false);
             final Method selectorKey = keysClass.getDeclaredMethod("selectorKey");
             selectorKey.setAccessible(true);
             return (String) selectorKey.invoke(keys);

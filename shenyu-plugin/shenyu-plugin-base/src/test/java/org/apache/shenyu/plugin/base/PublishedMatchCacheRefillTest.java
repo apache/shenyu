@@ -26,6 +26,7 @@ import org.apache.shenyu.common.enums.SelectorTypeEnum;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.utils.SpringBeanUtils;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
+import org.apache.shenyu.plugin.base.cache.CommonPluginDataSubscriber;
 import org.apache.shenyu.plugin.base.cache.MatchDataCache;
 import org.apache.shenyu.plugin.base.condition.strategy.MatchStrategyFactory;
 import org.junit.jupiter.api.AfterEach;
@@ -42,7 +43,6 @@ import reactor.core.publisher.Mono;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -52,6 +52,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -76,11 +77,15 @@ class PublishedMatchCacheRefillTest {
 
     private final RecordingPlugin plugin = new RecordingPlugin();
 
+    private CommonPluginDataSubscriber subscriber;
+
     @BeforeEach
     void setUp() {
+        ShenyuConfig config = new ShenyuConfig();
         ConfigurableApplicationContext context = mock(ConfigurableApplicationContext.class);
-        when(context.getBean(ShenyuConfig.class)).thenReturn(new ShenyuConfig());
+        when(context.getBean(ShenyuConfig.class)).thenReturn(config);
         SpringBeanUtils.getInstance().setApplicationContext(context);
+        subscriber = new CommonPluginDataSubscriber(List.of(), ignored -> { }, config.getSelectorMatchCache(), config.getRuleMatchCache());
         clear();
         base.cachePluginData(PluginData.builder().name(PLUGIN).enabled(true).build());
     }
@@ -112,6 +117,83 @@ class PublishedMatchCacheRefillTest {
     @Test
     void doesNotRefillNegativeRuleAfterMatchingCandidateIsPublished() throws Exception {
         verifyRuleRefill(false);
+    }
+
+    @Test
+    void addedSelectorDisplacesAnAlreadyCachedSelector() {
+        subscriber.onSelectorSubscribe(selector(OLD, false, List.of(uri(PATH))));
+        assertEquals(OLD, request().getAttribute("selector"));
+        assertEquals(OLD, matches.readOnly().obtainSelectorData(PLUGIN, PATH).getId());
+
+        subscriber.onSelectorSubscribe(selector(NEW, false, List.of(uri(PATH), uri(PATH))));
+
+        assertEquals(NEW, request().getAttribute("selector"));
+    }
+
+    @Test
+    void enabledSelectorDisplacesAnAlreadyCachedSelector() {
+        subscriber.onSelectorSubscribe(selector(OLD, false, List.of(uri(PATH))));
+        SelectorData candidate = selector(NEW, false, List.of(uri(PATH), uri(PATH)));
+        candidate.setEnabled(false);
+        subscriber.onSelectorSubscribe(candidate);
+        assertEquals(OLD, request().getAttribute("selector"));
+        assertEquals(OLD, matches.readOnly().obtainSelectorData(PLUGIN, PATH).getId());
+
+        candidate.setEnabled(true);
+        subscriber.onSelectorSubscribe(candidate);
+
+        assertEquals(NEW, request().getAttribute("selector"));
+    }
+
+    @Test
+    void addedRuleDisplacesAnAlreadyCachedRule() {
+        subscriber.onSelectorSubscribe(selector(OLD, true, List.of(uri(PATH))));
+        subscriber.onRuleSubscribe(rule(OLD, List.of(uri(PATH))));
+        assertEquals(OLD, request().getAttribute("rule"));
+        assertEquals(OLD, matches.readOnly().obtainRuleData(PLUGIN, PATH).getId());
+
+        subscriber.onRuleSubscribe(rule(NEW, List.of(uri(PATH), uri(PATH))));
+
+        assertEquals(NEW, request().getAttribute("rule"));
+    }
+
+    @Test
+    void enabledRuleDisplacesAnAlreadyCachedRule() {
+        subscriber.onSelectorSubscribe(selector(OLD, true, List.of(uri(PATH))));
+        subscriber.onRuleSubscribe(rule(OLD, List.of(uri(PATH))));
+        RuleData candidate = rule(NEW, List.of(uri(PATH), uri(PATH)));
+        candidate.setEnabled(false);
+        subscriber.onRuleSubscribe(candidate);
+        assertEquals(OLD, request().getAttribute("rule"));
+        assertEquals(OLD, matches.readOnly().obtainRuleData(PLUGIN, PATH).getId());
+
+        candidate.setEnabled(true);
+        subscriber.onRuleSubscribe(candidate);
+
+        assertEquals(NEW, request().getAttribute("rule"));
+    }
+
+    @Test
+    void selectorPublicationRetiresAnAlreadyCachedSelectorWithoutSubscriberInvalidation() {
+        base.cacheSelectData(selector(OLD, false, List.of(uri(PATH))));
+        assertEquals(OLD, request().getAttribute("selector"));
+        assertEquals(OLD, matches.readOnly().obtainSelectorData(PLUGIN, PATH).getId());
+
+        base.cacheSelectData(selector(NEW, false, List.of(uri(PATH), uri(PATH))));
+
+        assertEquals(NEW, request().getAttribute("selector"));
+    }
+
+    @Test
+    void rulePublicationRetiresAnAlreadyCachedRuleWithoutSubscriberInvalidation() {
+        base.cacheSelectData(selector(OLD, true, List.of(uri(PATH))));
+        base.cacheRuleData(rule(OLD, List.of(uri(PATH))));
+        assertEquals(OLD, request().getAttribute("rule"));
+        assertEquals(OLD, matches.readOnly().obtainRuleData(PLUGIN, PATH).getId());
+
+        base.cacheRuleData(rule(NEW, List.of(uri(PATH), uri(PATH))));
+
+        assertEquals(NEW, request().getAttribute("rule"));
     }
 
     @Test
@@ -198,20 +280,41 @@ class PublishedMatchCacheRefillTest {
     }
 
     @Test
-    void invalidationCannotSplitSelectorValidationAndStore() throws Exception {
+    void invalidationRetiresSelectorCacheWhileStoreIsPaused() throws Exception {
         base.cacheSelectData(selector(OLD, false, List.of(uri(PATH))));
-        verifyAtomicStore(true);
+        verifyRetiredStore(true);
     }
 
     @Test
-    void cleanCannotSplitRuleValidationAndStore() throws Exception {
+    void cleanRetiresRuleCacheWhileStoreIsPaused() throws Exception {
         base.cacheSelectData(selector(OLD, true, List.of(uri(PATH))));
         base.cacheRuleData(rule(OLD, List.of(uri("/*"))));
-        verifyAtomicStore(false);
+        verifyRetiredStore(false);
     }
 
-    private void verifyAtomicStore(final boolean selector) throws Exception {
-        final MatchDataCache published = (MatchDataCache) ReflectionTestUtils.getField(MatchDataCache.class, "PUBLISHED");
+    @Test
+    void coldMatchingDoesNotWaitForPublicationMonitor() throws Exception {
+        base.cacheSelectData(selector(OLD, true, List.of(uri(PATH))));
+        base.cacheRuleData(rule(OLD, List.of(uri(PATH))));
+        Object publicationMonitor = ReflectionTestUtils.getField(BaseDataCache.class, "PUBLISHED");
+        assertNotNull(publicationMonitor);
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            synchronized (publicationMonitor) {
+                Future<ServerWebExchange> pending = worker.submit(this::request);
+                assertEquals(OLD, pending.get(10, TimeUnit.SECONDS).getAttribute("rule"));
+            }
+            assertEquals(OLD, matches.readOnly().obtainSelectorData(PLUGIN, PATH).getId());
+            assertEquals(OLD, matches.readOnly().obtainRuleData(PLUGIN, PATH).getId());
+        } finally {
+            worker.shutdownNow();
+            assertTrue(worker.awaitTermination(10, TimeUnit.SECONDS));
+        }
+    }
+
+    private void verifyRetiredStore(final boolean selector) throws Exception {
+        final MatchDataCache.PublishedMatches captured = matches.readOnly().capture();
+        final MatchDataCache published = (MatchDataCache) ReflectionTestUtils.getField(captured, "cache");
         CountDownLatch storing = new CountDownLatch(1);
         CountDownLatch resume = new CountDownLatch(1);
         Map<String, Object> bucket = new ConcurrentHashMap<>() {
@@ -231,30 +334,22 @@ class PublishedMatchCacheRefillTest {
                 .getField(published, selector ? "selectorDataMap" : "ruleDataMap");
         buckets.put(PLUGIN, bucket);
         ExecutorService workers = Executors.newFixedThreadPool(2);
-        AtomicReference<Thread> invalidator = new AtomicReference<>();
-        CountDownLatch invalidating = new CountDownLatch(1);
         try {
             final Future<ServerWebExchange> pending = workers.submit(this::request);
             assertTrue(storing.await(10, TimeUnit.SECONDS), "request did not reach cache put");
             final Future<?> invalidated = workers.submit(() -> {
-                invalidator.set(Thread.currentThread());
-                invalidating.countDown();
                 if (selector) {
                     matches.removeSelectorData(PLUGIN, OLD);
                 } else {
                     matches.cleanRuleDataData();
                 }
             });
-            assertTrue(invalidating.await(10, TimeUnit.SECONDS));
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-            while (invalidator.get().getState() != Thread.State.BLOCKED && !invalidated.isDone() && System.nanoTime() < deadline) {
-                Thread.onSpinWait();
-            }
-            assertFalse(invalidated.isDone(), "invalidation overtook a validated store");
-            assertEquals(Thread.State.BLOCKED, invalidator.get().getState());
+            invalidated.get(10, TimeUnit.SECONDS);
+            assertFalse(pending.isDone(), "the paused store unexpectedly completed");
+            assertNotSame(captured, matches.readOnly().capture());
+            assertNull(selector ? matches.readOnly().obtainSelectorData(PLUGIN, PATH) : matches.readOnly().obtainRuleData(PLUGIN, PATH));
             resume.countDown();
             pending.get(10, TimeUnit.SECONDS);
-            invalidated.get(10, TimeUnit.SECONDS);
             if (selector) {
                 assertNull(matches.readOnly().obtainSelectorData(PLUGIN, PATH));
             } else {

@@ -17,6 +17,10 @@ limitations under the License.
 
 # Divide HTTP results for read-only configuration views
 
+Historical measurement of production commit `85e4a0235b`, before the January 1
+retired match-cache holder. These results do not validate the revised request
+path. The original CSV and statistics below are preserved.
+
 At **500 offered requests/s**, both variants returned the expected response to every
 request. All six steady workloads had lower median p99 with the change. The four
 steady workloads that forward upstream also had equal or lower median p95 at the

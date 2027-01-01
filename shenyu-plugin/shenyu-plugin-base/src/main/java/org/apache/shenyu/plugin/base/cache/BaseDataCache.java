@@ -103,15 +103,6 @@ public final class BaseDataCache {
     }
     
     /**
-     * Monitor shared by publication, derived-cache invalidation and conditional stores.
-     * Callers must not acquire the legacy base-cache monitor while holding it.
-     * @return published base-cache monitor
-     */
-    static Object publishedMonitor() {
-        return PUBLISHED;
-    }
-
-    /**
      * Gets instance.
      *
      * @return the instance
@@ -130,9 +121,11 @@ public final class BaseDataCache {
     }
 
     private void bumpVersion() {
-        // The published channel is only ever written through delegation from the legacy
-        // channel, so the generation moves once per logical change, on the legacy side.
-        if (!published) {
+        // Legacy matches use generation keys. Published matches instead retire their
+        // holder after configuration writes, keeping retired in-flight stores unreachable.
+        if (published) {
+            MatchDataCache.invalidatePublished();
+        } else {
             VERSION.incrementAndGet();
         }
     }
@@ -147,6 +140,9 @@ public final class BaseDataCache {
             PUBLISHED.cachePluginData(pluginData);
         }
         Optional.ofNullable(pluginData).ifPresent(data -> pluginMap.put(data.getName(), published ? DtoSnapshots.freeze(data) : data));
+        if (!published && Objects.nonNull(pluginData) && !isStandard(pluginData, PluginData.class)) {
+            PUBLISHED.removePluginData(pluginData);
+        }
         bumpVersion();
     }
 
@@ -162,9 +158,13 @@ public final class BaseDataCache {
     synchronized boolean removePluginIfPresent(final PluginData data) {
         // The generation moves here, and not only in the public wrapper, because a caller
         // outside this class removes a plugin through this helper directly.
-        bumpVersion();
+        if (!published) {
+            bumpVersion();
+        }
         final boolean removed = Objects.nonNull(data) && Objects.nonNull(pluginMap.remove(data.getName()));
-        if (!published && isStandard(data, PluginData.class)) {
+        if (published) {
+            bumpVersion();
+        } else if (Objects.nonNull(data)) {
             PUBLISHED.removePluginData(data);
         }
         return removed;
@@ -223,6 +223,9 @@ public final class BaseDataCache {
             PUBLISHED.cacheSelectData(selectorData);
         }
         Optional.ofNullable(selectorData).ifPresent(data -> selectorAccept(published ? DtoSnapshots.freeze(data) : data));
+        if (!published && Objects.nonNull(selectorData) && !isStandard(selectorData, SelectorData.class)) {
+            PUBLISHED.removeSelectData(selectorData);
+        }
         bumpVersion();
     }
     
@@ -242,7 +245,7 @@ public final class BaseDataCache {
         final Set<String> ids = Collections.singleton(data.getId());
         final boolean removed = StringUtils.isBlank(data.getPluginName()) ? removeDanglingSelectors(ids) > 0
                 : removeSelectDataByIds(data.getPluginName(), ids) > 0;
-        if (!published && isStandard(data, SelectorData.class)) {
+        if (!published) {
             PUBLISHED.removeSelectData(data);
         }
         return removed;
@@ -317,12 +320,29 @@ public final class BaseDataCache {
         // path and not by the selector id, so an entry that holds a selector which is
         // already gone from the selector cache is still reachable until the generation
         // moves.
-        bumpVersion();
+        if (!published) {
+            bumpVersion();
+        }
         if (selectorDataList.isEmpty()) {
             return 0;
         }
         final Map<String, Set<String>> idsByPlugin = new HashMap<>();
         final Set<String> danglingIds = new HashSet<>();
+        groupSelectorRemovals(selectorDataList, idsByPlugin, danglingIds);
+        int removed = danglingIds.isEmpty() ? 0 : removeDanglingSelectors(danglingIds);
+        for (Map.Entry<String, Set<String>> entry : idsByPlugin.entrySet()) {
+            removed += removeSelectDataByIds(entry.getKey(), entry.getValue());
+        }
+        if (published) {
+            bumpVersion();
+        } else {
+            PUBLISHED.removeSelectDataBatch(selectorDataList);
+        }
+        return removed;
+    }
+
+    private static void groupSelectorRemovals(final List<SelectorData> selectorDataList,
+                                              final Map<String, Set<String>> idsByPlugin, final Set<String> danglingIds) {
         for (SelectorData data : selectorDataList) {
             if (Objects.isNull(data) || Objects.isNull(data.getId())) {
                 continue;
@@ -333,17 +353,6 @@ public final class BaseDataCache {
                 idsByPlugin.computeIfAbsent(data.getPluginName(), key -> new HashSet<>()).add(data.getId());
             }
         }
-        int removed = danglingIds.isEmpty() ? 0 : removeDanglingSelectors(danglingIds);
-        for (Map.Entry<String, Set<String>> entry : idsByPlugin.entrySet()) {
-            removed += removeSelectDataByIds(entry.getKey(), entry.getValue());
-        }
-        if (!published) {
-            List<SelectorData> standard = standardOnly(selectorDataList, SelectorData.class);
-            if (!standard.isEmpty()) {
-                PUBLISHED.removeSelectDataBatch(standard);
-            }
-        }
-        return removed;
     }
 
     private int removeSelectDataByIds(final String pluginName, final Set<String> selectorIds) {
@@ -365,7 +374,7 @@ public final class BaseDataCache {
         // longer exists, so the removal would not have taken effect. The rules are
         // read from the rule map and not from the match cache, so the cascade has to
         // happen here.
-        selectorIds.forEach(ruleMap::remove);
+        selectorIds.stream().filter(Objects::nonNull).forEach(ruleMap::remove);
         bumpVersion();
         return Objects.isNull(existing) ? 0 : existing.size() - remaining.size();
     }
@@ -401,6 +410,9 @@ public final class BaseDataCache {
             PUBLISHED.cacheRuleData(ruleData);
         }
         Optional.ofNullable(ruleData).ifPresent(data -> ruleAccept(published ? DtoSnapshots.freeze(data) : data));
+        if (!published && Objects.nonNull(ruleData) && !isStandard(ruleData, RuleData.class)) {
+            PUBLISHED.removeRuleData(ruleData);
+        }
         bumpVersion();
     }
     
@@ -424,7 +436,7 @@ public final class BaseDataCache {
         final boolean removed = StringUtils.isBlank(data.getSelectorId())
                 ? removeDanglingRules(data.getId()) > 0
                 : removeRules(data.getSelectorId(), row -> Objects.equals(row.getId(), data.getId())) > 0;
-        if (!published && isStandard(data, RuleData.class)) {
+        if (!published) {
             PUBLISHED.removeRuleData(data);
         }
         return removed;
@@ -445,9 +457,9 @@ public final class BaseDataCache {
      * @return the number of original rows actually removed
      */
     synchronized int removeRuleDataIfCurrent(final RuleData removed) {
-        final int count = removeRules(removed.getSelectorId(), row -> published ? row.equals(removed) : row == removed);
-        if (!published && isStandard(removed, RuleData.class)) {
-            PUBLISHED.removeRuleDataIfCurrent(removed);
+        final int count = removeRules(removed.getSelectorId(), row -> row == removed);
+        if (!published && count > 0) {
+            PUBLISHED.removeRuleData(removed);
         }
         return count;
     }
@@ -455,7 +467,9 @@ public final class BaseDataCache {
     private int removeRules(final String selectorId, final Predicate<RuleData> matches) {
         // Every rule removal ends here, so the generation moves here and not in each
         // caller, and a caller outside this class cannot bypass it.
-        bumpVersion();
+        if (!published) {
+            bumpVersion();
+        }
         // Count in the same update so a concurrent removal cannot be attributed to this operation.
         int[] removed = {0};
         ruleMap.computeIfPresent(selectorId, (key, value) -> {
@@ -463,6 +477,9 @@ public final class BaseDataCache {
             removed[0] = value.size() - remaining.size();
             return remaining.isEmpty() ? null : remaining;
         });
+        if (published) {
+            bumpVersion();
+        }
         return removed[0];
     }
 
@@ -508,7 +525,9 @@ public final class BaseDataCache {
     synchronized int removeRuleDataBatch(final List<RuleData> ruleDataList) {
         // The generation moves even when the batch carries no usable row, because the
         // caller asked for a removal.
-        bumpVersion();
+        if (!published) {
+            bumpVersion();
+        }
         if (ruleDataList.isEmpty()) {
             return 0;
         }
@@ -523,11 +542,10 @@ public final class BaseDataCache {
         for (Map.Entry<String, Set<String>> entry : idsBySelector.entrySet()) {
             removed += removeRules(entry.getKey(), row -> entry.getValue().contains(row.getId()));
         }
-        if (!published) {
-            List<RuleData> standard = standardOnly(ruleDataList, RuleData.class);
-            if (!standard.isEmpty()) {
-                PUBLISHED.removeRuleDataBatch(standard);
-            }
+        if (published) {
+            bumpVersion();
+        } else {
+            PUBLISHED.removeRuleDataBatch(ruleDataList);
         }
         return removed;
     }
@@ -608,10 +626,13 @@ public final class BaseDataCache {
         return Objects.nonNull(data) && data.getClass() == expectedClass;
     }
 
-    private static <T> List<T> standardOnly(final List<T> dataList, final Class<T> expectedClass) {
+    private <T> List<T> publicationRows(final List<T> dataList, final Class<T> expectedClass) {
+        if (!published) {
+            return dataList;
+        }
         return dataList.stream()
                 .filter(data -> isStandard(data, expectedClass))
-                .collect(Collectors.toList());
+                .toList();
     }
 
     /**
@@ -649,12 +670,15 @@ public final class BaseDataCache {
         }
         ConcurrentMap<String, PluginData> next = Maps.newConcurrentMap();
         next.putAll(pluginMap);
-        dataList.forEach(data -> next.put(data.getName(), published ? DtoSnapshots.freeze(data) : data));
-        if (!published) {
-            List<PluginData> standard = standardOnly(dataList, PluginData.class);
-            if (!standard.isEmpty()) {
-                PUBLISHED.refreshPluginData(standard);
+        dataList.forEach(data -> {
+            if (published && !isStandard(data, PluginData.class)) {
+                next.remove(data.getName());
+            } else {
+                next.put(data.getName(), published ? DtoSnapshots.freeze(data) : data);
             }
+        });
+        if (!published) {
+            PUBLISHED.refreshPluginData(dataList);
         }
         pluginMap = next;
         pluginView = Collections.unmodifiableMap(next);
@@ -678,21 +702,24 @@ public final class BaseDataCache {
         Map<String, SelectorSnapshot> replacements = new HashMap<>();
         Map<String, List<SelectorData>> grouped = dataList.stream()
                 .filter(Objects::nonNull)
-                .map(data -> published ? DtoSnapshots.freeze(data) : data)
+                .map(data -> published && isStandard(data, SelectorData.class) ? DtoSnapshots.freeze(data) : data)
                 .collect(Collectors.groupingBy(SelectorData::getPluginName));
         grouped.forEach((pluginName, batch) -> {
-            final List<SelectorData> merged = upsertSorted(current.getSelectors().get(pluginName), batch,
-                    SelectorData::getId, SelectorData::getSort);
-            replacements.put(pluginName, SelectorSnapshot.of(merged));
-            next.compute(pluginName, (key, value) -> merged);
+            final List<SelectorData> merged = publicationRows(upsertSorted(current.getSelectors().get(pluginName), batch,
+                    SelectorData::getId, SelectorData::getSort), SelectorData.class);
+            if (!merged.isEmpty()) {
+                replacements.put(pluginName, SelectorSnapshot.of(merged));
+            }
+            next.compute(pluginName, (key, value) -> merged.isEmpty() ? null : merged);
         });
         if (!published) {
-            List<SelectorData> standard = standardOnly(dataList, SelectorData.class);
-            if (!standard.isEmpty()) {
-                PUBLISHED.refreshSelectorData(standard);
-            }
+            PUBLISHED.refreshSelectorData(dataList);
         }
         publishSelectorState(current.withAll(replacements, next));
+        if (published) {
+            dataList.stream().filter(data -> Objects.nonNull(data) && !isStandard(data, SelectorData.class))
+                    .map(SelectorData::getId).filter(Objects::nonNull).forEach(ruleMap::remove);
+        }
         bumpVersion();
     }
 
@@ -711,15 +738,14 @@ public final class BaseDataCache {
         next.putAll(ruleMap);
         Map<String, List<RuleData>> grouped = dataList.stream()
                 .filter(Objects::nonNull)
-                .map(data -> published ? DtoSnapshots.freeze(data) : data)
+                .map(data -> published && isStandard(data, RuleData.class) ? DtoSnapshots.freeze(data) : data)
                 .collect(Collectors.groupingBy(RuleData::getSelectorId));
-        grouped.forEach((selectorId, batch) -> next.compute(selectorId, (key, value) ->
-                upsertSorted(value, batch, RuleData::getId, RuleData::getSort)));
+        grouped.forEach((selectorId, batch) -> next.compute(selectorId, (key, value) -> {
+            final List<RuleData> merged = publicationRows(upsertSorted(value, batch, RuleData::getId, RuleData::getSort), RuleData.class);
+            return merged.isEmpty() ? null : merged;
+        }));
         if (!published) {
-            List<RuleData> standard = standardOnly(dataList, RuleData.class);
-            if (!standard.isEmpty()) {
-                PUBLISHED.refreshRuleData(standard);
-            }
+            PUBLISHED.refreshRuleData(dataList);
         }
         ruleMap = next;
         ruleView = Collections.unmodifiableMap(next);

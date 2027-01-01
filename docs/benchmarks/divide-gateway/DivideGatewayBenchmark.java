@@ -129,6 +129,11 @@ public final class DivideGatewayBenchmark {
                         -1, args[5], Integer.parseInt(args[6]), Integer.parseInt(args[7]), args.length > 8 ? Integer.parseInt(args[8]) : 100);
                 System.exit(0);
             }
+            case "retention-config" -> {
+                retention(Integer.parseInt(args[1]), Integer.parseInt(args[2]), Integer.parseInt(args[3]),
+                        Integer.parseInt(args[4]), Path.of(args[5]));
+                System.exit(0);
+            }
             case "matching-load" -> {
                 load(Integer.parseInt(args[1]), Integer.parseInt(args[2]), Integer.parseInt(args[3]), Path.of(args[4]),
                         Integer.parseInt(args[5]), null, 0, 0, 100);
@@ -143,7 +148,7 @@ public final class DivideGatewayBenchmark {
                 System.exit(0);
             }
             default -> throw new IllegalArgumentException(
-                    "mode: upstream, gateway [config-views], matching-gateway, load, load-config, matching-load or verify");
+                    "mode: upstream, gateway [config-views], matching-gateway, load, load-config, retention-config, matching-load or verify");
         }
     }
 
@@ -399,6 +404,7 @@ public final class DivideGatewayBenchmark {
         private long upstreamBefore;
         private volatile SelectorRuleMatchObservation lastMatch;
         private AutoCloseable registration;
+        private boolean cacheMissVerified;
         private int size;
         private int conditionCount;
         private long version;
@@ -425,20 +431,22 @@ public final class DivideGatewayBenchmark {
                 int nextConditions = Integer.parseInt(query.getFirst("conditions"));
                 String state = query.getFirst("state");
                 if ((nextSize != 1 && nextSize != 128) || nextConditions < 1 || nextConditions > 128
-                        || !List.of("matched", "no-match", "cache-hit").contains(state)) {
-                    throw new IllegalArgumentException("size=1|128; conditions=1..128; state=matched|no-match|cache-hit");
+                        || !List.of("matched", "no-match", "cache-hit", "cache-churn").contains(state)) {
+                    throw new IllegalArgumentException("size=1|128; conditions=1..128; state=matched|no-match|cache-hit|cache-churn");
                 }
                 Map<String, Long> setupBefore = metrics();
                 long heapBefore = heap();
                 long begin = System.nanoTime();
-                install(nextSize, nextConditions, state.equals("cache-hit"));
+                boolean cached = state.equals("cache-hit") || state.equals("cache-churn");
+                install(nextSize, nextConditions, cached);
                 long elapsed = System.nanoTime() - begin;
                 Map<String, Long> setup = metrics();
                 setup.replaceAll((key, value) -> value - setupBefore.get(key));
                 setup.put("elapsed_ns", elapsed);
                 setup.put("heap_before_bytes", heapBefore);
                 setup.put("heap_after_bytes", heap());
-                if (state.equals("cache-hit")) {
+                cacheMissVerified = false;
+                if (cached) {
                     registration = SelectorRuleMatchObserverHolder.register(observation -> {
                         if ("divide".equals(observation.getPluginName())) {
                             lastMatch = observation;
@@ -447,6 +455,14 @@ public final class DivideGatewayBenchmark {
                 }
                 return Map.of("selectors", size, "rulesPerSelector", size, "conditionsPerEntry", conditionCount,
                         "state", state, "version", "v" + version, "setup", setup);
+            }
+            if (action.equals("/_bench/verify-cache-miss")) {
+                check(registration != null && lastMatch != null
+                        && lastMatch.getSelectorCache() == SelectorRuleMatchObservation.CacheResolution.EVALUATED
+                        && lastMatch.getRuleCache() == SelectorRuleMatchObservation.CacheResolution.EVALUATED,
+                        "expected uncached selector and rule evaluation", null);
+                cacheMissVerified = true;
+                return Map.of("cache_miss_verified", true);
             }
             if (action.equals("/_bench/config-burst")) {
                 int updates = Integer.parseInt(query.getFirst("count"));
@@ -473,12 +489,7 @@ public final class DivideGatewayBenchmark {
             }
             if (action.equals("/_bench/start")) {
                 // The last untimed request is the matching version probe. Detach before timing.
-                if (registration != null) {
-                    registration.close();
-                    check(lastMatch != null && lastMatch.getSelectorCache() == SelectorRuleMatchObservation.CacheResolution.POSITIVE_HIT
-                            && lastMatch.getRuleCache() == SelectorRuleMatchObservation.CacheResolution.POSITIVE_HIT,
-                            "expected warm selector and rule cache hits", null);
-                }
+                detachWarmObserver();
                 upstreamBefore = count(upstreamPort);
                 retainedBefore = retained();
                 peakHeap.set(heap());
@@ -500,12 +511,30 @@ public final class DivideGatewayBenchmark {
                 result.put("retained_before", retainedBefore);
                 result.put("upstream_requests", count(upstreamPort) - upstreamBefore);
                 result.put("cache_hits_verified", registration != null);
+                result.put("cache_misses_verified", cacheMissVerified);
                 return result;
+            }
+            if (action.equals("/_bench/retention-start")) {
+                detachWarmObserver();
+                upstreamBefore = count(upstreamPort);
+                return retained();
+            }
+            if (action.equals("/_bench/retention-count")) {
+                return Map.of("upstream_requests", count(upstreamPort) - upstreamBefore);
             }
             if (action.equals("/_bench/retained")) {
                 return retained();
             }
             throw new IllegalArgumentException("unknown config-view control action");
+        }
+
+        private void detachWarmObserver() throws Exception {
+            if (registration != null) {
+                registration.close();
+                check(lastMatch != null && lastMatch.getSelectorCache() == SelectorRuleMatchObservation.CacheResolution.POSITIVE_HIT
+                        && lastMatch.getRuleCache() == SelectorRuleMatchObservation.CacheResolution.POSITIVE_HIT,
+                        "expected warm selector and rule cache hits", null);
+            }
         }
 
         private void install(final int nextSize, final int nextConditions, final boolean cacheHit) {
@@ -641,6 +670,7 @@ public final class DivideGatewayBenchmark {
         int stride = tenantStride(matchingRules);
         String path = configViews ? state.equals("no-match") ? "/config/no-match/test" : matchedPath(size) : null;
         boolean miss = configViews && state.equals("no-match");
+        boolean cacheChurn = configViews && state.equals("cache-churn");
         // Warm the load-generator JVM's connection and JIT before measuring; check routing when a rule is expected.
         if (configViews) {
             warmConfig(port, path, miss, warmupCount);
@@ -659,6 +689,12 @@ public final class DivideGatewayBenchmark {
             check(expected(CLIENT.send(request(port, "/config/no-match/test"), HttpResponse.BodyHandlers.ofString()), true), "selector miss", null);
             check(expected(CLIENT.send(request(port, "/config/" + (size - 1) + "/no-rule"), HttpResponse.BodyHandlers.ofString()), true), "rule miss", null);
             checkVersion(port, matchedPath(size), "v0");
+            if (cacheChurn) {
+                checkVersion(port, path + "/untimed-uncached-probe", "v0");
+                get(port, "/_bench/verify-cache-miss");
+                // Restore an established positive hit as the last observation before detaching.
+                checkVersion(port, path, "v0");
+            }
         }
         if (configViews || matchingRules != 0) {
             get(port, "/_bench/start");
@@ -671,6 +707,7 @@ public final class DivideGatewayBenchmark {
         long[] latency = new long[count];
         long[] scheduledLatency = new long[count];
         boolean[] verified = new boolean[count];
+        long clientCpu = OS.getProcessCpuTime();
         long started = System.nanoTime();
         for (int index = 0; index < count; index++) {
             final int sample = index;
@@ -699,7 +736,7 @@ public final class DivideGatewayBenchmark {
             concurrent.acquire();
             long sent = System.nanoTime();
             MatchSample input = configViews ? null : sampleFor(matchingRules, sample, stride);
-            HttpRequest send = configViews ? request(port, path) : input.request(port);
+            HttpRequest send = configViews ? request(port, cacheChurn ? path + "/sample-" + sample : path) : input.request(port);
             CLIENT.sendAsync(send, HttpResponse.BodyHandlers.ofString()).whenComplete((response, error) -> {
                 long finished = System.nanoTime();
                 latency[sample] = finished - sent;
@@ -719,6 +756,7 @@ public final class DivideGatewayBenchmark {
             throw new IllegalStateException("load did not finish");
         }
         long elapsed = System.nanoTime() - started;
+        clientCpu = OS.getProcessCpuTime() - clientCpu;
         Map<String, Object> updateResult = update == null ? Map.of() : update.get(30, java.util.concurrent.TimeUnit.SECONDS);
         Map<String, Object> result = matchingRules == 0 ? new LinkedHashMap<>() : GSON.fromJson(get(port, "/_bench/metrics"), Map.class);
         if (configViews) {
@@ -753,12 +791,56 @@ public final class DivideGatewayBenchmark {
         result.put("successes", successes.get());
         result.put("errors", errors.get());
         result.put("elapsed_ns", elapsed);
+        result.put("client_cpu_ns", clientCpu);
+        result.put("client_cpu_cores", (double) clientCpu / elapsed);
         result.put("p95_ns", latency[count * 95 / 100]);
         result.put("scheduled_p95_ns", scheduledLatency[count * 95 / 100]);
         result.put("p99_ns", latency[count * 99 / 100]);
         result.put("scheduled_p99_ns", scheduledLatency[count * 99 / 100]);
         result.put("rate", rate);
         Files.writeString(output, GSON.toJson(result));
+    }
+
+    private static void retention(final int port, final int rounds, final int burst, final int size, final Path output) throws Exception {
+        if (rounds < 1 || rounds > 10000 || burst < 1 || burst > 128) {
+            throw new IllegalArgumentException("retention rounds=1..10000; updates per round=1..128");
+        }
+        String path = matchedPath(size);
+        checkVersion(port, path, "v0");
+        checkVersion(port, path, "v0");
+        List<Map<String, Object>> checkpoints = new ArrayList<>();
+        checkpoints.add(retentionCheckpoint(port, 0, "v0", "/_bench/retention-start"));
+        List<Map<String, Object>> batches = new ArrayList<>();
+        for (int round = 1; round <= rounds; round++) {
+            Map<String, Object> update = GSON.fromJson(get(port, "/_bench/config-burst?count=" + burst), Map.class);
+            String version = (String) update.get("version");
+            checkVersion(port, path + "/retention-" + round, version);
+            update.put("round", round);
+            update.put("probe_verified", true);
+            batches.add(update);
+            if (round % 10 == 0 || round == rounds) {
+                checkpoints.add(retentionCheckpoint(port, round, version, "/_bench/retained"));
+            }
+        }
+        Map<String, Object> counts = GSON.fromJson(get(port, "/_bench/retention-count"), Map.class);
+        check(((Number) counts.get("upstream_requests")).longValue() == rounds, "retention upstream count", null);
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("rounds", rounds);
+        result.put("updates_per_round", burst);
+        result.put("total_updates", (long) rounds * burst);
+        result.put("verified_probes", rounds);
+        result.put("upstream_requests", counts.get("upstream_requests"));
+        result.put("checkpoints", checkpoints);
+        result.put("batches", batches);
+        Files.writeString(output, GSON.toJson(result));
+    }
+
+    private static Map<String, Object> retentionCheckpoint(final int port, final int round, final String version, final String endpoint) throws Exception {
+        Map<String, Object> retained = GSON.fromJson(get(port, endpoint), Map.class);
+        check(Boolean.TRUE.equals(retained.get("gc_observed")), "retention checkpoint requires observed GC", null);
+        retained.put("round", round);
+        retained.put("version", version);
+        return retained;
     }
 
     private static void warmConfig(final int port, final String path, final boolean miss, final int count) throws Exception {

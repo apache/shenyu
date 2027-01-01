@@ -18,7 +18,7 @@ limitations under the License.
 # Config-view comparison (issue #8223)
 
 This mode of the Divide HTTP harness compares the gateway before and after
-Divide adopts frozen BaseDataCache views. See the [measured comparison](config-views-results.md)
+Divide adopts frozen BaseDataCache views. See the historical [measured comparison](config-views-results.md)
 and [individual samples](config-views-results.csv). The upstream and circuit
 breaker scenarios in `run.ps1` remain separate.
 
@@ -43,6 +43,8 @@ from a PowerShell prompt include the following.
 ./docs/benchmarks/divide-gateway/run-config-views.ps1 -CompileOnly
 ./docs/benchmarks/divide-gateway/run-config-views.ps1
 ./docs/benchmarks/divide-gateway/run-config-views.ps1 -Rates 500,1000,2000 -Requests 10000
+./docs/benchmarks/divide-gateway/run-config-views.ps1 -Sizes 128 -States matched -UpdateCounts 0 -Rates 1000,2000,4000 -Requests 20000 -Warmup 10000
+./docs/benchmarks/divide-gateway/run-config-views.ps1 -States matched,no-match,cache-hit,cache-churn -Requests 20000 -Warmup 10000 -RetentionRounds 100
 ./docs/benchmarks/divide-gateway/run-config-views.ps1 -Profile
 ```
 
@@ -56,12 +58,24 @@ and gateway together in batches of up to 32 requests (`-Warmup` defaults to
 JFR profile to both variants; compare unprofiled results separately. Raw JSON,
 CSV, logs and optional JFR go only to Divide's `target/config-views-*` directory.
 JFR is local diagnostic material, not a sanitized artifact to publish blindly.
+The configuration manifest records the production and harness source hashes;
+keep it with the raw results so a measurement can be tied to its exact sources.
+The December 31 report predates the retired match-cache holder and cannot
+validate that implementation.
+
+`-Sizes`, `-States` and `-UpdateCounts` select subsets without changing the default
+72-sample matrix per offered rate. They support inexpensive load exploration;
+keep all three original states and both sizes in the final comparison.
+`cache-churn` is an additional, opt-in state that exercises cache stores on every
+request. Choose offered rates using observed throughput, scheduled latency and
+gateway/client CPU, then repeat near the workload's saturation knee. A ceiling
+shared with the client or upstream is a fixture limit, not measured gateway capacity.
 
 The baseline is the merged upstream parent `befaa1b92d09962125e179063a5478af4196e8ee`.
 It includes [generation-keyed matches](https://github.com/apache/shenyu/pull/9491)
 and the same plugin name lookup as the candidate. The runner exports exactly
 BaseData, ConditionData, PluginData,
-RuleData, SelectorData, BaseDataCache, MatchDataCache, AbstractShenyuPlugin and
+RuleData, SelectorData, BaseDataCache, MatchDataCache, SelectorCacheState, AbstractShenyuPlugin and
 DividePlugin using `git show`, then compiles them as classpath overrides.
 It does not export DtoSnapshots or alter any baseline source. The harness is
 compiled against those baseline APIs and does not reference `readOnly()` or
@@ -75,7 +89,7 @@ time as response headers and overrides no-selector/no-rule to return explicit
 `gateway <upstreams.json> <ready-file> config-views` enables the new controls.
 All servers bind to loopback; there are no credentials or token fixtures.
 
-- `/_bench/config-view?size=1|128&conditions=2&state=matched|no-match|cache-hit`
+- `/_bench/config-view?size=1|128&conditions=2&state=matched|no-match|cache-hit|cache-churn`
   publishes 1 or 128 custom-flow selectors, each with 1 or 128 rules. Thus the
   large profile has 128 selectors and 16,384 rules, **not 128 total rules**.
   Every selector/rule has `-Conditions` path-only AND predicates (default 2,
@@ -89,6 +103,11 @@ All servers bind to loopback; there are no credentials or token fixtures.
   upstream server's actual request counter against the expected number of
   forwarded load requests (`upstream_successes`) plus one visibility probe for
   burst samples. Thus `upstream_requests` must be zero or one on a 404 workload.
+- Optional cache-churn enables the same caches but appends a unique path suffix
+  to every measured request. The existing prefix predicates still match the
+  same route; every request evaluates and refills the caches instead of taking a
+  warm hit. An untimed unique-path probe must report selector and rule evaluation
+  before the observer is detached.
 - Each state runs both steady (`updates=0`) and burst (`-Burst`, default 32,
   capped at 128) cases. At the load midpoint a separate client task calls
   `/_bench/config-burst?count=N`. The single bounded control worker builds new
@@ -100,6 +119,16 @@ All servers bind to loopback; there are no credentials or token fixtures.
   post-load probe checks it again. This tests **publication visibility**, not
   Admin persistence, transport sync, or atomic multi-object refresh. In-flight
   requests may use older snapshots; a late stale-cache refill fails verification.
+
+`-RetentionRounds N` adds a separate experiment after the latency matrix. Each
+size/variant/repeat starts a fresh gateway with caches enabled. Every round
+replaces the same rule `-RetentionBurst` times (default 128), then verifies the
+new version on a unique matching HTTP path. Explicit GC checkpoints at round
+zero, every tenth round and the last round must report an observed collection.
+`retention.csv` contains the checkpoints; the corresponding JSON records every
+batch and verifies the exact upstream probe count. These updates and collections
+are outside timed forwarding samples. This bounds observed retention for the
+chosen fixed-size workload, rather than proving a general heap bound.
 
 ## Metrics and limitations
 
@@ -114,6 +143,8 @@ RSS. `retained_before/after` report heap after explicit GC, outside the timed
 window; the runner requires an observed GC. GC and configuration run on one
 bounded control worker, never blocking a gateway event loop (GC itself can
 still pause the JVM).
+`client_cpu_ns` and `client_cpu_cores` cover the load generator's measured window
+and help identify a client or shared-host ceiling. They do not include upstream CPU.
 
 Setup is reported separately in each `.setup.json` and CSV: installation elapsed
 ns, allocated bytes, CPU, GC and before/after used heap. It includes DTO/handle

@@ -19,6 +19,11 @@ param(
     [ValidateRange(3, 100)][int]$Repeats = 3,
     [ValidateRange(1, 128)][int]$Conditions = 2,
     [ValidateRange(1, 128)][int]$Burst = 32,
+    [ValidateSet(1, 128)][int[]]$Sizes = @(1, 128),
+    [ValidateSet('matched', 'no-match', 'cache-hit', 'cache-churn')][string[]]$States = @('matched', 'no-match', 'cache-hit'),
+    [ValidateRange(0, 128)][int[]]$UpdateCounts = @(0, $Burst),
+    [ValidateRange(0, 10000)][int]$RetentionRounds = 0,
+    [ValidateRange(1, 128)][int]$RetentionBurst = 128,
     [ValidateRange(60, 3600)][int]$TimeoutSeconds = 180,
     [ValidateRange(100, 1000000)][int]$Warmup = 2000,
     [ValidateRange(1, 1024)][int]$ActiveProcessors = 4,
@@ -68,6 +73,7 @@ $sourcePaths = @(
     'shenyu-common/src/main/java/org/apache/shenyu/common/dto/SelectorData.java',
     'shenyu-plugin/shenyu-plugin-base/src/main/java/org/apache/shenyu/plugin/base/cache/BaseDataCache.java',
     'shenyu-plugin/shenyu-plugin-base/src/main/java/org/apache/shenyu/plugin/base/cache/MatchDataCache.java',
+    'shenyu-plugin/shenyu-plugin-base/src/main/java/org/apache/shenyu/plugin/base/cache/SelectorCacheState.java',
     'shenyu-plugin/shenyu-plugin-base/src/main/java/org/apache/shenyu/plugin/base/AbstractShenyuPlugin.java',
     'shenyu-plugin/shenyu-plugin-proxy/shenyu-plugin-divide/src/main/java/org/apache/shenyu/plugin/divide/DividePlugin.java'
 )
@@ -133,7 +139,7 @@ function Wait-Ready([string]$Path, [Diagnostics.Process]$Process) {
     }
 }
 try {
-    # Export ONLY the nine baseline classes. DtoSnapshots did not exist at the baseline.
+    # Export all ten changed baseline classes. DtoSnapshots did not exist at the baseline.
     $sources = @()
     foreach ($relative in $sourcePaths) {
         $name = [IO.Path]::GetFileName($relative)
@@ -165,11 +171,18 @@ try {
     $compile = Start-Tool $javac 'compile-benchmark' @('--release', '17', '-encoding', 'UTF-8', '-cp', "$baselineClasses$separator$classpath", '-d', $classes,
         (Join-Path $PSScriptRoot 'DivideGatewayBenchmark.java'))
     Wait-Tool $compile 'Benchmark compilation'
+    $sourceHashes = [ordered]@{}
+    foreach ($relative in ($sourcePaths + @('shenyu-common/src/main/java/org/apache/shenyu/common/dto/DtoSnapshots.java',
+            'docs/benchmarks/divide-gateway/DivideGatewayBenchmark.java', 'docs/benchmarks/divide-gateway/run-config-views.ps1'))) {
+        $sourceHashes[$relative] = (Get-FileHash -LiteralPath (Join-Path $workspace $relative) -Algorithm SHA256).Hash
+    }
     [IO.File]::WriteAllText((Join-Path $run 'configuration.json'), (@{
         baseline=$baseline; requests=$Requests; offeredRates=$Rates; repeats=$Repeats; conditionsPerEntry=$Conditions;
         burst=$Burst; profile=$Profile.IsPresent; heapMiB=512; activeProcessors=$ActiveProcessors; warmup=$Warmup;
+        sizes=$Sizes; states=$States; updateCounts=$UpdateCounts; retentionRounds=$RetentionRounds; retentionBurst=$RetentionBurst;
         dependencyClasspathSHA256=(Get-FileHash $dependenciesFile -Algorithm SHA256).Hash
-    } | ConvertTo-Json), $utf8)
+        sourceSHA256=$sourceHashes
+    } | ConvertTo-Json -Depth 5), $utf8)
     if ($CompileOnly) { Write-Output "COMPILED=$run (no benchmark processes started)"; return }
     $fixtureClasspath = "$classes$separator$classpath"
     $upstreamFile = Join-Path $run 'upstreams.json'
@@ -177,9 +190,9 @@ try {
     Wait-Ready $upstreamFile $upstream
     $rows = [Collections.Generic.List[object]]::new()
     foreach ($rate in $Rates) {
-        foreach ($size in @(1,128)) {
-            foreach ($state in @('matched','no-match','cache-hit')) {
-                foreach ($updates in @(0,$Burst)) {
+        foreach ($size in $Sizes) {
+            foreach ($state in $States) {
+                foreach ($updates in $UpdateCounts) {
                     for ($repeat = 0; $repeat -lt $Repeats; $repeat++) {
                         $variants = if ($repeat % 2 -eq 0) { @('baseline','change') } else { @('change','baseline') }
                         foreach ($variant in $variants) {
@@ -200,14 +213,16 @@ try {
                                 $data = Get-Content -Raw $resultPath | ConvertFrom-Json
                                 if ($data.successes -ne $Requests -or $data.errors -ne 0) { throw "Unexpected HTTP responses: $name" }
                                 if ($null -eq $data.upstream_requests) { throw "Missing upstream count: $name" }
-                                if ($state -eq 'cache-hit' -and $data.cache_hits_verified -ne $true) { throw "Cache hits not verified: $name" }
+                                if ($state -in @('cache-hit', 'cache-churn') -and $data.cache_hits_verified -ne $true) { throw "Cache hits not verified: $name" }
+                                if ($state -eq 'cache-churn' -and $data.cache_misses_verified -ne $true) { throw "Cache misses not verified: $name" }
                                 if (!$data.retained_before.gc_observed -or !$data.retained_after.gc_observed) { throw "Explicit GC was not observed: $name" }
                                 if ($updates -gt 0 -and !$data.update.firstRequestVisible) { throw "Publication visibility failed: $name" }
                                 $rows.Add([PSCustomObject]@{
                                     variant=$variant; selectors=$size; rules_per_selector=$size; conditions=$Conditions; state=$state; updates=$updates; repeat=$repeat
                                     offered_rate=$rate; requests=$data.requests; expected_responses=$data.successes; errors=$data.errors
                                     observed_rate=[Math]::Round($data.requests * 1e9 / $data.elapsed_ns,2); upstream_successes=$data.upstream_successes
-                                    upstream_requests=$data.upstream_requests; cache_hits_verified=$data.cache_hits_verified
+                                    upstream_requests=$data.upstream_requests; cache_hits_verified=$data.cache_hits_verified; cache_misses_verified=$data.cache_misses_verified
+                                    client_cpu_ns=$data.client_cpu_ns; client_cpu_cores=$data.client_cpu_cores
                                     allocated_bytes_per_request=[Math]::Round($data.allocated_bytes / $data.requests,2); cpu_ns_per_request=[Math]::Round($data.cpu_ns / $data.requests,2)
                                     p95_ms=$data.p95_ns / 1e6; p99_ms=$data.p99_ns / 1e6; scheduled_p95_ms=$data.scheduled_p95_ns / 1e6; scheduled_p99_ms=$data.scheduled_p99_ns / 1e6
                                     gc_count=$data.gc_count; gc_ms=$data.gc_ms; sampled_peak_heap_bytes=$data.sampled_peak_heap_bytes
@@ -233,6 +248,47 @@ try {
                             } finally { Stop-OwnedProcess $gateway }
                         }
                     }
+                }
+            }
+        }
+    }
+    # Retention is a separate, untimed experiment with a fresh gateway for each sample.
+    if ($RetentionRounds -gt 0) {
+        $retentionRows = [Collections.Generic.List[object]]::new()
+        foreach ($size in $Sizes) {
+            for ($repeat = 0; $repeat -lt $Repeats; $repeat++) {
+                $variants = if ($repeat % 2 -eq 0) { @('baseline', 'change') } else { @('change', 'baseline') }
+                foreach ($variant in $variants) {
+                    $name = "$variant-$size-retention-$repeat"
+                    $ready = Join-Path $run ($name + '.port')
+                    $variantClasspath = if ($variant -eq 'baseline') { "$baselineClasses$separator$fixtureClasspath" } else { $fixtureClasspath }
+                    $gateway = Start-Java $name $variantClasspath @('gateway', $upstreamFile, $ready, 'config-views')
+                    try {
+                        Wait-Ready $ready $gateway
+                        $port = (Get-Content -Raw $ready).Trim()
+                        $setup = Invoke-RestMethod "http://127.0.0.1:$port/_bench/config-view?size=$size&conditions=$Conditions&state=cache-hit" `
+                            -TimeoutSec $TimeoutSeconds
+                        [IO.File]::WriteAllText((Join-Path $run ($name + '.setup.json')), ($setup | ConvertTo-Json -Depth 5), $utf8)
+                        $resultPath = Join-Path $run ($name + '.json')
+                        $load = Start-Java ($name + '-load') $fixtureClasspath @('retention-config', $port, "$RetentionRounds", "$RetentionBurst", "$size", $resultPath)
+                        Wait-Tool $load $name
+                        $data = Get-Content -Raw $resultPath | ConvertFrom-Json
+                        if ($data.verified_probes -ne $RetentionRounds -or $data.upstream_requests -ne $RetentionRounds `
+                                -or $data.total_updates -ne $RetentionRounds * $RetentionBurst) { throw "Retention verification failed: $name" }
+                        if (@($data.batches).Count -ne $RetentionRounds -or @($data.batches | Where-Object { !$_.probe_verified }).Count -gt 0) {
+                            throw "Retention batch probes missing: $name"
+                        }
+                        foreach ($checkpoint in $data.checkpoints) {
+                            if (!$checkpoint.gc_observed) { throw "Retention GC was not observed: $name" }
+                            $retentionRows.Add([PSCustomObject]@{
+                                variant=$variant; selectors=$size; rules_per_selector=$size; conditions=$Conditions; repeat=$repeat
+                                round=$checkpoint.round; updates=$checkpoint.round * $RetentionBurst; version=$checkpoint.version
+                                retained_bytes=$checkpoint.heap_bytes; gc_observed=$checkpoint.gc_observed
+                            })
+                        }
+                        $retentionRows | Export-Csv -NoTypeInformation -Encoding utf8 (Join-Path $run 'retention.csv')
+                        Write-Output "$name completed ($RetentionRounds rounds, untimed retained heap)"
+                    } finally { Stop-OwnedProcess $gateway }
                 }
             }
         }

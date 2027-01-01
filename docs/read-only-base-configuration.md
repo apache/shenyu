@@ -50,7 +50,10 @@ are not silently projected or treated as immutable: `DtoSnapshots.freeze(...)`
 rejects unsupported concrete classes. `BaseDataCache` treats a custom concrete
 `PluginData`, `SelectorData` or `RuleData` subclass as legacy-only: the existing
 legacy publication path accepts it unchanged, while the read-only channel does
-not publish the subclass instance. A standard DTO whose nested condition lists
+not publish the subclass instance. Replacing a standard value with a custom
+subclass removes that key from the published channel, including the rules of a
+removed selector. Key-based removals also remove an earlier frozen standard
+value even when the removal DTO has a custom class. A standard DTO whose nested condition lists
 contain an unsupported subclass is rejected without changing either channel.
 Extensions that want the read-only contract must publish standard DTOs after
 mapping any subclass-specific state.
@@ -118,11 +121,21 @@ Both channels use `matchPluginName()` for configuration, cached matches and
 negative entries. The legacy path keeps [selector-scoped rule keys](https://github.com/apache/shenyu/pull/8103)
 and [generation-keyed matches](https://github.com/apache/shenyu/pull/9491).
 The published cache keys by plugin and path. A rule entry therefore requires
-both selector and rule candidates to be path-determined. Before inserting a
-computed result, the published cache checks that the captured candidate lists
-are still current under the same monitor used for invalidation. This blocks a
-late refill from an older list. Existing hits still depend on invalidation and
-TTL, including when a different candidate gains priority.
+both selector and rule candidates to be path-determined. Each request captures
+the current published match-cache holder before reading its candidate lists,
+and uses that same holder for cache reads and stores. Publication installs its
+new configuration before retiring the holder; normal match-cache invalidation
+also retires it. A later request captures the new empty holder, so adding or
+enabling a better candidate cannot leave an older warm hit visible until TTL.
+
+Conditional stores still check frozen values and candidate-list identity. They
+take no publication monitor. A write racing retirement can reach only the old
+holder, which later requests cannot read. Retirement is deliberately global: it
+can discard unrelated opted-in plugins' warm matches as well. The legacy cache
+keeps its existing ID-specific invalidation and generation keys. Retired holders
+are not linked from the active cache and can be reclaimed when in-flight matching
+or an explicitly retained capture releases them; no history of candidate lists
+is attached to cache entries.
 
 ## Cost and acceptance status
 
@@ -141,7 +154,7 @@ or global read lock. The extra index and publication allocation are **not free**
 measurement must report update allocations/convergence and peak/retained memory
 as well as steady-state forwarding.
 
-The [Divide HTTP comparison](benchmarks/divide-gateway/config-views-results.md)
+The historical [Divide HTTP comparison](benchmarks/divide-gateway/config-views-results.md)
 and [raw samples](benchmarks/divide-gateway/config-views-results.csv) cover
 matched requests, selector misses and warm cache hits against `befaa1b92d`.
 At 500 offered requests/s both variants returned all expected responses and
@@ -151,4 +164,5 @@ allocation rose from 55.05 to 97.14 MiB and median post-load retained heap
 from 29.28 to 32.95 MiB. The small selector-miss workload had higher p95 during
 updates. Three repeats per case at one rate leave uncertainty about that effect
 and saturation throughput. See the [runner instructions](benchmarks/divide-gateway/README-config-views.md)
-for the exact workload and how to vary it.
+for the exact workload and how to vary it. These measurements predate the
+retired-holder implementation and do not validate its hot path.
