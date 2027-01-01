@@ -60,16 +60,19 @@ RBAC in ShenYu is **not** a hard security boundary. It does **not** protect agai
 
 ## 4. WebSocket Sync Channel
 
-**The `/websocket` endpoint is intentionally unauthenticated and must be protected by network-level access controls.**
+Admin exempts `/websocket` from the Shiro login filter. Gateways still need credentials to read configuration.
 
-The Admin service exposes a WebSocket endpoint at `/websocket` for Gateway (bootstrap) instances to receive real-time configuration updates. This endpoint is explicitly excluded from Shiro authentication (see `shenyu.shiro.white-list` in `application.yml`).
+**The shipped configuration fails closed.** Admin's `shenyu.sync.websocket.token` defaults to an empty value and machine authentication is off. For shared-token sync, set `SHENYU_SYNC_WEBSOCKET_TOKEN` to the same nonblank value on Admin and the gateway. The gateway sends `X-Shenyu-Sync-Token` only when its token is nonblank. An unset Admin token rejects every shared-token handshake, even if the gateway sends a token.
 
-Because the Gateway must connect to this endpoint to synchronize plugin, selector, and rule data, the WebSocket channel operates without authentication at the application layer. The security of this channel depends entirely on:
+`WebsocketHandshakeFilter.doFilterInternal` checks the request before Tomcat upgrades the connection.
 
-- **Network isolation**: the `/websocket` endpoint must only be reachable by Gateway instances within the trusted internal network.
-- **Firewall rules**: block external access to the Admin port, which also protects the WebSocket endpoint.
+- Missing or blank `namespaceId` or `ClientPort` headers return HTTP 400.
+- With `shenyu.admin.machine-auth.enabled=true` and a nonblank `X-Access-Token`, the [machine access policy](shenyu-admin/MACHINE_AUTH_CONTRACTS.md) replaces the shared-token check. Invalid credentials return HTTP 401. A namespace denial returns HTTP 403. A failed scoped check never falls back to the shared token.
+- Otherwise, an empty Admin token or a missing, blank or mismatched `X-Shenyu-Sync-Token` returns HTTP 401.
 
-Anyone who can reach the `/websocket` endpoint can receive the full configuration state of the Gateway, including plugin rules, upstream service addresses, and authentication keys. This is by design: within the trusted network, the Gateway is a legitimate consumer of this data.
+`WebsocketConfigurator.modifyHandshake` repeats the check during the upgrade. An authenticated gateway can read the full configuration of its namespace(s), including rules, upstream addresses and authentication keys. The shared token has no per-namespace scope.
+
+Restrict access to trusted gateways on a private network and use TLS (WSS) between hosts. Origin checks complement authentication. Do not log handshake headers, signing keys or configuration payloads.
 
 ## 5. Control Plane vs. Data Plane
 

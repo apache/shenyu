@@ -221,7 +221,7 @@ shenyu:
       - /index**
       - /platform/login
       - /platform/secretInfo
-      # /websocket is unauthenticated by design for Admin-Gateway data synchronization.
+      # WebsocketHandshakeFilter checks gateway credentials before upgrade. WebsocketConfigurator rechecks them during upgrade.
       # Keep the Admin port on trusted networks and enforce network-level access controls.
       - /websocket
       - /error
