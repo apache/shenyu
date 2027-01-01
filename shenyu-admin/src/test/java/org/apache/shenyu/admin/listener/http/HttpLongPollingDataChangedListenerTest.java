@@ -709,6 +709,22 @@ public final class HttpLongPollingDataChangedListenerTest {
         }
     }
 
+    @Test
+    public void testUnappliedSelectorVersionRequestsOnlySelectorsUntilAcknowledged() throws Exception {
+        final String namespace = "selector-recovery";
+        populateAllGroupsInCache(namespace, "sameMd5");
+        try {
+            setAllGroupParamsForNamespace(httpServletRequest, namespace);
+            httpServletRequest.setParameter(ConfigGroupEnum.SELECTOR.name(), "0,0");
+            assertEquals(List.of(ConfigGroupEnum.SELECTOR), invokeCompareChangedGroup(httpServletRequest));
+
+            httpServletRequest.setParameter(ConfigGroupEnum.SELECTOR.name(), "sameMd5,1000");
+            assertTrue(invokeCompareChangedGroup(httpServletRequest).isEmpty());
+        } finally {
+            clearAllGroupsInCache(namespace);
+        }
+    }
+
     /**
      * test doLongPolling with custom namespaceId parameter.
      */

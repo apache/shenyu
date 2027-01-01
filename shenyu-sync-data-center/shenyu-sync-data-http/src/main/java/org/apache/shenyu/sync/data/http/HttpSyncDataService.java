@@ -91,7 +91,7 @@ public class HttpSyncDataService implements SyncDataService {
 
     // Older Admin versions already compare digest,timestamp. "0" cannot match an MD5 and
     // timestamp zero allows redelivery even if Admin rolled back to an older snapshot.
-    private static final String UNAPPLIED_RULE_VERSION = "0,0";
+    private static final String UNAPPLIED_SNAPSHOT_VERSION = "0,0";
 
     private ExecutorService executor;
 
@@ -242,8 +242,8 @@ public class HttpSyncDataService implements SyncDataService {
 
     private void applyFetchedGroups(final String server, final Channel source, final ConfigGroupEnum[] groups, final String json) {
         boolean updated = this.updateCacheWithJson(json, source);
-        // A successful update to another group must not bypass the retry delay for failed rules.
-        final int retryDelay = Arrays.asList(groups).contains(ConfigGroupEnum.RULE) ? factory.ruleRecoveryDelaySeconds() : 0;
+        // A successful update to another group must not bypass the retry delay for failed snapshots.
+        final int retryDelay = factory.recoveryDelaySeconds(groups);
         if (updated && retryDelay == 0) {
             if (LOG.isDebugEnabled()) {
                 LOG.debug("get latest configs, server: [{}], size: {}, md5: {}", server, json.length(), DigestUtils.md5Hex(json));
@@ -277,16 +277,13 @@ public class HttpSyncDataService implements SyncDataService {
     private Request listenerRequest(final String server) {
         MultiValueMap<String, String> params = new LinkedMultiValueMap<>(8);
         for (ConfigGroupEnum group : ConfigGroupEnum.values()) {
-            // The server may already have rolled back to the last good digest.
-            if (group == ConfigGroupEnum.RULE && factory.ruleRecoveryDelaySeconds() > 0) {
-                params.put(group.name(), Lists.newArrayList(UNAPPLIED_RULE_VERSION));
-                continue;
-            }
-            ConfigData<?> cacheConfig = factory.cacheConfigData(group);
-            if (Objects.nonNull(cacheConfig)) {
-                String value = String.join(",", cacheConfig.getMd5(), String.valueOf(cacheConfig.getLastModifyTime()));
-                params.put(group.name(), Lists.newArrayList(value));
-            }
+            // Admin requires every group, even when validation rejected its first snapshot.
+            final boolean recovering = factory.recoveryDelaySeconds(group) > 0;
+            final ConfigData<?> cacheConfig = factory.cacheConfigData(group);
+            final String value = recovering || Objects.isNull(cacheConfig)
+                    ? UNAPPLIED_SNAPSHOT_VERSION
+                    : String.join(",", cacheConfig.getMd5(), String.valueOf(cacheConfig.getLastModifyTime()));
+            params.put(group.name(), Lists.newArrayList(value));
         }
         params.put("namespaceId", Lists.newArrayList(shenyuConfig.getNamespace()));
         LOG.debug("listener params: [{}]", params);

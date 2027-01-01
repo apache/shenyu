@@ -94,14 +94,24 @@ positive after current observations recover and the section returns to `OK`.
   place. Changed content may be accepted with an older timestamp.
   Metadata accepts a changed digest even with an equal or older timestamp.
   It retries incomplete reconciliation even when the digest matches.
-  Selector snapshots validate namespace and rows.
-  Rule snapshots advance their applied cursor only after all registered
-  work succeeds. `PENDING` means this delivery still has outstanding work.
+  Each selector subscriber tracks its own applied cursor. If the first
+  snapshot has a foreign namespace or contains only malformed rows, the
+  cursor stays unset. The next listener request includes `SELECTOR=0,0`
+  so Admin can resend the group. An explicit empty list clears the group.
+  Selector and rule snapshots advance their applied cursor only after all
+  registered work succeeds. While work is pending or after application
+  fails, the listener advertises `0,0` even if a previous cursor exists.
+  Repeated application failures for the same digest double the retry delay
+  from 5 seconds up to 60 seconds. The gateway keeps fetching the full
+  group until it succeeds, so a persistent failure can cause repeated
+  downloads. A new digest resets the delay to 5 seconds on failure.
+  `PENDING` means this delivery still has outstanding work.
   `IN_FLIGHT` means the poll skipped a snapshot while another was applying.
   A late result updates the original attempt's history without changing
   that later poll's decision. Check `lastFailure` for a rejected attempt
-  even if the same content later succeeds. For deferred rule cleanup,
-  `batchRemoved` counts only original rows actually removed on completion.
+  even if the same content later succeeds. For deferred selector and rule
+  cleanup, `batchRemoved` counts only original rows actually removed on
+  completion.
   HTTP factories share refreshers and the group cache in the same JVM.
   A later factory can replace the subscriber used by an earlier poller.
   If diagnostics detect a callback in another context, the delivery shows

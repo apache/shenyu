@@ -1000,6 +1000,127 @@ public final class CommonPluginDataSubscriberTest {
     }
 
     @Test
+    public void testObservedSelectorSnapshotReportsRejectedRowAndContinues() {
+        final SelectorData first = SelectorData.builder().id("s1").pluginName("divide").namespaceId("ns").sort(1).build();
+        final SelectorData second = SelectorData.builder().id("s2").pluginName("divide").namespaceId("ns").sort(2).build();
+        doThrow(new IllegalStateException("selector failed")).when(handler).handlerSelector(first);
+
+        final CompletableFuture<Void> result = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applySelectorDataSnapshot("ns", List.of(first, second)));
+
+        assertTrue(result.isCompletedExceptionally());
+        verify(handler).handlerSelector(second);
+        assertEquals(List.of(first, second), baseDataCache.obtainSelectorData("divide"));
+    }
+
+    @Test
+    public void testObservedSelectorRemovalRetainsRowUntilDeferredCleanupSucceeds() {
+        final SelectorData stale = SelectorData.builder().id("old").pluginName("divide").namespaceId("ns").sort(1).build();
+        baseDataCache.cacheSelectData(stale);
+        final CompletableFuture<Void> first = new CompletableFuture<>();
+        final CompletableFuture<Void> second = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            InitialSyncApplication.register(first);
+            return null;
+        }).doAnswer(invocation -> {
+            InitialSyncApplication.register(second);
+            return null;
+        }).when(handler).removeSelector(stale);
+
+        final CompletableFuture<Void> rejected = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applySelectorDataSnapshot("ns", List.of()));
+        assertFalse(rejected.isDone());
+        first.completeExceptionally(new IllegalStateException("deferred removal rejected"));
+        assertTrue(rejected.isCompletedExceptionally());
+        assertEquals(List.of(stale), baseDataCache.obtainSelectorData("divide"));
+
+        final CompletableFuture<Void> retry = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applySelectorDataSnapshot("ns", List.of()));
+        assertFalse(retry.isDone());
+        second.complete(null);
+        assertTrue(retry.isDone());
+        assertFalse(retry.isCompletedExceptionally());
+        assertNull(baseDataCache.obtainSelectorData("divide"));
+        verify(handler, times(2)).removeSelector(stale);
+    }
+
+    @Test
+    public void testDeferredSelectorRemovalSweepsMatchCacheWhenSelectorLosesPluginName() {
+        final SelectorMatchCache selectorConfig = new SelectorMatchCache();
+        final RuleMatchCache ruleConfig = new RuleMatchCache();
+        selectorConfig.getCache().setEnabled(true);
+        ruleConfig.getCache().setEnabled(true);
+        commonPluginDataSubscriber = new CommonPluginDataSubscriber(List.of(handler), eventPublisher, selectorConfig, ruleConfig);
+        final SelectorData stale = SelectorData.builder().id("old").pluginName("divide").namespaceId("ns").sort(1).build();
+        baseDataCache.cacheSelectData(stale);
+        final CompletableFuture<Void> removal = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            InitialSyncApplication.register(removal);
+            return null;
+        }).when(handler).removeSelector(stale);
+
+        final CompletableFuture<Void> result = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applySelectorDataSnapshot("ns", List.of()));
+        assertFalse(result.isDone());
+        // A match can be cached again while the stale row is still visible.
+        final MatchDataCache matches = MatchDataCache.getInstance();
+        matches.cacheSelectorData("/old", SelectorData.builder().id("old").pluginName("divide").build(), 100, 100);
+        matches.cacheRuleData("/old", RuleData.builder().id("r-old").selectorId("old").pluginName("divide").build(), 100, 100);
+        assertNotNull(matches.obtainSelectorData("divide", "/old"));
+        assertNotNull(matches.obtainRuleData("divide", "/old"));
+        stale.setPluginName(null);
+        removal.complete(null);
+
+        assertTrue(result.isDone());
+        assertFalse(result.isCompletedExceptionally());
+        assertNull(baseDataCache.obtainSelectorData("divide"));
+        assertNull(matches.obtainSelectorData("divide", "/old"));
+        assertNull(matches.obtainRuleData("divide", "/old"));
+    }
+
+    @Test
+    public void testLateSelectorRemovalCannotEvictReplacementWithSameId() {
+        final SelectorData old = SelectorData.builder().id("s").pluginName("divide").namespaceId("ns").sort(1).build();
+        final SelectorData replacement = SelectorData.builder().id("s").pluginName("divide").namespaceId("ns").sort(2).build();
+        final RuleData childRule = RuleData.builder().id("r").selectorId("s").pluginName("divide").namespaceId("ns").sort(1).build();
+        baseDataCache.cacheSelectData(old);
+        final CompletableFuture<Void> removal = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            InitialSyncApplication.register(removal);
+            return null;
+        }).when(handler).removeSelector(old);
+
+        final CompletableFuture<Void> result = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applySelectorDataSnapshot("ns", List.of()));
+        baseDataCache.cacheSelectData(replacement);
+        baseDataCache.cacheRuleData(childRule);
+        removal.complete(null);
+        assertTrue(result.isDone());
+        assertFalse(result.isCompletedExceptionally());
+        assertEquals(List.of(replacement), baseDataCache.obtainSelectorData("divide"));
+        assertEquals(List.of(childRule), baseDataCache.obtainRuleData("s"));
+    }
+
+    @Test
+    public void testObservedSnapshotRetriesOnlyFailedSelectorRemovals() {
+        final SelectorData failed = SelectorData.builder().id("failed").pluginName("divide").namespaceId("ns").sort(1).build();
+        final SelectorData removed = SelectorData.builder().id("removed").pluginName("divide").namespaceId("ns").sort(2).build();
+        baseDataCache.cacheSelectData(failed);
+        baseDataCache.cacheSelectData(removed);
+        doThrow(new IllegalStateException("retry")).doNothing().when(handler).removeSelector(failed);
+
+        final Runnable apply = () -> commonPluginDataSubscriber.applySelectorDataSnapshot("ns", List.of());
+        assertTrue(InitialSyncApplication.observe(apply).isCompletedExceptionally());
+        assertEquals(List.of(failed), baseDataCache.obtainSelectorData("divide"));
+        final CompletableFuture<Void> retry = InitialSyncApplication.observe(apply);
+        assertTrue(retry.isDone());
+        assertFalse(retry.isCompletedExceptionally());
+        assertNull(baseDataCache.obtainSelectorData("divide"));
+        verify(handler, times(2)).removeSelector(failed);
+        verify(handler).removeSelector(removed);
+    }
+
+    @Test
     public void testObservedRuleSnapshotReportsRejectedRowAndContinues() {
         final RuleData first = RuleData.builder().id("r1").selectorId("s").pluginName("divide").namespaceId("ns").sort(1).build();
         final RuleData second = RuleData.builder().id("r2").selectorId("s").pluginName("divide").namespaceId("ns").sort(2).build();
@@ -1478,6 +1599,19 @@ public final class CommonPluginDataSubscriberTest {
         commonPluginDataSubscriber.applyRuleDataSnapshot("namespace-a", List.of());
 
         assertNull(matches.obtainRuleData("divide", "/dangle"));
+    }
+
+    @Test
+    public void testObservedRemovalAcceptsSelectorWithoutPluginName() {
+        final SelectorData stale = SelectorData.builder().id("old").pluginName("").namespaceId("ns").sort(1).build();
+        baseDataCache.cacheSelectData(stale);
+
+        final CompletableFuture<Void> result = InitialSyncApplication.observe(
+                () -> commonPluginDataSubscriber.applySelectorDataSnapshot("ns", List.of()));
+
+        assertTrue(result.isDone());
+        assertFalse(result.isCompletedExceptionally());
+        assertNull(baseDataCache.obtainSelectorData(""));
     }
 
     @Test

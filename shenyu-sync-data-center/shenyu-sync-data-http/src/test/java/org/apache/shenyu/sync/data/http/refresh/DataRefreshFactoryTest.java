@@ -335,4 +335,38 @@ public final class DataRefreshFactoryTest {
         verify(same).signal(Signal.UNCHANGED, 0);
         verify(pluginDataSubscriber, times(3)).applyRuleDataSnapshot(any(), any());
     }
+
+    @Test
+    void selectorSnapshotReportsRecoveryOnlyAfterApplication() {
+        Channel channel = mock(Channel.class);
+        Delivery pending = mock(Delivery.class);
+        Delivery busy = mock(Delivery.class);
+        Delivery rejected = mock(Delivery.class);
+        Delivery applied = mock(Delivery.class);
+        Delivery same = mock(Delivery.class);
+        when(channel.begin(ConfigGroupEnum.SELECTOR, null, true)).thenReturn(pending, busy, rejected, applied, same);
+        JsonObject data = GsonUtils.getGson().fromJson("{'SELECTOR':{'md5':'first','lastModifyTime':7,'data':[]}}", JsonObject.class);
+        CompletableFuture<Void> cleanup = new CompletableFuture<>();
+        doAnswer(invocation -> {
+            InitialSyncApplication.register(cleanup);
+            return null;
+        }).doThrow(new IllegalStateException("partial failure")).doNothing().when(pluginDataSubscriber).applySelectorDataSnapshot(any(), any());
+        assertFalse(dataRefreshFactory.executor(data, null, channel));
+        verify(pending).signal(Signal.SOURCE_TIME, 7);
+        verify(pending).signal(Signal.PENDING, 0);
+        verify(pending, never()).signal(Signal.ADVANCED, 0);
+        assertFalse(dataRefreshFactory.executor(data, null, channel));
+        verify(busy).signal(Signal.IN_FLIGHT, 0);
+        verify(busy, never()).signal(Signal.UNCHANGED, 0);
+        cleanup.completeExceptionally(new IllegalStateException("deferred failure"));
+        assertNull(dataRefreshFactory.cacheConfigData(ConfigGroupEnum.SELECTOR));
+        assertFalse(dataRefreshFactory.executor(data, null, channel));
+        verify(rejected).signal(Signal.APPLICATION_FAILED, 0);
+        assertTrue(dataRefreshFactory.executor(data, null, channel));
+        verify(applied).signal(Signal.ADVANCED, 0);
+        verify(applied).signal(Signal.UPDATED, 0);
+        assertFalse(dataRefreshFactory.executor(data, null, channel));
+        verify(same).signal(Signal.UNCHANGED, 0);
+        verify(pluginDataSubscriber, times(3)).applySelectorDataSnapshot(any(), any());
+    }
 }

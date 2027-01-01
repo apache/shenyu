@@ -157,7 +157,7 @@ public final class DataRefreshFactory {
         }
     }
 
-    static void ruleApplication(final CompletableFuture<Void> completion) {
+    static void snapshotApplication(final CompletableFuture<Void> completion) {
         Delivery delivery = CURRENT.get();
         if (Objects.isNull(delivery) || delivery == Delivery.NONE) {
             return;
@@ -182,12 +182,28 @@ public final class DataRefreshFactory {
     }
 
     /**
-     * Delay polling while a rule snapshot is pending or needs to be retried.
+     * Delay polling while a fetched snapshot is pending or needs to be retried.
      *
-     * @return the delay in seconds, or zero when no rule recovery is needed
+     * @param groups only the groups requested in this fetch, so unrelated retries do not delay the poll
+     * @return the maximum delay in seconds across the requested groups, or zero when no recovery is needed
      */
-    public int ruleRecoveryDelaySeconds() {
-        return ((RuleDataRefresh) ENUM_MAP.get(ConfigGroupEnum.RULE)).recoveryDelaySeconds();
+    public int recoveryDelaySeconds(final ConfigGroupEnum... groups) {
+        int delay = 0;
+        for (ConfigGroupEnum group : groups) {
+            delay = Math.max(delay, recoveryDelaySeconds(group));
+        }
+        return delay;
+    }
+
+    /**
+     * Delay polling while a group's snapshot is pending or needs to be retried.
+     *
+     * @param group the configuration group
+     * @return the delay in seconds, or zero when no recovery is needed
+     */
+    public int recoveryDelaySeconds(final ConfigGroupEnum group) {
+        DataRefresh dataRefresh = ENUM_MAP.get(group);
+        return dataRefresh instanceof AbstractDataRefresh<?> refresh ? refresh.recoveryDelaySeconds() : 0;
     }
 
     /**

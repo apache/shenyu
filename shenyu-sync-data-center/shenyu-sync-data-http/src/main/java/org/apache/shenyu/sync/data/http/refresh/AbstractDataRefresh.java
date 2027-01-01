@@ -94,6 +94,10 @@ public abstract class AbstractDataRefresh<T> implements DataRefresh {
         }
     }
 
+    int recoveryDelaySeconds() {
+        return 0;
+    }
+
     /**
      * Update cache if need boolean.
      *
