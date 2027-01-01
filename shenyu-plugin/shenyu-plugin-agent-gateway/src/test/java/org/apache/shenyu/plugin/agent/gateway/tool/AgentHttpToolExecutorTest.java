@@ -482,6 +482,33 @@ class AgentHttpToolExecutorTest {
         assertEquals("t", new AgentToolInvocation(input, "t").getTenant().orElseThrow());
     }
 
+    @Test
+    void unboundedAndFarFutureDeadlinesClampTimerForNonDelegatedAndDelegatedHttpTools() {
+        RecordingChain chain = new RecordingChain(child -> write(child, "{\"ok\":true}"));
+        AgentToolInvocation defaultUnbounded = new AgentToolInvocation("same-id", "subject", arguments("1"));
+        AgentToolInvocation farFuture = new AgentToolInvocation("same-id", "subject", arguments("1"),
+                "rule", 1, Instant.now().plus(Duration.ofDays(365L * 300)));
+
+        StepVerifier.create(executor(origin(), chain, 4096).invoke(tool("GET"), defaultUnbounded))
+                .assertNext(result -> {
+                    assertEquals(200, result.get("httpStatus").getAsInt());
+                    assertTrue(result.getAsJsonObject("body").get("ok").getAsBoolean());
+                })
+                .verifyComplete();
+        StepVerifier.create(executor(origin(), chain, 4096).invoke(tool("GET"), farFuture))
+                .assertNext(result -> {
+                    assertEquals(200, result.get("httpStatus").getAsInt());
+                    assertTrue(result.getAsJsonObject("body").get("ok").getAsBoolean());
+                })
+                .verifyComplete();
+        StepVerifier.create(delegated(chain, ignored -> Mono.just(credential())).invoke(delegatedTool(), defaultUnbounded))
+                .assertNext(result -> {
+                    assertEquals(200, result.get("httpStatus").getAsInt());
+                    assertTrue(result.getAsJsonObject("body").get("ok").getAsBoolean());
+                })
+                .verifyComplete();
+    }
+
     private void assertReason(final Throwable error, final Reason reason) {
         assertTrue(error instanceof AgentIdentityDelegationException);
         assertEquals(reason, ((AgentIdentityDelegationException) error).getReason());

@@ -34,6 +34,8 @@ import java.util.Deque;
 /** Deterministic gateway resource admission with bounded deadline-aware queues. */
 public final class AgentResourceAdmission implements AutoCloseable {
 
+    private static final Duration MAX_TIMER_DURATION = Duration.ofNanos(Long.MAX_VALUE);
+
     private volatile AgentGatewayAdmissionConfig config;
 
     private final Scope global;
@@ -88,13 +90,32 @@ public final class AgentResourceAdmission implements AutoCloseable {
             if (Objects.nonNull(acquired.error)) {
                 return Mono.error(acquired.error);
             }
-            return acquired.wait.admission()
-                    .timeout(Duration.between(Instant.now(), deadline))
-                    .onErrorMap(TimeoutException.class,
-                            error -> AgentAdmissionException.deadline())
-                    .then(Mono.defer(() -> Instant.now().isBefore(deadline) ? action : Mono.error(AgentAdmissionException.deadline())))
-                    .doFinally(signal -> scope.release(acquired.wait));
+            try {
+                return awaitAdmission(acquired.wait, deadline)
+                        .then(Mono.defer(() -> Instant.now().isBefore(deadline) ? action : Mono.error(AgentAdmissionException.deadline())))
+                        .doFinally(signal -> scope.release(acquired.wait));
+            } catch (RuntimeException error) {
+                scope.release(acquired.wait);
+                return Mono.error(error);
+            }
         });
+    }
+
+    private static Mono<Void> awaitAdmission(final Wait wait, final Instant deadline) {
+        if (!wait.queued) {
+            return Mono.empty();
+        }
+        Duration remaining = Duration.between(Instant.now(), deadline);
+        if (remaining.isNegative() || remaining.isZero()) {
+            return Mono.error(AgentAdmissionException.deadline());
+        }
+        return wait.admission()
+                .timeout(clampTimerDuration(remaining))
+                .onErrorMap(TimeoutException.class, error -> AgentAdmissionException.deadline());
+    }
+
+    private static Duration clampTimerDuration(final Duration remaining) {
+        return remaining.compareTo(MAX_TIMER_DURATION) > 0 ? MAX_TIMER_DURATION : remaining;
     }
 
     private Scope remote(final String name) {

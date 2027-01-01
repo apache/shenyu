@@ -138,15 +138,16 @@ public final class AgentHttpToolExecutor implements AgentHttpToolInvoker {
                 return Mono.error(new DataBufferLimitException("HTTP tool request exceeds its configured budget"));
             }
             URI target = URI.create("http://localhost" + path);
+            Duration timeout = remaining.compareTo(MAX_TIMER_DURATION) > 0 ? MAX_TIMER_DURATION : remaining;
             if (!delegated) {
-                return dispatch(tool, target, body, null, view).timeout(remaining);
+                return dispatch(tool, target, body, null, view).timeout(timeout);
             }
             return resolveCredential(tool, invocation, currentPolicy)
                     .flatMap(credential -> {
                         DelegatedHttpRoute route = new DelegatedHttpRoute(tool, credential, invocation.getDeadline(), currentPolicy);
                         route.checkValidity();
                         return dispatch(tool, target, body, route, view);
-                    }).timeout(remaining.compareTo(MAX_TIMER_DURATION) > 0 ? MAX_TIMER_DURATION : remaining,
+                    }).timeout(timeout,
                             Mono.error(() -> new AgentIdentityDelegationException(Reason.DEADLINE_EXCEEDED)));
         });
     }
