@@ -59,10 +59,16 @@ import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
@@ -237,6 +243,88 @@ class EurekaDiscoveryRecoveryTest {
             service.syncData();
             verify(provider).watchInstances(eq("shipping"), any());
         });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"stay", "stopped", "reacquired"})
+    void delayedJoinMustRespectCurrentOwner(final String state) throws Exception {
+        persistSelector();
+        final String url = "127.0.0.1:8080";
+        final String raw = "{\"url\":\"127.0.0.1:8080\",\"weight\":50,\"status\":0}";
+        final ShenyuInstanceRegisterRepository first = mock(ShenyuInstanceRegisterRepository.class);
+        final ShenyuInstanceRegisterRepository next = mock(ShenyuInstanceRegisterRepository.class);
+        repositoryLoader.stubRepositories("eureka", first, next);
+        when(first.selectInstances(SERVICE)).thenReturn(List.of(new InstanceEntity(SERVICE, "127.0.0.1", 8080)));
+        when(next.selectInstances(SERVICE)).thenReturn(List.of(new InstanceEntity(SERVICE, "127.0.0.1", 8080)));
+        standaloneAdmin().run(context -> {
+            final DiscoveryService service = context.getBean(DiscoveryService.class);
+            service.startEurekaDiscovery(false);
+            final ArgumentCaptor<ChangedEventListener> watch = ArgumentCaptor.forClass(ChangedEventListener.class);
+            verify(first).watchInstances(eq(SERVICE), watch.capture());
+            watch.getValue().onEvent(SERVICE, raw, ChangedEventListener.Event.ADDED);
+            final List<List<String>> snapshots = new CopyOnWriteArrayList<>();
+            context.addApplicationListener(event -> {
+                if (event instanceof DataChangedEvent change && change.getGroupKey() == ConfigGroupEnum.DISCOVER_UPSTREAM) {
+                    DiscoverySyncData data = (DiscoverySyncData) change.getSource().get(0);
+                    if ("second-selector".equals(data.getSelectorId())) {
+                        snapshots.add(data.getUpstreamDataList().stream().map(DiscoveryUpstreamData::getUrl).toList());
+                    }
+                }
+            });
+            final CompletableFuture<Void> committed = new CompletableFuture<>();
+            final CompletableFuture<Void> resume = new CompletableFuture<>();
+            final TransactionTemplate tx = new TransactionTemplate(context.getBean(DataSourceTransactionManager.class));
+            final CompletableFuture<Void> join = CompletableFuture.runAsync(() -> tx.executeWithoutResult(status -> {
+                // runs before the join reconciliation and holds it back until the owner has changed
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public int getOrder() {
+                        return -1;
+                    }
+
+                    @Override
+                    public void afterCommit() {
+                        committed.complete(null);
+                        resume.orTimeout(20, TimeUnit.SECONDS).join();
+                    }
+                });
+                persistSecondSelector();
+                service.syncDataByNamespaceId(NAMESPACE);
+            }));
+            try {
+                CompletableFuture.anyOf(committed, join).get(20, TimeUnit.SECONDS);
+                assertEquals(List.of(url), shippingUpstreams());
+                watch.getValue().onEvent(SERVICE, raw, ChangedEventListener.Event.DELETED);
+                assertEquals(List.of(), shippingUpstreams());
+                if ("stay".equals(state)) {
+                    watch.getValue().onEvent(SERVICE, raw, ChangedEventListener.Event.ADDED);
+                } else {
+                    service.stopEurekaDiscovery();
+                    if ("reacquired".equals(state)) {
+                        service.startEurekaDiscovery(false);
+                        verify(next).watchInstances(eq(SERVICE), any());
+                    }
+                }
+                final List<String> expected = "stopped".equals(state) ? List.of() : List.of(url);
+                assertEquals(expected, upstreams());
+                assertEquals(expected, shippingUpstreams());
+                snapshots.clear();
+                resume.complete(null);
+                join.get(20, TimeUnit.SECONDS);
+                assertEquals(expected, upstreams());
+                assertEquals(expected, shippingUpstreams(), "A retired watch must not delete an endpoint restored by its replacement");
+                assertEquals(List.of(), snapshots);
+            } finally {
+                resume.complete(null);
+            }
+        });
+    }
+
+    private void persistSecondSelector() {
+        jdbc.update("INSERT INTO selector (id, plugin_id, selector_name, match_mode, selector_type, sort_code, enabled, logged, continued, match_restful, namespace_id) "
+                + "VALUES ('second-selector', 'p', 'other-wallet', 0, 0, 0, 1, 0, 0, 0, ?)", NAMESPACE);
+        jdbc.update("INSERT INTO discovery_handler (id, discovery_id, handler, listener_node) VALUES ('other', 'registry', '{}', ?)", SERVICE);
+        jdbc.update("INSERT INTO discovery_rel (id, plugin_name, discovery_handler_id, selector_id) VALUES ('r2', 'divide', 'other', 'second-selector')");
     }
 
     private void persistShippingProxy(final String namespace) {

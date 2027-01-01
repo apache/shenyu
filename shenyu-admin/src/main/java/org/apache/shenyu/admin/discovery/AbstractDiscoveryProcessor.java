@@ -381,7 +381,9 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
      * @param proxySelectorDTO proxySelectorDTO
      */
     public void addDiscoverySyncDataListener(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {
-        final DataChangedEventListener changedEventListener = this.getChangedEventListener(discoveryHandlerDTO.getDiscoveryId(), buildProxySelectorKey(discoveryHandlerDTO.getListenerNode()));
+        final String discoveryId = discoveryHandlerDTO.getDiscoveryId();
+        final String key = buildProxySelectorKey(discoveryHandlerDTO.getListenerNode());
+        final DataChangedEventListener changedEventListener = this.getChangedEventListener(discoveryId, key);
         if (Objects.nonNull(changedEventListener)) {
             DiscoverySyncData discoverySyncData = new DiscoverySyncData();
             discoverySyncData.setPluginName(proxySelectorDTO.getPluginName());
@@ -394,8 +396,12 @@ public abstract class AbstractDiscoveryProcessor implements DiscoveryProcessor, 
                     // the watch announced its instances before this selector joined it
                     publishProxySelectorCreated(proxySelectorDTO);
                     final Map<String, String> replayed = changedEventListener.syncJoinedSelector(discoverySyncData);
-                    completeJoin(() -> reconcileUpstreams(() -> changedEventListener.reconcileJoinedSelector(discoverySyncData, replayed)),
-                            () -> leave(changedEventListener, discoverySyncData));
+                    completeJoin(() -> reconcileUpstreams(() -> {
+                        // after a restart another listener owns the watch, and this one would replay its old deletions
+                        if (getChangedEventListener(discoveryId, key) == changedEventListener) {
+                            changedEventListener.reconcileJoinedSelector(discoverySyncData, replayed);
+                        }
+                    }), () -> leave(changedEventListener, discoverySyncData));
                 } catch (RuntimeException ex) {
                     leave(changedEventListener, discoverySyncData);
                     throw ex;
