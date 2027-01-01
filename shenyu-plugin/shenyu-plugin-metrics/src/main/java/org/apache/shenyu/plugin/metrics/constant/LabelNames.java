@@ -147,6 +147,12 @@ public final class LabelNames {
     /** Active long-lived gateway streams grouped by bounded protocol label (sse, websocket). */
     public static final String GATEWAY_STREAMS_ACTIVE = "shenyu_gateway_streams_active";
 
+    /** WebSocket sessions finishing on superseded configuration. */
+    public static final String WEBSOCKET_SESSIONS_RETIRING = "shenyu_websocket_sessions_retiring";
+
+    /** Shortest remaining grace across all retiring WebSocket sessions. */
+    public static final String WEBSOCKET_RETIREMENT_GRACE_REMAINING_SECONDS = "shenyu_websocket_retirement_grace_remaining_seconds";
+
     /** AI Proxy sessions finishing on superseded configuration. */
     public static final String AI_PROXY_STREAMS_RETIRING = "shenyu_ai_proxy_streams_retiring";
 

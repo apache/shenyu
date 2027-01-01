@@ -379,6 +379,17 @@ shenyu:
 #      headers:
 #        authorization: Bearer example
 #  plugins:
+#    websocket:
+#      session-retirement:
+#        # Opt in to retiring WebSocket sessions on route replacement. Deletion or disablement closes them immediately.
+#        # Legacy MYSELF replays selectors and rules separately. Unchanged routes keep their sessions.
+#        # A selector or rule omitted from its group withdraws the affected sessions immediately.
+#        enabled: false
+#        # Time from the first replacement until close (1001). Zero closes immediately.
+#        # Use 30s for 30 seconds. A bare 30 means 30 milliseconds.
+#        grace: 30s
+#        # Pending and established sessions per gateway. Excess upgrades receive HTTP 503.
+#        max-sessions: 1024
 #    ai:
 #      proxy:
 #        retry:

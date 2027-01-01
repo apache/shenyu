@@ -35,6 +35,8 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.core.Is.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -48,6 +50,7 @@ public final class RuleDataHandlerTest {
 
     public RuleDataHandlerTest() {
         subscriber = mock(PluginDataSubscriber.class);
+        doCallRealMethod().when(subscriber).prepareRuleRefresh(anyList());
         ruleDataHandler = new RuleDataHandler(subscriber);
     }
 
@@ -69,6 +72,7 @@ public final class RuleDataHandlerTest {
     public void testDoRefresh() {
         List<RuleData> ruleDataList = createFakeRuleDateObjects(3);
         ruleDataHandler.doRefresh(ruleDataList);
+        verify(subscriber).prepareRuleRefresh(ruleDataList);
         verify(subscriber).refreshRuleDataAll();
         verify(subscriber).onRuleRefresh(ruleDataList);
     }
@@ -79,6 +83,7 @@ public final class RuleDataHandlerTest {
     void testRefreshEventsClearThenUseBatchCallback(final String eventType) {
         List<RuleData> batch = createFakeRuleDateObjects(2);
         ruleDataHandler.handle(new Gson().toJson(batch), eventType);
+        verify(subscriber).prepareRuleRefresh(batch);
         verify(subscriber).refreshRuleDataAll();
         verify(subscriber).onRuleRefresh(batch);
         verifyNoMoreInteractions(subscriber);
@@ -96,6 +101,7 @@ public final class RuleDataHandlerTest {
     @ValueSource(strings = {"MYSELF"})
     void testEmptyRefreshClearsSnapshot(final String eventType) {
         ruleDataHandler.handle("[]", eventType);
+        verify(subscriber).prepareRuleRefresh(java.util.Collections.emptyList());
         verify(subscriber).refreshRuleDataAll();
         verify(subscriber).onRuleRefresh(java.util.Collections.emptyList());
         verifyNoMoreInteractions(subscriber);

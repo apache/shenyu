@@ -24,6 +24,7 @@ import org.apache.shenyu.common.metrics.AiStreamRetirementMetrics.Snapshot;
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics;
 import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics.Outcome;
+import org.apache.shenyu.common.metrics.StreamRetirementMetrics;
 import org.apache.shenyu.plugin.metrics.constant.LabelNames;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -75,6 +76,20 @@ public final class GatewayAutoscalingMetricsCollectorTest {
                 new String[]{"protocol"}, new String[]{"sse"}));
         assertEquals(0.0, registry.getSampleValue(LabelNames.GATEWAY_STREAMS_ACTIVE,
                 new String[]{"protocol"}, new String[]{"websocket"}));
+    }
+
+    @Test
+    public void testWebSocketRetirementUsesSeparateGauges() {
+        Runnable unregister = StreamRetirementMetrics.WEB_SOCKET.register(() -> new StreamRetirementMetrics.Snapshot(2, 1500));
+        try {
+            assertEquals(2.0, registry.getSampleValue(LabelNames.WEBSOCKET_SESSIONS_RETIRING));
+            assertEquals(1.5, registry.getSampleValue(LabelNames.WEBSOCKET_RETIREMENT_GRACE_REMAINING_SECONDS));
+            assertEquals(0.0, registry.getSampleValue(LabelNames.AI_PROXY_STREAMS_RETIRING));
+        } finally {
+            unregister.run();
+        }
+        assertEquals(0.0, registry.getSampleValue(LabelNames.WEBSOCKET_SESSIONS_RETIRING));
+        assertEquals(0.0, registry.getSampleValue(LabelNames.WEBSOCKET_RETIREMENT_GRACE_REMAINING_SECONDS));
     }
 
     @Test
@@ -200,6 +215,8 @@ public final class GatewayAutoscalingMetricsCollectorTest {
                 LabelNames.GATEWAY_STREAMS_ACTIVE,
                 LabelNames.AI_PROXY_STREAMS_RETIRING,
                 LabelNames.AI_PROXY_STREAM_RETIREMENT_GRACE_REMAINING_SECONDS,
+                LabelNames.WEBSOCKET_SESSIONS_RETIRING,
+                LabelNames.WEBSOCKET_RETIREMENT_GRACE_REMAINING_SECONDS,
                 LabelNames.GATEWAY_DRAINING,
                 LabelNames.GATEWAY_THREADPOOL_ACTIVE_THREADS,
                 LabelNames.GATEWAY_THREADPOOL_MAX_THREADS,

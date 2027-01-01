@@ -17,31 +17,20 @@
 
 package org.apache.shenyu.common.metrics;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 /** Live, numeric AI Proxy stream retirement measurements, scoped to the owning gateway. */
 public final class AiStreamRetirementMetrics implements AutoCloseable {
 
-    private static final Logger LOG = LoggerFactory.getLogger(AiStreamRetirementMetrics.class);
-
-    private static final int MAX_SOURCES = 16;
-
-    private static final Set<AiStreamRetirementMetrics> SOURCES = ConcurrentHashMap.newKeySet();
-
-    private static boolean warnedAtCapacity;
-
-    private final Supplier<Snapshot> source;
+    private final Runnable unregister;
 
     private AiStreamRetirementMetrics(final Supplier<Snapshot> source) {
-        this.source = source;
+        unregister = StreamRetirementMetrics.AI_PROXY.register(() -> {
+            Snapshot snapshot = source.get();
+            return new StreamRetirementMetrics.Snapshot(snapshot.retiring(), snapshot.remainingMillis());
+        });
     }
 
     /**
@@ -51,17 +40,7 @@ public final class AiStreamRetirementMetrics implements AutoCloseable {
      * @return registration to close with the policy
      */
     public static AiStreamRetirementMetrics register(final Supplier<Snapshot> source) {
-        AiStreamRetirementMetrics registration = new AiStreamRetirementMetrics(Objects.requireNonNull(source, "source"));
-        synchronized (SOURCES) {
-            if (SOURCES.size() < MAX_SOURCES) {
-                SOURCES.add(registration);
-                warnedAtCapacity = false;
-            } else if (!warnedAtCapacity) {
-                warnedAtCapacity = true;
-                LOG.warn("AI Proxy stream retirement metrics reached the limit of {} sources. Additional policies will be omitted from metrics.", MAX_SOURCES);
-            }
-        }
-        return registration;
+        return new AiStreamRetirementMetrics(Objects.requireNonNull(source, "source"));
     }
 
     /**
@@ -69,20 +48,13 @@ public final class AiStreamRetirementMetrics implements AutoCloseable {
      * @return numeric snapshots of live policies
      */
     public static List<Snapshot> snapshots() {
-        List<Snapshot> result = new ArrayList<>();
-        for (AiStreamRetirementMetrics registration : SOURCES) {
-            try {
-                result.add(Objects.requireNonNull(registration.source.get()));
-            } catch (RuntimeException ignored) {
-                // A failing source must not interrupt the gateway scrape.
-            }
-        }
-        return List.copyOf(result);
+        return StreamRetirementMetrics.AI_PROXY.snapshots().stream()
+                .map(snapshot -> new Snapshot(snapshot.retiring(), snapshot.remainingMillis())).toList();
     }
 
     @Override
     public void close() {
-        SOURCES.remove(this);
+        unregister.run();
     }
 
     /** Retiring subscriptions and milliseconds until the first expiry, zero when idle. */

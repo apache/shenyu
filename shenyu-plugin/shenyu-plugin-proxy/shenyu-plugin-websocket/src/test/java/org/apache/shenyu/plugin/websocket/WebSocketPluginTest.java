@@ -21,6 +21,7 @@ import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.sync.data.api.DiscoveryUpstreamKey;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
+import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.impl.WebSocketRuleHandle;
@@ -34,6 +35,7 @@ import org.apache.shenyu.loadbalancer.entity.Upstream;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.websocket.handler.WebSocketPluginDataHandler;
+import org.apache.shenyu.plugin.websocket.handler.WebSocketSessionRetirement;
 import org.apache.shenyu.plugin.websocket.handler.WebSocketUpstreamDataHandler;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -77,6 +79,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -343,6 +346,43 @@ public class WebSocketPluginTest {
         when(session.getHandshakeInfo()).thenReturn(mock(HandshakeInfo.class));
         when(session.close()).thenReturn(Mono.empty());
         return session;
+    }
+
+    @Test
+    public void shouldCloseLateClientWhenGraceExpiresBetweenUpgrades() {
+        initMockInfo();
+        SelectorData selector = SelectorData.builder().id(selectorData.getId()).enabled(true).continued(false).build();
+        RuleData rule = RuleData.builder().selectorId(selector.getId()).id(Constants.DEFAULT_RULE).build();
+        WebSocketSession proxy = sessionWithoutProtocol();
+        WebSocketSession client = sessionWithoutProtocol();
+        for (WebSocketSession peer : List.of(proxy, client)) {
+            when(peer.isOpen()).thenReturn(true);
+            when(peer.close(CloseStatus.GOING_AWAY)).thenReturn(Mono.empty());
+            when(peer.receive()).thenReturn(Flux.never());
+            when(peer.send(any())).thenReturn(Mono.never());
+            when(peer.closeStatus()).thenReturn(Mono.never());
+        }
+        AtomicReference<WebSocketHandler> downstream = new AtomicReference<>();
+        when(webSocketClient.execute(any(), any(), any())).thenAnswer(call -> call.<WebSocketHandler>getArgument(2).handle(proxy));
+        when(webSocketService.handleRequest(any(), any())).thenAnswer(call -> {
+            downstream.set(call.getArgument(1));
+            return Mono.never();
+        });
+        try (WebSocketSessionRetirement policy = new WebSocketSessionRetirement(Duration.ZERO, 1)) {
+            WebSocketPluginDataHandler handler = new WebSocketPluginDataHandler(policy);
+            handler.handlerPlugin(PluginData.builder().enabled(true).build());
+            handler.handlerSelector(selector);
+            WebSocketPlugin plugin = new WebSocketPlugin(webSocketClient, webSocketService, policy);
+            StepVerifier.create(plugin.doExecute(exchange, chain, selector, rule))
+                    .then(() -> handler.handlerPlugin(PluginData.builder().enabled(true).config("updated").build()))
+                    .expectComplete().verify(Duration.ofSeconds(5));
+
+            // Reactor Netty may invoke the downstream handler separately after the handshake was cancelled.
+            StepVerifier.create(downstream.get().handle(client)).expectComplete().verify(Duration.ofSeconds(5));
+            verify(proxy).close(CloseStatus.GOING_AWAY);
+            verify(client).close(CloseStatus.GOING_AWAY);
+            verify(client, never()).receive();
+        }
     }
 
     @Test

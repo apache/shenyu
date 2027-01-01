@@ -31,7 +31,9 @@ import java.util.List;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.core.Is.is;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -44,6 +46,7 @@ public final class SelectorDataHandlerTest {
 
     public SelectorDataHandlerTest() {
         subscriber = mock(PluginDataSubscriber.class);
+        doCallRealMethod().when(subscriber).prepareSelectorRefresh(anyList());
         selectorDataHandler = new SelectorDataHandler(subscriber);
     }
 
@@ -65,6 +68,7 @@ public final class SelectorDataHandlerTest {
     public void testDoRefresh() {
         List<SelectorData> selectorDataList = createFakeSelectorDataObjects(3);
         selectorDataHandler.doRefresh(selectorDataList);
+        verify(subscriber).prepareSelectorRefresh(selectorDataList);
         verify(subscriber).refreshSelectorDataAll();
         verify(subscriber).onSelectorRefresh(selectorDataList);
     }
@@ -76,6 +80,7 @@ public final class SelectorDataHandlerTest {
         List<SelectorData> batch = createFakeSelectorDataObjects(2);
         batch.forEach(data -> data.setContinued(true));
         selectorDataHandler.handle(new Gson().toJson(batch), eventType);
+        verify(subscriber).prepareSelectorRefresh(batch);
         verify(subscriber).refreshSelectorDataAll();
         verify(subscriber).onSelectorRefresh(batch);
         verifyNoMoreInteractions(subscriber);
@@ -94,6 +99,7 @@ public final class SelectorDataHandlerTest {
     @ValueSource(strings = {"MYSELF"})
     void testEmptyRefreshClearsSnapshot(final String eventType) {
         selectorDataHandler.handle("[]", eventType);
+        verify(subscriber).prepareSelectorRefresh(java.util.Collections.emptyList());
         verify(subscriber).refreshSelectorDataAll();
         verify(subscriber).onSelectorRefresh(java.util.Collections.emptyList());
         verifyNoMoreInteractions(subscriber);

@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.websocket.handler;
 
 import org.apache.shenyu.common.constant.Constants;
+import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.impl.WebSocketRuleHandle;
@@ -32,6 +33,7 @@ import org.apache.shenyu.plugin.base.utils.BeanHolder;
 import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -43,32 +45,99 @@ public class WebSocketPluginDataHandler implements PluginDataHandler {
     
     public static final Supplier<CommonHandleCache<String, WebSocketRuleHandle>> CACHED_HANDLE = new BeanHolder<>(CommonHandleCache::new);
     
+    private final WebSocketSessionRetirement retirement;
+
+    public WebSocketPluginDataHandler() {
+        this(null);
+    }
+
+    public WebSocketPluginDataHandler(final WebSocketSessionRetirement retirement) {
+        this.retirement = retirement;
+    }
+
+    @Override
+    public void handlerPlugin(final PluginData pluginData) {
+        if (Objects.nonNull(retirement)) {
+            retirement.pluginChanged(pluginData.getNamespaceId(), pluginData);
+        }
+    }
+
+    @Override
+    public void removePlugin(final PluginData pluginData) {
+        onPluginSnapshotAbsent(pluginData.getNamespaceId());
+    }
+
+    @Override
+    public void onPluginSnapshotAbsent(final String namespaceId) {
+        if (Objects.nonNull(retirement)) {
+            retirement.pluginChanged(namespaceId, null);
+        }
+    }
+
     @Override
     public void handlerSelector(final SelectorData selectorData) {
         if (!selectorData.getContinued()) {
             CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE), WebSocketRuleHandle.newDefaultInstance());
+        }
+        if (Objects.nonNull(retirement)) {
+            retirement.selectorChanged(selectorData, false);
         }
     }
     
     @Override
     public void removeSelector(final SelectorData selectorData) {
         UpstreamCacheManager.getInstance().removeByKey(selectorData.getId());
-        CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE));
+        removeHandle(selectorData.getId(), Constants.DEFAULT_RULE);
+        if (Objects.nonNull(retirement)) {
+            retirement.selectorChanged(selectorData, true);
+        }
+    }
+
+    @Override
+    public void reconcileSelectorRefresh(final List<SelectorData> selectors) {
+        if (Objects.nonNull(retirement)) {
+            retirement.selectorsCleared(selectors);
+        }
+    }
+
+    @Override
+    public boolean reconcileRuleRefresh(final List<RuleData> rules) {
+        if (Objects.isNull(retirement)) {
+            return false;
+        }
+        retirement.rulesCleared(rules);
+        return true;
     }
     
     @Override
     public void handlerRule(final RuleData ruleData) {
+        if (Objects.nonNull(retirement) && Boolean.FALSE.equals(ruleData.getEnabled())) {
+            removeRule(ruleData);
+            return;
+        }
         Optional.ofNullable(ruleData.getHandle()).ifPresent(s -> {
             WebSocketRuleHandle websocketRuleHandle = GsonUtils.getInstance().fromJson(s, WebSocketRuleHandle.class);
             CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(ruleData), websocketRuleHandle);
         });
+        if (Objects.nonNull(retirement)) {
+            retirement.ruleChanged(ruleData, false);
+        }
     }
     
     @Override
     public void removeRule(final RuleData ruleData) {
-        Optional.ofNullable(ruleData.getHandle()).ifPresent(s -> CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(ruleData)));
+        if (Objects.nonNull(retirement) || Objects.nonNull(ruleData.getHandle())) {
+            removeHandle(ruleData.getSelectorId(), ruleData.getId());
+        }
+        if (Objects.nonNull(retirement)) {
+            retirement.ruleChanged(ruleData, true);
+        }
     }
     
+    static void removeHandle(final String selectorId, final String ruleId) {
+        CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(selectorId, ruleId));
+    }
+
     @Override
     public String pluginNamed() {
         return PluginEnum.WEB_SOCKET.getName();

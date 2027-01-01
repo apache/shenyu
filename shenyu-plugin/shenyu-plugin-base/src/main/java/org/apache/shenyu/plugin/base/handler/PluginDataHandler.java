@@ -21,6 +21,8 @@ import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 
+import java.util.List;
+
 /**
  * The interface Plugin data handler.
  */
@@ -74,6 +76,23 @@ public interface PluginDataHandler {
      * @param selectorData the selector data
      */
     default void removeSelector(SelectorData selectorData) {
+    }
+
+    /**
+     * Reconcile resources when a legacy selector clear also drops the rule cache.
+     * @param selectors complete selector group to replay, empty for a clear without replay
+     */
+    default void reconcileSelectorRefresh(List<SelectorData> selectors) {
+    }
+
+    /**
+     * Reconcile owned rules against an entire legacy replacement, including rules
+     * already evicted from the cache by the preceding selector clear.
+     * @param rules complete rule group to replay, empty for a clear without replay
+     * @return true if the handler performed its own cleanup and needs no per-row removals
+     */
+    default boolean reconcileRuleRefresh(List<RuleData> rules) {
+        return false;
     }
     
     /**

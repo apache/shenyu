@@ -28,6 +28,7 @@ import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.plugin.api.context.ShenyuContextDecorator;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.websocket.WebSocketPlugin;
+import org.apache.shenyu.plugin.websocket.handler.WebSocketSessionRetirement;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -68,6 +69,33 @@ public class WebSocketPluginConfigurationTest {
             .withBean(WebSocketPluginConfigurationTest.class)
             .withConfiguration(AutoConfigurations.of(ShenyuConfig.class))
             .withPropertyValues("debug=true");
+    }
+
+    @Test
+    void retirementIsOptInAndSharedByBothSyncHandlersAndThePlugin() {
+        applicationContextRunner.run(context -> assertThat(context).doesNotHaveBean(WebSocketSessionRetirement.class));
+        applicationContextRunner.withPropertyValues("shenyu.plugins.websocket.session-retirement.enabled=true").run(context -> {
+            WebSocketSessionRetirement policy = context.getBean(WebSocketSessionRetirement.class);
+            assertThat(ReflectionTestUtils.getField(policy, "graceNanos")).isEqualTo(Duration.ofSeconds(30).toNanos());
+            assertThat(ReflectionTestUtils.getField(policy, "maxSessions")).isEqualTo(1024);
+            for (String bean : new String[]{"webSocketPlugin", "websocketPluginDataHandler", "webSocketUpstreamDataHandler"}) {
+                assertThat(ReflectionTestUtils.getField(context.getBean(bean), "retirement")).isSameAs(policy);
+            }
+        });
+    }
+
+    @Test
+    void enabledRetirementValidatesBothLimits() {
+        String prefix = "shenyu.plugins.websocket.session-retirement.";
+        ApplicationContextRunner enabled = applicationContextRunner.withPropertyValues(prefix + "enabled=true");
+        enabled.withPropertyValues(prefix + "grace=0s", prefix + "max-sessions=1").run(context -> {
+            WebSocketSessionRetirement policy = context.getBean(WebSocketSessionRetirement.class);
+            assertThat(ReflectionTestUtils.getField(policy, "graceNanos")).isEqualTo(0L);
+            assertThat(ReflectionTestUtils.getField(policy, "maxSessions")).isEqualTo(1);
+        });
+        for (String invalid : new String[]{"grace=-1s", "grace=invalid", "grace=200000d", "max-sessions=0"}) {
+            enabled.withPropertyValues(prefix + invalid).run(context -> assertThat(context).hasFailed());
+        }
     }
 
     @Test
