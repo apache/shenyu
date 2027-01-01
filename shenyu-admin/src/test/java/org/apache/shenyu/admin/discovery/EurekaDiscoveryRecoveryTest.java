@@ -36,6 +36,7 @@ import org.apache.shenyu.admin.service.impl.DiscoveryServiceImpl;
 import org.apache.shenyu.admin.service.impl.InstanceCheckService;
 import org.apache.shenyu.admin.service.impl.UpstreamCheckService;
 import org.apache.shenyu.admin.service.manager.LoadServiceDocEntry;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
@@ -285,6 +286,7 @@ class EurekaDiscoveryRecoveryTest {
                 .withBean(DiscoveryRelMapper.class, () -> mock(DiscoveryRelMapper.class))
                 .withBean(PluginMapper.class, () -> mock(PluginMapper.class))
                 .withBean(RegistrationFencingGuard.class, () -> mock(RegistrationFencingGuard.class))
+                .withBean(NamespacePermissionResolver.class, () -> mock(NamespacePermissionResolver.class))
                 .withBean(UpstreamCheckService.class, () -> mock(UpstreamCheckService.class))
                 .withBean(InstanceCheckService.class, () -> mock(InstanceCheckService.class))
                 .withBean(ScaleLifecycleService.class, () -> mock(ScaleLifecycleService.class))

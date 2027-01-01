@@ -17,6 +17,7 @@
 
 package org.apache.shenyu.admin.controller;
 
+import com.github.pagehelper.PageInfo;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.aspect.annotation.RestApi;
 import org.apache.shenyu.admin.mapper.AppAuthMapper;
@@ -28,8 +29,10 @@ import org.apache.shenyu.admin.model.dto.AuthPathWarpDTO;
 import org.apache.shenyu.admin.model.dto.BatchCommonDTO;
 import org.apache.shenyu.admin.model.dto.UpdateSkDTO;
 import org.apache.shenyu.admin.model.page.CommonPager;
+import org.apache.shenyu.admin.model.page.PageCondition;
 import org.apache.shenyu.admin.model.page.PageParameter;
 import org.apache.shenyu.admin.model.query.AppAuthQuery;
+import org.apache.shenyu.admin.model.result.AdminResult;
 import org.apache.shenyu.admin.model.result.ShenyuAdminResult;
 import org.apache.shenyu.admin.model.vo.AppAuthListVO;
 import org.apache.shenyu.admin.service.AppAuthService;
@@ -67,7 +70,6 @@ public class AppAuthController implements PagedController<AppAuthQuery, AppAuthL
      * @return the shenyu result
      */
     @PostMapping("/apply")
-    @RequiresPermissions("system:authen:add")
     public ShenyuAdminResult apply(@Valid @RequestBody final AuthApplyDTO authApplyDTO) {
         if (StringUtils.isNoneBlank(authApplyDTO.getAppKey())) {
             return appAuthService.applyUpdate(authApplyDTO);
@@ -82,7 +84,6 @@ public class AppAuthController implements PagedController<AppAuthQuery, AppAuthL
      * @return the shenyu result
      */
     @PostMapping("/updateSk")
-    @RequiresPermissions("system:authen:edit")
     public ShenyuAdminResult updateSk(@Valid @RequestBody final UpdateSkDTO updateSkDTO) {
         return appAuthService.updateAppSecretByAppKey(updateSkDTO.getAppKey(), updateSkDTO.getAppSecret());
     }
@@ -98,7 +99,6 @@ public class AppAuthController implements PagedController<AppAuthQuery, AppAuthL
      * @return the shenyu result
      */
     @GetMapping("/findPageByQuery")
-    @RequiresPermissions("system:authen:list")
     public ShenyuAdminResult findPageByQuery(final String appKey, final String phone,
                                              @RequestParam @NotNull(message = "currentPage not null") final Integer currentPage,
                                              @RequestParam @NotNull(message = "pageSize not null") final Integer pageSize,
@@ -120,7 +120,6 @@ public class AppAuthController implements PagedController<AppAuthQuery, AppAuthL
      * @return the shenyu result
      */
     @GetMapping("/detail")
-    @RequiresPermissions("system:authen:editResourceDetails")
     public ShenyuAdminResult detail(@RequestParam("id")
                                     @Existed(message = "app key not existed",
                                             provider = AppAuthMapper.class) final String id) {
@@ -134,7 +133,6 @@ public class AppAuthController implements PagedController<AppAuthQuery, AppAuthL
      * @return the shenyu result
      */
     @PostMapping("/updateDetail")
-    @RequiresPermissions("system:authen:edit")
     public ShenyuAdminResult updateDetail(@RequestBody @Valid final AppAuthDTO appAuthDTO) {
         return appAuthService.updateDetail(appAuthDTO);
     }
@@ -146,7 +144,6 @@ public class AppAuthController implements PagedController<AppAuthQuery, AppAuthL
      * @return the shenyu result
      */
     @GetMapping("/detailPath")
-    @RequiresPermissions("system:authen:editResourceDetails")
     public ShenyuAdminResult detailPath(@RequestParam("id")
                                             @Existed(message = "auth path not existed",
                                                     providerMethodName = "existedByAuthId",
@@ -162,7 +159,6 @@ public class AppAuthController implements PagedController<AppAuthQuery, AppAuthL
      * @return the shenyu result
      */
     @PostMapping("/updateDetailPath")
-    @RequiresPermissions("system:authen:editResourceDetails")
     public ShenyuAdminResult updateDetailPath(@RequestBody @Valid final AuthPathWarpDTO authPathWarpDTO) {
         return appAuthService.updateDetailPath(authPathWarpDTO);
     }
@@ -174,7 +170,6 @@ public class AppAuthController implements PagedController<AppAuthQuery, AppAuthL
      * @return {@linkplain ShenyuAdminResult}
      */
     @PostMapping("/batchDelete")
-    @RequiresPermissions("system:authen:delete")
     public ShenyuAdminResult batchDelete(@RequestBody @NotEmpty final List<@NotBlank String> ids) {
         Integer deleteCount = appAuthService.delete(ids);
         return ShenyuAdminResult.success(ShenyuResultMessage.DELETE_SUCCESS, deleteCount);
@@ -187,7 +182,6 @@ public class AppAuthController implements PagedController<AppAuthQuery, AppAuthL
      * @return the shenyu result
      */
     @PostMapping("/batchEnabled")
-    @RequiresPermissions("system:authen:disable")
     public ShenyuAdminResult batchEnabled(@Valid @RequestBody final BatchCommonDTO batchCommonDTO) {
         final String result = appAuthService.enabled(batchCommonDTO.getIds(), batchCommonDTO.getEnabled());
         if (StringUtils.isNoneBlank(result)) {
@@ -203,7 +197,6 @@ public class AppAuthController implements PagedController<AppAuthQuery, AppAuthL
      * @return the shenyu result
      */
     @PostMapping("/batchOpened")
-    @RequiresPermissions("system:authen:open")
     public ShenyuAdminResult batchOpended(@Valid @RequestBody final BatchCommonDTO batchCommonDTO) {
         final String result = appAuthService.opened(batchCommonDTO.getIds(), batchCommonDTO.getEnabled());
         if (StringUtils.isNoneBlank(result)) {
@@ -221,6 +214,17 @@ public class AppAuthController implements PagedController<AppAuthQuery, AppAuthL
     @RequiresPermissions("system:authen:modify")
     public ShenyuAdminResult syncData() {
         return appAuthService.syncData();
+    }
+
+    // Declare both handlers on the @RestApi class so RestControllerAspect clears the visitor on each request.
+    @Override
+    public AdminResult<PageInfo<AppAuthListVO>> search(final PageCondition<AppAuthQuery> pageCondition) {
+        return PagedController.super.search(pageCondition);
+    }
+
+    @Override
+    public AdminResult<CommonPager<AppAuthListVO>> searchAdaptor(final PageCondition<AppAuthQuery> pageCondition) {
+        return PagedController.super.searchAdaptor(pageCondition);
     }
 
     @Override

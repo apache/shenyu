@@ -89,7 +89,7 @@ public final class AppAuthPathStatusIntegrationTest extends AbstractSpringIntegr
     @BeforeEach
     public void clearListener() {
         clearInvocations(listener);
-        // replacing a stored appParam is authorized in the service, and this test calls it without a login
+        // the auth writes are authorized in the service, and this test calls it without a login
         SessionUtil.setLocalVisitor(UserInfo.builder().userId("1").userName(AdminConstants.ADMIN_NAME).build());
     }
 
@@ -174,6 +174,7 @@ public final class AppAuthPathStatusIntegrationTest extends AbstractSpringIntegr
             AuthApplyDTO update = new AuthApplyDTO();
             update.setAppKey(auth.getAppKey());
             update.setAppName("orders");
+            update.setNamespaceId(auth.getNamespaceId());
             update.setAppParam("{\"env\":\"new\"}");
             ShenyuAdminResult result = appAuthService.applyUpdate(update);
             assertEquals(CommonErrorCode.SUCCESSFUL, result.getCode().intValue());
@@ -216,6 +217,7 @@ public final class AppAuthPathStatusIntegrationTest extends AbstractSpringIntegr
             AuthApplyDTO update = new AuthApplyDTO();
             update.setAppKey(auth.getAppKey());
             update.setAppName("orders");
+            update.setNamespaceId(auth.getNamespaceId());
             update.setOpen(true);
             update.setPathList(paths.stream().map(AuthPathDTO::getPath).collect(Collectors.toList()));
             result = appAuthService.applyUpdate(update);

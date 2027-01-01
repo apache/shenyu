@@ -46,14 +46,31 @@ ShenYu implements a role-based access control (RBAC) system using Apache Shiro a
 - Simplify the Admin UI by showing each user only the features relevant to their role.
 - Prevent accidental misconfiguration by limiting which users can modify specific resources (plugins, rules, selectors, etc.).
 
-Selector and rule writes are also checked per plugin on the server. The check runs in the selector and rule services, so it covers the write endpoints of `SelectorController` and `RuleController` as well as the selector and rule cleanup performed when an API is deleted. Instead of the annotation, these writes require either the global `system:plugin:*` grant for the action or the matching `plugin:<name><Selector|Rule>:<action>` grant for every plugin the request touches. A role holding a global grant is not limited to specific plugins. A role bound to the user in a namespace adds its grants for the selectors and rules stored in that namespace, on top of the grants of the user's global roles; it grants nothing in other namespaces. The permission menu of a namespace lists every resource of such a role, but the other endpoints still check only the global roles, so a button the menu shows for another grant of a namespace role is refused by the server. Deleting a namespace, a user or a role removes its namespace role bindings.
+For namespace-aware checks, `NamespacePermissionResolver` combines grants from the user's global roles (`user_role`) with grants from roles bound in the target namespace (`namespace_user_role`). Global roles retain their grants everywhere. Namespace bindings grant nothing in other namespaces and exclude permissions reserved for the super administrator. The built-in `admin` passes these checks in every namespace.
+
+The permission menu reflects both sets of roles. A visible button can still require a global grant. A role binding does not confer namespace membership (`namespace_user_rel`) or replace separate membership checks. Deleting a namespace, user or role removes its namespace role bindings.
+
+Selector and rule writes are also checked per plugin on the server. The check runs in the selector and rule services, so it covers the write endpoints of `SelectorController` and `RuleController` as well as the selector and rule cleanup performed when an API is deleted. Instead of the annotation, these writes require either the global `system:plugin:*` grant for the action or the matching `plugin:<name><Selector|Rule>:<action>` grant for every plugin the request touches. A role holding a global grant is not limited to specific plugins.
 
 This scoping applies only to those writes and does not isolate plugins from each other. Other endpoints that can affect gateway configuration, such as `/proxy-selector/**`, `/discovery-upstream/**` and configuration import, are not scoped per plugin.
+
+The following checks cover namespace plugin relations, metadata, application authorizations and discovery writes.
+
+- Creates, paged lists and user-initiated syncs of all plugins in one namespace use the requested namespace. Where a list accepts a missing namespace ID, only a global grant applies.
+- GET requests to `/namespace-plugin`, `/namespace-plugin/all/{namespaceId}`, `/namespace-plugin/snapshot/active` and `/namespace-plugin/listByNamespace` require `system:plugin:list` in the requested namespace.
+- POST requests to `/appAuth/list/search` and `/appAuth/list/search/adaptor` require `system:authen:list` in the namespace named by `condition.namespaceId`. If the field is omitted, null or blank, the grant must be global.
+- Detail requests, updates and discovery deletion use the stored namespace. The same applies to application path and secret changes and to syncing a single plugin relation. An unresolved object requires a global grant.
+- After authorization, Admin rejects updates that name a different namespace without writing or publishing changes. Metadata updates require `system:meta:edit` before Admin reports an unknown ID or a namespace mismatch.
+- Before writing, Admin checks every namespace represented in an application authorization batch. A denial leaves the whole batch unchanged. Plugin relation and metadata batches check and affect only the requested namespace.
+
+Exporting selected selectors requires `system:manager:exportConfig` in each selector's stored namespace. All selectors must belong to the requested namespace. Admin still checks namespace membership and data permissions for the selectors and rules. Full exports require the global export grant even for one namespace because they include global plugin templates, handles and dictionaries. Import and import preview require global `system:manager:importConfig`.
+
+Global grants are still required for metadata `findAll` and `findAllGroup` and for syncs of metadata or application authorizations across all namespaces. Internal gateway sync, client registration, metadata cleanup for API documents and the internal steps of an authorized import do not require a dashboard user's namespace grants.
 
 RBAC in ShenYu is **not** a hard security boundary. It does **not** protect against:
 
 - A malicious authenticated user intentionally escalating privileges.
-- A user discovering or invoking API endpoints they are not assigned to through means other than the Admin UI, apart from the per-plugin checks on selector and rule writes described above.
+- A user discovering or invoking endpoints outside the Admin UI where the server does not enforce the corresponding permission.
 - Cross-tenant isolation between Admin users of the same deployment.
 
 **All authenticated Admin users share the same trust domain.** If you require strict isolation between operators, deploy separate ShenYu Admin instances.

@@ -17,13 +17,14 @@
 
 package org.apache.shenyu.admin.service.impl;
 
-import org.apache.shenyu.admin.aspect.annotation.Pageable;
-
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.ObjectReader;
+import com.github.pagehelper.Page;
+import com.github.pagehelper.PageHelper;
+import com.github.pagehelper.PageInfo;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Sets;
 import org.apache.commons.collections4.CollectionUtils;
@@ -45,6 +46,7 @@ import org.apache.shenyu.admin.model.entity.AuthPathDO;
 import org.apache.shenyu.admin.model.entity.AppAuthRequestDO;
 import org.apache.shenyu.admin.model.entity.BaseDO;
 import org.apache.shenyu.admin.model.page.CommonPager;
+import org.apache.shenyu.admin.model.page.PageCondition;
 import org.apache.shenyu.admin.model.page.PageResultUtils;
 import org.apache.shenyu.admin.model.query.AppAuthQuery;
 import org.apache.shenyu.admin.model.result.ConfigImportResult;
@@ -56,6 +58,7 @@ import org.apache.shenyu.admin.model.vo.AuthPathVO;
 import org.apache.shenyu.admin.service.AppAuthService;
 import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.transfer.AppAuthTransfer;
+import org.apache.shenyu.admin.utils.Assert;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.constant.Constants;
@@ -73,7 +76,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -81,6 +86,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
+
+import static org.apache.shenyu.admin.service.permission.NamespacePermissionResolver.persistedNamespaceOf;
 
 /**
  * Implementation of the {@link org.apache.shenyu.admin.service.AppAuthService}.
@@ -90,7 +97,19 @@ public class AppAuthServiceImpl implements AppAuthService {
 
     private static final Logger LOG = LoggerFactory.getLogger(AppAuthServiceImpl.class);
 
+    private static final String ADD_PERMISSION = "system:authen:add";
+
     private static final String EDIT_PERMISSION = "system:authen:edit";
+
+    private static final String EDIT_RESOURCE_DETAILS_PERMISSION = "system:authen:editResourceDetails";
+
+    private static final String LIST_PERMISSION = "system:authen:list";
+
+    private static final String DELETE_PERMISSION = "system:authen:delete";
+
+    private static final String DISABLE_PERMISSION = "system:authen:disable";
+
+    private static final String OPEN_PERMISSION = "system:authen:open";
 
     private static final ObjectReader STRICT_JSON_READER = new ObjectMapper().reader()
             .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
@@ -122,14 +141,33 @@ public class AppAuthServiceImpl implements AppAuthService {
     }
 
     @Override
+    public PageInfo<AppAuthListVO> searchByPage(final PageCondition<AppAuthQuery> pageCondition) {
+        final AppAuthQuery condition = pageCondition.getCondition();
+        // PageHelper pages the first query, so finish the permission lookups before starting the page.
+        requireSearchPermission(condition);
+        try (Page<AppAuthDO> page = PageHelper.startPage(pageCondition.getPageNum(), pageCondition.getPageSize())) {
+            appAuthMapper.selectByCondition(condition);
+            return page.toPageInfo(AppAuthTransfer.INSTANCE::mapToListVO);
+        }
+    }
+
+    @Override
     public List<AppAuthListVO> searchByCondition(final AppAuthQuery condition) {
+        requireSearchPermission(condition);
         final List<AppAuthDO> appAuthDOS = appAuthMapper.selectByCondition(condition);
         return appAuthDOS.stream().map(AppAuthTransfer.INSTANCE::mapToListVO).toList();
+    }
+
+    private void requireSearchPermission(final AppAuthQuery condition) {
+        // The collection overload requires a global grant for a missing or blank namespace.
+        namespacePermissionResolver.requirePermission(Collections.singleton(condition.getNamespaceId()), LIST_PERMISSION);
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public ShenyuAdminResult applyCreate(final AuthApplyDTO authApplyDTO) {
+        // nothing is stored yet, so the namespace is the one the auth is created in
+        namespacePermissionResolver.requirePermission(authApplyDTO.getNamespaceId(), ADD_PERMISSION);
         if (StringUtils.isBlank(authApplyDTO.getAppName())
                 || hasMissingPathsWhenOpen(authApplyDTO)) {
             return ShenyuAdminResult.error(ShenyuResultMessage.PARAMETER_ERROR);
@@ -172,11 +210,15 @@ public class AppAuthServiceImpl implements AppAuthService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public ShenyuAdminResult applyUpdate(final AuthApplyDTO authApplyDTO) {
+        AppAuthDO appAuthDO = appAuthMapper.findByAppKey(authApplyDTO.getAppKey());
+        // authorized against the namespace the auth is stored in, whichever namespace the request names
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(appAuthDO, AppAuthDO::getNamespaceId), ADD_PERMISSION);
+        Assert.isTrue(Objects.isNull(appAuthDO) || Objects.equals(appAuthDO.getNamespaceId(), authApplyDTO.getNamespaceId()),
+                "App auth does not belong to namespace: " + authApplyDTO.getNamespaceId());
         if (StringUtils.isAnyBlank(authApplyDTO.getAppKey(), authApplyDTO.getAppName())
                 || hasMissingPathsWhenOpen(authApplyDTO)) {
             return ShenyuAdminResult.error(ShenyuResultMessage.PARAMETER_ERROR);
         }
-        AppAuthDO appAuthDO = appAuthMapper.findByAppKey(authApplyDTO.getAppKey());
         if (Objects.isNull(appAuthDO)) {
             return ShenyuAdminResult.error(ShenyuResultMessage.APPKEY_NOT_EXIST_ERROR);
         }
@@ -232,6 +274,15 @@ public class AppAuthServiceImpl implements AppAuthService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public ShenyuAdminResult updateDetail(final AppAuthDTO appAuthDTO) {
+        final AppAuthDO stored = appAuthMapper.selectById(appAuthDTO.getId());
+        // authorized against the namespace the auth is stored in, whichever namespace the request names
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(stored, AppAuthDO::getNamespaceId), EDIT_PERMISSION);
+        if (Objects.isNull(stored)) {
+            return ShenyuAdminResult.error(AdminConstants.ID_NOT_EXIST);
+        }
+        // the update and its event carry the namespace of the request, so it must be the one the auth is stored in
+        Assert.isTrue(Objects.equals(stored.getNamespaceId(), appAuthDTO.getNamespaceId()),
+                "App auth does not belong to namespace: " + appAuthDTO.getNamespaceId());
         AppAuthDO appAuthDO = AppAuthTransfer.INSTANCE.mapToEntity(appAuthDTO);
         appAuthMapper.updateSelective(appAuthDO);
         List<AuthParamDTO> authParamDTOList = appAuthDTO.getAuthParamList();
@@ -267,6 +318,7 @@ public class AppAuthServiceImpl implements AppAuthService {
     @Transactional(rollbackFor = Exception.class)
     public ShenyuAdminResult updateDetailPath(final AuthPathWarpDTO authPathWarpDTO) {
         AppAuthDO appAuthDO = appAuthMapper.selectById(authPathWarpDTO.getId());
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(appAuthDO, AppAuthDO::getNamespaceId), EDIT_RESOURCE_DETAILS_PERMISSION);
         if (Objects.isNull(appAuthDO)) {
             return ShenyuAdminResult.error(AdminConstants.ID_NOT_EXIST);
         }
@@ -559,8 +611,13 @@ public class AppAuthServiceImpl implements AppAuthService {
     @Transactional(rollbackFor = Exception.class)
     public int delete(final List<String> ids) {
         if (CollectionUtils.isEmpty(ids)) {
+            // nothing to resolve a namespace from, which leaves only the grant of a global role to permit the request
+            namespacePermissionResolver.requirePermission(Collections.emptySet(), DELETE_PERMISSION);
             return 0;
         }
+        final List<AppAuthDO> appAuthList = appAuthMapper.selectByIds(ids);
+        // every auth is authorized in the namespace it is stored in before the lifecycle records are marked below
+        namespacePermissionResolver.requirePermission(persistedNamespacesOf(ids, appAuthList), DELETE_PERMISSION);
         // Lifecycle linkage: lock all associated idempotency keys first in a stable order (selectKeysByAuthIds
         // is ordered by caller/namespace/request to avoid reverse locking); mark REVOKED in the same transaction
         List<AppAuthRequestDO> lifecycleRecords = appAuthRequestMapper.selectKeysByAuthIds(ids);
@@ -573,7 +630,6 @@ public class AppAuthServiceImpl implements AppAuthService {
                 appAuthRequestMapper.markRevoked(record.getId(), "legacy-delete", "REVOKED");
             }
         }
-        List<AppAuthDO> appAuthList = appAuthMapper.selectByIds(ids);
         if (CollectionUtils.isEmpty(appAuthList)) {
             return 0;
         }
@@ -604,6 +660,7 @@ public class AppAuthServiceImpl implements AppAuthService {
     public String enabled(final List<String> ids, final Boolean enabled) {
         List<String> distinctIds = ids.stream().distinct().collect(Collectors.toList());
         List<AppAuthDO> appAuthDOList = appAuthMapper.selectByIds(distinctIds);
+        namespacePermissionResolver.requirePermission(persistedNamespacesOf(distinctIds, appAuthDOList), DISABLE_PERMISSION);
         if (CollectionUtils.isEmpty(appAuthDOList)) {
             return AdminConstants.ID_NOT_EXIST;
         }
@@ -631,6 +688,7 @@ public class AppAuthServiceImpl implements AppAuthService {
     public String opened(final List<String> ids, final Boolean enabled) {
         List<String> distinctIds = ids.stream().distinct().collect(Collectors.toList());
         List<AppAuthDO> appAuthDOList = appAuthMapper.selectByIds(distinctIds);
+        namespacePermissionResolver.requirePermission(persistedNamespacesOf(distinctIds, appAuthDOList), OPEN_PERMISSION);
         if (CollectionUtils.isEmpty(appAuthDOList)) {
             return AdminConstants.ID_NOT_EXIST;
         }
@@ -662,7 +720,9 @@ public class AppAuthServiceImpl implements AppAuthService {
      */
     @Override
     public AppAuthVO findById(final String id) {
-        AppAuthVO appAuthVO = AppAuthTransfer.INSTANCE.mapToVO(appAuthMapper.selectById(id));
+        final AppAuthDO appAuthDO = appAuthMapper.selectById(id);
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(appAuthDO, AppAuthDO::getNamespaceId), EDIT_RESOURCE_DETAILS_PERMISSION);
+        AppAuthVO appAuthVO = AppAuthTransfer.INSTANCE.mapToVO(appAuthDO);
         List<AuthParamDO> authParamDOList = authParamMapper.findByAuthId(id);
         if (CollectionUtils.isNotEmpty(authParamDOList)) {
             appAuthVO.setAuthParamList(authParamDOList.stream().map(authParamDO -> {
@@ -672,12 +732,18 @@ public class AppAuthServiceImpl implements AppAuthService {
                 return vo;
             }).collect(Collectors.toList()));
         }
-        appAuthVO.setAuthPathList(detailPath(id));
+        appAuthVO.setAuthPathList(findPaths(id));
         return appAuthVO;
     }
 
     @Override
     public List<AuthPathVO> detailPath(final String authId) {
+        // the paths belong to the auth, so they are authorized in the namespace the auth is stored in
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(appAuthMapper.selectById(authId), AppAuthDO::getNamespaceId), EDIT_RESOURCE_DETAILS_PERMISSION);
+        return findPaths(authId);
+    }
+
+    private List<AuthPathVO> findPaths(final String authId) {
         List<AuthPathDO> authPathDOList = authPathMapper.findByAuthId(authId);
         if (CollectionUtils.isEmpty(authPathDOList)) {
             return new ArrayList<>();
@@ -701,9 +767,11 @@ public class AppAuthServiceImpl implements AppAuthService {
      * @return {@linkplain CommonPager}
      */
     @Override
-    @Pageable
     public CommonPager<AppAuthListVO> listByPage(final AppAuthQuery appAuthQuery) {
-        return PageResultUtils.result(appAuthQuery.getPageParameter(),
+        // a query without a namespace is not limited to one, which leaves only the grant of a global role to permit it
+        namespacePermissionResolver.requirePermission(appAuthQuery.getNamespaceId(), LIST_PERMISSION);
+        // paged here and not by @Pageable, whose page would be taken by the permission lookup above
+        return PageResultUtils.paged(appAuthQuery.getPageParameter(),
                 () -> appAuthMapper.selectByQuery(appAuthQuery)
                         .stream()
                         .map(AppAuthTransfer.INSTANCE::mapToListVO)
@@ -778,6 +846,8 @@ public class AppAuthServiceImpl implements AppAuthService {
     
     @Override
     public ShenyuAdminResult updateAppSecretByAppKey(final String appKey, final String appSecret) {
+        // the auth is read before the secret is written, to authorize the namespace it is stored in
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(appAuthMapper.findByAppKey(appKey), AppAuthDO::getNamespaceId), EDIT_PERMISSION);
         int count = appAuthMapper.updateAppSecretByAppKey(appKey, appSecret);
         if (count > 0) {
             AppAuthDO appAuthDO = appAuthMapper.findByAppKey(appKey);
@@ -794,6 +864,17 @@ public class AppAuthServiceImpl implements AppAuthService {
     @Override
     public AppAuthDO findByAppKey(final String appKey) {
         return appAuthMapper.findByAppKey(appKey);
+    }
+
+    /**
+     * The namespaces the auths are stored in, or none when one of the ids does not exist,
+     * which leaves only the grant of a global role to permit the whole request.
+     */
+    private Set<String> persistedNamespacesOf(final Collection<String> ids, final List<AppAuthDO> stored) {
+        if (stored.size() != new HashSet<>(ids).size()) {
+            return Collections.emptySet();
+        }
+        return stored.stream().map(AppAuthDO::getNamespaceId).collect(Collectors.toSet());
     }
 
     private AppAuthData buildByEntity(final AppAuthDO appAuthDO) {

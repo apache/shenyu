@@ -33,8 +33,10 @@ import org.apache.shenyu.admin.model.vo.MetaDataVO;
 import org.apache.shenyu.admin.service.MetaDataService;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.admin.validation.annotation.Existed;
-import org.apache.shiro.authz.annotation.Logical;
+import org.apache.shenyu.common.constant.AdminConstants;
+import org.apache.shenyu.common.exception.CommonErrorCode;
 import org.apache.shiro.authz.annotation.RequiresPermissions;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -64,7 +66,6 @@ public class MetaDataController {
      * @return the shenyu result
      */
     @GetMapping("/queryList")
-    @RequiresPermissions("system:meta:list")
     public ShenyuAdminResult queryList(final String path,
                                        @RequestParam @NotNull(message = "currentPage not null") final Integer currentPage,
                                        @RequestParam @NotNull(message = "pageSize not null") final Integer pageSize,
@@ -103,7 +104,6 @@ public class MetaDataController {
      * @return the shenyu result
      */
     @GetMapping("/{id}")
-    @RequiresPermissions("system:meta:edit")
     public ShenyuAdminResult detail(@PathVariable("id") final String id) {
         return ShenyuAdminResult.success(ShenyuResultMessage.DETAIL_SUCCESS, metaDataService.findById(id));
     }
@@ -115,9 +115,18 @@ public class MetaDataController {
      * @return the shenyu result
      */
     @PostMapping("/createOrUpdate")
-    @RequiresPermissions(value = {"system:meta:add", "system:meta:edit"}, logical = Logical.OR)
     public ShenyuAdminResult createOrUpdate(@Valid @RequestBody final MetaDataDTO metaDataDTO) {
-        return ShenyuAdminResult.success(metaDataService.createOrUpdate(metaDataDTO));
+        final String result = metaDataService.createOrUpdate(metaDataDTO);
+        if (ShenyuResultMessage.CREATE_SUCCESS.equals(result) || ShenyuResultMessage.UPDATE_SUCCESS.equals(result)) {
+            return ShenyuAdminResult.success(result);
+        }
+        if (AdminConstants.ID_NOT_EXIST.equals(result)) {
+            return ShenyuAdminResult.error(CommonErrorCode.NOT_FOUND_EXCEPTION, result);
+        }
+        if (ShenyuResultMessage.METADATA_NAMESPACE_MISMATCH.equals(result)) {
+            return ShenyuAdminResult.error(HttpStatus.BAD_REQUEST.value(), result);
+        }
+        return ShenyuAdminResult.error(result);
     }
 
     /**
@@ -127,7 +136,6 @@ public class MetaDataController {
      * @return the shenyu result
      */
     @DeleteMapping("/batchDeleted")
-    @RequiresPermissions("system:meta:delete")
     public ShenyuAdminResult batchDeleted(@Valid @RequestBody final BatchNamespaceCommonDTO batchNamespaceCommonDTO) {
         Integer deleteCount = metaDataService.deleteByIdsAndNamespaceId(batchNamespaceCommonDTO.getIds(), batchNamespaceCommonDTO.getNamespaceId());
         return ShenyuAdminResult.success(ShenyuResultMessage.DELETE_SUCCESS, deleteCount);
@@ -140,7 +148,6 @@ public class MetaDataController {
      * @return the shenyu result
      */
     @PostMapping("/batchEnabled")
-    @RequiresPermissions("system:meta:disable")
     public ShenyuAdminResult batchEnabled(@Valid @RequestBody final BatchCommonDTO batchCommonDTO) {
         final String result = metaDataService.enabledByIdsAndNamespaceId(batchCommonDTO.getIds(), batchCommonDTO.getEnabled(), batchCommonDTO.getNamespaceId());
         if (StringUtils.isNoneBlank(result)) {

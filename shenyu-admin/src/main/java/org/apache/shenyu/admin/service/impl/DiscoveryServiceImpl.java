@@ -57,7 +57,9 @@ import org.apache.shenyu.admin.model.vo.DiscoveryVO;
 import org.apache.shenyu.admin.service.DiscoveryService;
 import org.apache.shenyu.admin.service.configs.ConfigsImportContext;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.transfer.DiscoveryTransfer;
+import org.apache.shenyu.admin.utils.Assert;
 import org.apache.shenyu.admin.utils.DiscoveryPropsMasker;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.exception.ShenyuException;
@@ -89,10 +91,16 @@ import java.util.concurrent.locks.ReadWriteLock;
 import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 
+import static org.apache.shenyu.admin.service.permission.NamespacePermissionResolver.persistedNamespaceOf;
+
 @Service
 public class DiscoveryServiceImpl implements DiscoveryService {
 
     private static final Logger LOG = LoggerFactory.getLogger(DiscoveryServiceImpl.class);
+
+    private static final String EDIT_PERMISSION = "system:plugin:edit";
+
+    private static final String DELETE_PERMISSION = "system:plugin:delete";
 
     private static final int SYNC_LOCK_STRIPES = 64;
 
@@ -111,6 +119,8 @@ public class DiscoveryServiceImpl implements DiscoveryService {
     private final RegistrationFencingGuard registrationFencingGuard;
 
     private final TransactionTemplate discoveryActivation;
+
+    private final NamespacePermissionResolver namespacePermissionResolver;
 
     private final PluginMapper pluginMapper;
 
@@ -137,7 +147,8 @@ public class DiscoveryServiceImpl implements DiscoveryService {
                                 final RegistrationFencingGuard registrationFencingGuard,
                                 final PlatformTransactionManager transactionManager,
                                 final PluginMapper pluginMapper,
-                                final DiscoveryUpstreamMapper discoveryUpstreamMapper) {
+                                final DiscoveryUpstreamMapper discoveryUpstreamMapper,
+                                final NamespacePermissionResolver namespacePermissionResolver) {
         this.discoveryMapper = discoveryMapper;
         this.pluginMapper = pluginMapper;
         this.discoveryUpstreamMapper = discoveryUpstreamMapper;
@@ -149,6 +160,7 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         this.registrationFencingGuard = registrationFencingGuard;
         this.discoveryActivation = new TransactionTemplate(transactionManager);
         this.discoveryActivation.setPropagationBehavior(TransactionDefinition.PROPAGATION_NOT_SUPPORTED);
+        this.namespacePermissionResolver = namespacePermissionResolver;
         this.retryTransaction = new TransactionTemplate(transactionManager);
         this.syncRetryer = new DiscoverySyncRetryer(this::retrySync);
     }
@@ -207,6 +219,8 @@ public class DiscoveryServiceImpl implements DiscoveryService {
             throw new UnsupportedDiscoveryBindingException();
         }
         if (StringUtils.isBlank(discoveryDTO.getId())) {
+            // nothing is stored yet, so the namespace is the one the discovery is created in
+            namespacePermissionResolver.requirePermission(discoveryDTO.getNamespaceId(), EDIT_PERMISSION);
             // a dashboard create has no stored credential to restore, so submitting the
             // mask placeholder would persist it as the real credential; the internal
             // import path (importData -> create) is deliberately not rejected here
@@ -215,7 +229,13 @@ public class DiscoveryServiceImpl implements DiscoveryService {
             }
             return this.create(discoveryDTO);
         }
-        return this.update(discoveryDTO);
+        final DiscoveryDO existing = discoveryMapper.selectById(discoveryDTO.getId());
+        // authorized against the namespace the discovery is stored in, whichever namespace the request names
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(existing, DiscoveryDO::getNamespaceId), EDIT_PERMISSION);
+        // the update is applied in the namespace of the request, so it must be the one the discovery is stored in
+        Assert.isTrue(Objects.isNull(existing) || Objects.equals(existing.getNamespaceId(), discoveryDTO.getNamespaceId()),
+                "Discovery does not belong to namespace: " + discoveryDTO.getNamespaceId());
+        return this.update(discoveryDTO, existing);
     }
 
     @Override
@@ -338,12 +358,14 @@ public class DiscoveryServiceImpl implements DiscoveryService {
     @Override
     @Transactional(rollbackFor = Exception.class)
     public String delete(final String discoveryId, final String namespaceId) {
+        DiscoveryDO discoveryDO = discoveryMapper.selectById(discoveryId);
+        // authorized against the namespace the discovery is stored in, whichever namespace the request names
+        namespacePermissionResolver.requirePermission(persistedNamespaceOf(discoveryDO, DiscoveryDO::getNamespaceId), DELETE_PERMISSION);
         List<DiscoveryHandlerDO> discoveryHandlerDOS = discoveryHandlerMapper.selectByDiscoveryId(discoveryId);
         if (CollectionUtils.isNotEmpty(discoveryHandlerDOS)) {
             LOG.warn("shenyu this discovery has discoveryHandler can't be delete");
             throw new ShenyuException("shenyu this discovery has discoveryHandler can't be delete");
         }
-        DiscoveryDO discoveryDO = discoveryMapper.selectById(discoveryId);
         if (Objects.isNull(discoveryDO) || !Objects.equals(discoveryDO.getNamespaceId(), namespaceId)) {
             LOG.warn("shenyu discovery {} is not found in namespace {}", discoveryId, namespaceId);
             throw new ShenyuException("shenyu this discovery is not found in current namespace");
@@ -381,14 +403,11 @@ public class DiscoveryServiceImpl implements DiscoveryService {
         return result;
     }
 
-    private DiscoveryVO update(final DiscoveryDTO discoveryDTO) {
+    private DiscoveryVO update(final DiscoveryDTO discoveryDTO, final DiscoveryDO existing) {
         if (Objects.isNull(discoveryDTO) || Objects.isNull(discoveryDTO.getId())) {
             return null;
         }
         Timestamp currentTime = new Timestamp(System.currentTimeMillis());
-        // snapshot the pre-update row so the runtime refresh can compare before against
-        // after; updateSelective skips null DTO fields, so null means "leave unchanged"
-        final DiscoveryDO existing = discoveryMapper.selectById(discoveryDTO.getId());
         // a dashboard client that read a masked props and submits it back must not
         // overwrite the stored credential with the placeholder
         if (Objects.nonNull(existing)) {
@@ -403,6 +422,8 @@ public class DiscoveryServiceImpl implements DiscoveryService {
                 .namespaceId(discoveryDTO.getNamespaceId())
                 .dateUpdated(currentTime)
                 .build();
+        // the pre-update row lets the runtime refresh compare before against after;
+        // updateSelective skips null DTO fields, so null means "leave unchanged"
         if (discoveryMapper.updateSelective(discoveryDO) <= 0) {
             return null;
         }

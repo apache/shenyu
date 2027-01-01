@@ -42,6 +42,7 @@ import org.apache.shenyu.admin.model.vo.PluginVO;
 import org.apache.shenyu.admin.model.vo.RuleVO;
 import org.apache.shenyu.admin.model.vo.SelectorVO;
 import org.apache.shenyu.admin.model.vo.ShenyuDictVO;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.transfer.DiscoveryTransfer;
 import org.apache.shenyu.admin.utils.ZipUtil;
 import org.apache.shenyu.common.constant.ExportImportConstants;
@@ -71,6 +72,8 @@ public class SelectiveConfigsExportService {
 
     private static final int MAX_BYTES = 10 * 1024 * 1024;
 
+    private static final String EXPORT_PERMISSION = "system:manager:exportConfig";
+
     private final SelectorMapper selectorMapper;
 
     private final RuleMapper ruleMapper;
@@ -93,11 +96,14 @@ public class SelectiveConfigsExportService {
 
     private final DiscoveryUpstreamMapper upstreamMapper;
 
+    private final NamespacePermissionResolver namespacePermissionResolver;
+
     public SelectiveConfigsExportService(final SelectorMapper selectorMapper, final RuleMapper ruleMapper,
                                         final SelectorService selectorService, final RuleService ruleService,
                                         final PluginService pluginService, final NamespacePluginService namespacePluginService,
                                         final PluginHandleService pluginHandleService, final DiscoveryMapper discoveryMapper, final DiscoveryHandlerMapper handlerMapper,
-                                        final DiscoveryRelMapper relMapper, final DiscoveryUpstreamMapper upstreamMapper) {
+                                        final DiscoveryRelMapper relMapper, final DiscoveryUpstreamMapper upstreamMapper,
+                                        final NamespacePermissionResolver namespacePermissionResolver) {
         this.selectorMapper = selectorMapper;
         this.ruleMapper = ruleMapper;
         this.selectorService = selectorService;
@@ -109,6 +115,7 @@ public class SelectiveConfigsExportService {
         this.handlerMapper = handlerMapper;
         this.relMapper = relMapper;
         this.upstreamMapper = upstreamMapper;
+        this.namespacePermissionResolver = namespacePermissionResolver;
     }
 
     /**
@@ -127,9 +134,11 @@ public class SelectiveConfigsExportService {
         require(new HashSet<>(ids).size() == ids.size(), "Duplicate selector IDs are not supported");
         String namespace = request.getNamespace();
         // Resolve namespace membership before loading any selected configuration.
-        for (String id : ids) {
-            require(namespace.equals(selectorMapper.selectNamespaceIdById(id)), "Every selector must belong to the source namespace");
-        }
+        List<String> selectorNamespaces = ids.stream().map(selectorMapper::selectNamespaceIdById).collect(Collectors.toList());
+        // Authorized in the namespaces the selectors are stored in, whichever namespace the request names;
+        // a selector that does not exist has none, which leaves only the grant of a global role to permit the export.
+        namespacePermissionResolver.requirePermission(selectorNamespaces, EXPORT_PERMISSION);
+        require(selectorNamespaces.stream().allMatch(namespace::equals), "Every selector must belong to the source namespace");
         List<SelectorVO> selectors = new ArrayList<>();
         List<RuleVO> rules = new ArrayList<>();
         List<DiscoveryDTO> discoveries = new ArrayList<>();

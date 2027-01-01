@@ -47,6 +47,7 @@ import org.apache.shenyu.admin.model.vo.DiscoveryVO;
 import org.apache.shenyu.admin.service.impl.DiscoveryServiceImpl;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.JsonUtils;
@@ -138,7 +139,8 @@ public final class DiscoveryServiceImplTest {
     @BeforeEach
     public void setUp() {
         discoveryService = new DiscoveryServiceImpl(discoveryMapper, proxySelectorMapper, discoveryRelMapper,
-                discoveryHandlerMapper, selectorMapper, discoveryProcessorHolder, registrationFencingGuard, transactionManager, pluginMapper, discoveryUpstreamMapper);
+                discoveryHandlerMapper, selectorMapper, discoveryProcessorHolder, registrationFencingGuard, transactionManager, pluginMapper, discoveryUpstreamMapper,
+                mock(NamespacePermissionResolver.class));
         given(discoveryProcessorHolder.chooseProcessor(anyString())).willReturn(discoveryProcessor);
         given(pluginMapper.selectByName("divide")).willReturn(PluginDO.builder().id("5").build());
         given(selectorMapper.selectByIdForUpdate(anyString())).willAnswer(invocation -> SelectorDO.builder().id(invocation.getArgument(0))
@@ -425,7 +427,9 @@ public final class DiscoveryServiceImplTest {
         given(discoveryHandlerMapper.selectByDiscoveryId("discovery-1"))
                 .willReturn(Collections.singletonList(DiscoveryHandlerDO.builder().id("handler").build()));
         assertThrows(ShenyuException.class, () -> discoveryService.delete("discovery-1", SYS_DEFAULT_NAMESPACE_ID));
-        verify(discoveryMapper, never()).selectById("discovery-1");
+        // the discovery is looked up to authorize the namespace it is stored in, and nothing is removed
+        verify(discoveryMapper, never()).delete(any(), any());
+        verify(discoveryProcessor, never()).removeDiscovery(any());
     }
 
 
@@ -638,6 +642,7 @@ public final class DiscoveryServiceImplTest {
         when(discoveryMapper.updateSelective(any())).thenReturn(1);
         DiscoveryDTO dto = new DiscoveryDTO();
         dto.setId("d1");
+        dto.setNamespaceId(existing.getNamespaceId());
         dto.setProps("{\"accessKey\":\"******\",\"secretKey\":\"******\"}");
         DiscoveryVO result = discoveryService.createOrUpdate(dto);
         ArgumentCaptor<DiscoveryDO> captor = ArgumentCaptor.forClass(DiscoveryDO.class);
@@ -774,7 +779,8 @@ public final class DiscoveryServiceImplTest {
         DiscoveryProcessorHolder realHolder = new DiscoveryProcessorHolder(mock(DiscoveryProcessor.class), mock(DiscoveryProcessor.class),
                 mock(APDiscoveryProcessor.class));
         DiscoveryServiceImpl importer = new DiscoveryServiceImpl(discoveryMapper, proxySelectorMapper, discoveryRelMapper,
-                discoveryHandlerMapper, selectorMapper, realHolder, registrationFencingGuard, transactionManager, pluginMapper, discoveryUpstreamMapper);
+                discoveryHandlerMapper, selectorMapper, realHolder, registrationFencingGuard, transactionManager, pluginMapper, discoveryUpstreamMapper,
+                mock(NamespacePermissionResolver.class));
         when(discoveryMapper.selectAllByNamespaceId("source")).thenReturn(Collections.singletonList(
                 DiscoveryDO.builder().id("d").discoveryName("shared").discoveryType("local").pluginName("divide").build()));
         when(discoveryHandlerMapper.selectByDiscoveryIds(any())).thenReturn(Collections.emptyList());
@@ -1130,6 +1136,7 @@ public final class DiscoveryServiceImplTest {
         when(discoveryMapper.updateSelective(any())).thenReturn(1);
         DiscoveryDTO dto = new DiscoveryDTO();
         dto.setId("d1");
+        dto.setNamespaceId(existing.getNamespaceId());
         dto.setProps("{\"username\":\"nacos\",\"password\":\"******\"}");
         DiscoveryVO result = discoveryService.createOrUpdate(dto);
         ArgumentCaptor<DiscoveryDO> captor = ArgumentCaptor.forClass(DiscoveryDO.class);
@@ -1152,6 +1159,7 @@ public final class DiscoveryServiceImplTest {
         when(discoveryMapper.updateSelective(any())).thenReturn(1);
         DiscoveryDTO dto = new DiscoveryDTO();
         dto.setId("d1");
+        dto.setNamespaceId(existing.getNamespaceId());
         dto.setProps("{\"username\":\"nacos\",\"password\":\"newsecret\"}");
         DiscoveryVO result = discoveryService.createOrUpdate(dto);
         ArgumentCaptor<DiscoveryDO> captor = ArgumentCaptor.forClass(DiscoveryDO.class);
@@ -1172,6 +1180,7 @@ public final class DiscoveryServiceImplTest {
         when(discoveryMapper.selectById("d1")).thenReturn(existing);
         DiscoveryDTO dto = new DiscoveryDTO();
         dto.setId("d1");
+        dto.setNamespaceId(existing.getNamespaceId());
         dto.setProps("{\"username\":\"nacos\",\"password\":\"******\"}");
         assertThrows(org.apache.shenyu.admin.exception.DiscoveryCredentialPlaceholderException.class,
                 () -> discoveryService.createOrUpdate(dto));

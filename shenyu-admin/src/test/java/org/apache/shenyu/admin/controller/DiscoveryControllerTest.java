@@ -28,6 +28,7 @@ import org.apache.shenyu.admin.model.dto.DiscoveryHandlerDTO;
 import org.apache.shenyu.admin.model.vo.DiscoveryVO;
 import org.apache.shenyu.admin.service.DiscoveryService;
 import org.apache.shenyu.admin.service.impl.DiscoveryServiceImpl;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.utils.GsonUtils;
@@ -152,7 +153,8 @@ public final class DiscoveryControllerTest {
         DiscoveryRelMapper relMapper = mock(DiscoveryRelMapper.class);
         DiscoveryHandlerMapper handlerMapper = mock(DiscoveryHandlerMapper.class);
         DiscoveryService service = new DiscoveryServiceImpl(mapper, null, relMapper, handlerMapper, null, null, null,
-                mock(PlatformTransactionManager.class), null, null);
+                mock(PlatformTransactionManager.class), null, null,
+                mock(NamespacePermissionResolver.class));
         MockMvc mvc = MockMvcBuilders.standaloneSetup(new DiscoveryController(service))
                 .setControllerAdvice(new ExceptionHandlers(null))
                 .build();
@@ -175,7 +177,8 @@ public final class DiscoveryControllerTest {
         DiscoveryRelMapper relMapper = mock(DiscoveryRelMapper.class);
         DiscoveryHandlerMapper handlerMapper = mock(DiscoveryHandlerMapper.class);
         DiscoveryService service = new DiscoveryServiceImpl(mapper, null, relMapper, handlerMapper, null, null, null,
-                mock(PlatformTransactionManager.class), null, null);
+                mock(PlatformTransactionManager.class), null, null,
+                mock(NamespacePermissionResolver.class));
         MockMvc mvc = MockMvcBuilders.standaloneSetup(new DiscoveryController(service))
                 .setControllerAdvice(new ExceptionHandlers(null))
                 .build();

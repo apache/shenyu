@@ -29,6 +29,7 @@ import org.apache.shenyu.admin.model.entity.DiscoveryHandlerDO;
 import org.apache.shenyu.admin.model.entity.SelectorDO;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
 import org.apache.shenyu.admin.service.impl.DiscoveryServiceImpl;
+import org.apache.shenyu.admin.service.permission.NamespacePermissionResolver;
 import org.apache.shenyu.common.exception.ShenyuException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -95,7 +96,8 @@ class DiscoverySyncRetryLockTest {
         when(holder.chooseProcessor("etcd")).thenReturn(processor);
         service = new DiscoveryServiceImpl(discoveryMapper, mock(ProxySelectorMapper.class), mock(DiscoveryRelMapper.class),
                 handlerMapper, selectorMapper, holder, mock(RegistrationFencingGuard.class), mock(PlatformTransactionManager.class),
-                mock(PluginMapper.class), mock(DiscoveryUpstreamMapper.class));
+                mock(PluginMapper.class), mock(DiscoveryUpstreamMapper.class),
+                mock(NamespacePermissionResolver.class));
         retryer = (DiscoverySyncRetryer) ReflectionTestUtils.getField(service, "syncRetryer");
     }
 

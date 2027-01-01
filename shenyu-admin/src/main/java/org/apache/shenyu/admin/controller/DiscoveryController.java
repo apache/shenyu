@@ -26,7 +26,6 @@ import org.apache.shenyu.admin.model.vo.DiscoveryVO;
 import org.apache.shenyu.admin.service.DiscoveryService;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.admin.validation.annotation.Existed;
-import org.apache.shiro.authz.annotation.RequiresPermissions;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -96,7 +95,6 @@ public class DiscoveryController {
      * @return the saved discovery, or HTTP 400 when the request includes nested binding data
      */
     @PostMapping("/insertOrUpdate")
-    @RequiresPermissions("system:plugin:edit")
     public ShenyuAdminResult createOrUpdate(@Valid @RequestBody final DiscoveryDTO discoveryDTO) {
         return ShenyuAdminResult.success(ShenyuResultMessage.SUCCESS, discoveryService.createOrUpdate(discoveryDTO));
     }
@@ -109,7 +107,6 @@ public class DiscoveryController {
      * @return {@linkplain ShenyuAdminResult}
      */
     @DeleteMapping("/{discoveryId}")
-    @RequiresPermissions("system:plugin:delete")
     public ShenyuAdminResult delete(@PathVariable("discoveryId") final String discoveryId,
                                     @Existed(message = "namespaceId is not existed", provider = NamespaceMapper.class)
                                     @RequestParam("namespaceId") final String namespaceId) {

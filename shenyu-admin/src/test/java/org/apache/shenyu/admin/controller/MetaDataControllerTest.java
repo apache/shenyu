@@ -19,7 +19,6 @@ package org.apache.shenyu.admin.controller;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.admin.exception.ExceptionHandlers;
-import org.apache.shenyu.admin.mapper.MetaDataMapper;
 import org.apache.shenyu.admin.mapper.NamespaceMapper;
 import org.apache.shenyu.admin.model.dto.BatchCommonDTO;
 import org.apache.shenyu.admin.model.dto.BatchNamespaceCommonDTO;
@@ -32,19 +31,24 @@ import org.apache.shenyu.admin.service.MetaDataService;
 import org.apache.shenyu.admin.spring.SpringBeanUtils;
 import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.AdminConstants;
+import org.apache.shenyu.common.exception.CommonErrorCode;
 import org.apache.shenyu.common.utils.DateUtils;
 import org.apache.shenyu.common.utils.GsonUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
-import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -56,9 +60,13 @@ import java.util.List;
 import java.util.Map;
 
 import static org.apache.shenyu.common.constant.Constants.SYS_DEFAULT_NAMESPACE_ID;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.core.Is.is;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -79,10 +87,10 @@ public final class MetaDataControllerTest {
     private MetaDataService metaDataService;
     
     @Mock
-    private MetaDataMapper metaDataMapper;
+    private NamespaceMapper namespaceMapper;
 
     @Mock
-    private NamespaceMapper namespaceMapper;
+    private MockedStatic<SpringBeanUtils> springBeanUtils;
 
     private final MetaDataVO metaDataVO = new MetaDataVO("appName", "appPath", "desc", "rpcType", "serviceName", "methodName", "types", "rpcExt",
             "1", DateUtils.localDateTimeToString(LocalDateTime.now()), DateUtils.localDateTimeToString(LocalDateTime.now()),
@@ -90,6 +98,9 @@ public final class MetaDataControllerTest {
 
     @BeforeEach
     public void setUp() {
+        final SpringBeanUtils beans = mock(SpringBeanUtils.class);
+        springBeanUtils.when(SpringBeanUtils::getInstance).thenReturn(beans);
+        when(beans.getBean(NamespaceMapper.class)).thenReturn(namespaceMapper);
         this.mockMvc = MockMvcBuilders.standaloneSetup(metaDataController)
                 .setControllerAdvice(new ExceptionHandlers(null))
                 .build();
@@ -155,33 +166,70 @@ public final class MetaDataControllerTest {
 
     @Test
     public void testCreateOrUpdate() throws Exception {
-        final MetaDataDTO metaDataDTO = new MetaDataDTO();
-        metaDataDTO.setId("0001");
-        metaDataDTO.setAppName("aname-01");
-        metaDataDTO.setContextPath("path");
-        metaDataDTO.setPath("/path");
-        metaDataDTO.setRpcType("rpcType");
-        metaDataDTO.setMethodName("methodName");
-        metaDataDTO.setServiceName("serviceName");
-        metaDataDTO.setRuleName("ruleName");
-        metaDataDTO.setEnabled(false);
-        metaDataDTO.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
-        SpringBeanUtils.getInstance().setApplicationContext(mock(ConfigurableApplicationContext.class));
-        when(SpringBeanUtils.getInstance().getBean(MetaDataMapper.class)).thenReturn(metaDataMapper);
-        when(metaDataMapper.existed(metaDataDTO.getId())).thenReturn(true);
-        given(this.metaDataService.createOrUpdate(metaDataDTO)).willReturn(ShenyuResultMessage.UPDATE_SUCCESS);
-        when(SpringBeanUtils.getInstance().getBean(NamespaceMapper.class)).thenReturn(namespaceMapper);
-        when(namespaceMapper.existed(SYS_DEFAULT_NAMESPACE_ID)).thenReturn(true);
-        this.mockMvc.perform(MockMvcRequestBuilders.post("/meta-data/createOrUpdate")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(GsonUtils.getInstance().toJson(metaDataDTO)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.message", is(ShenyuResultMessage.UPDATE_SUCCESS)))
-                .andReturn();
+        assertUpdateResponse(ShenyuResultMessage.UPDATE_SUCCESS, CommonErrorCode.SUCCESSFUL);
+        verifyNoInteractions(namespaceMapper);
     }
 
     @Test
     public void testCreateOrUpdateWithError() throws Exception {
+        assertUpdateResponse(AdminConstants.ID_NOT_EXIST, CommonErrorCode.NOT_FOUND_EXCEPTION);
+        assertUpdateResponse(ShenyuResultMessage.METADATA_NAMESPACE_MISMATCH, HttpStatus.BAD_REQUEST.value());
+        assertUpdateResponse(ShenyuResultMessage.UPDATE_FAILED, CommonErrorCode.ERROR);
+        verifyNoInteractions(namespaceMapper);
+    }
+
+    // Include the ideographic space (U+3000) that the service treats as a blank ID.
+    @ParameterizedTest
+    @ValueSource(strings = {"", " ", "\t\n", "　"})
+    public void testBlankIdDoesNotCreateMetadata(final String id) throws Exception {
+        final MetaDataDTO dto = metadata();
+        dto.setId(id);
+        postMetadata(dto).andExpect(status().isOk())
+                .andExpect(jsonPath("$.code", is(CommonErrorCode.ERROR)))
+                .andExpect(jsonPath("$.message", is("Request error! invalid argument [id: id must not be blank]")));
+        verifyNoInteractions(namespaceMapper, metaDataService);
+    }
+
+    @Test
+    public void testUnknownCreateNamespaceDoesNotCreateMetadata() throws Exception {
+        final MetaDataDTO dto = metadata();
+        dto.setId(null);
+        dto.setNamespaceId("unknown");
+        when(namespaceMapper.existed("unknown")).thenReturn(null);
+        postMetadata(dto).andExpect(status().isOk())
+                .andExpect(jsonPath("$.code", is(CommonErrorCode.ERROR)))
+                .andExpect(jsonPath("$.message", is("Request error! invalid argument [namespaceId: namespaceId is not existed]")));
+        verify(namespaceMapper).existed("unknown");
+        verifyNoInteractions(metaDataService);
+    }
+
+    @Test
+    public void testRequiredFieldsAreCheckedBeforeWriteChecks() throws Exception {
+        final MetaDataDTO dto = metadata();
+        dto.setAppName("");
+        dto.setId(null);
+        postMetadata(dto).andExpect(jsonPath("$.message", containsString("appName:")));
+        dto.setId(" ");
+        postMetadata(dto).andExpect(jsonPath("$.message", containsString("appName:")))
+                .andExpect(jsonPath("$.message", not(containsString("id must not be blank"))));
+        verifyNoInteractions(namespaceMapper, metaDataService);
+    }
+
+    private void assertUpdateResponse(final String result, final int code) throws Exception {
+        final MetaDataDTO dto = metadata();
+        given(metaDataService.createOrUpdate(dto)).willReturn(result);
+        postMetadata(dto).andExpect(status().isOk())
+                .andExpect(jsonPath("$.code", is(code)))
+                .andExpect(jsonPath("$.message", is(result)));
+    }
+
+    private ResultActions postMetadata(final MetaDataDTO dto) throws Exception {
+        return mockMvc.perform(MockMvcRequestBuilders.post("/meta-data/createOrUpdate")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(GsonUtils.getInstance().toJson(dto)));
+    }
+
+    private MetaDataDTO metadata() {
         final MetaDataDTO metaDataDTO = new MetaDataDTO();
         metaDataDTO.setId("0001");
         metaDataDTO.setAppName("aname-01");
@@ -193,18 +241,7 @@ public final class MetaDataControllerTest {
         metaDataDTO.setRuleName("ruleName");
         metaDataDTO.setEnabled(false);
         metaDataDTO.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
-        SpringBeanUtils.getInstance().setApplicationContext(mock(ConfigurableApplicationContext.class));
-        when(SpringBeanUtils.getInstance().getBean(MetaDataMapper.class)).thenReturn(metaDataMapper);
-        when(metaDataMapper.existed(metaDataDTO.getId())).thenReturn(null);
-        when(SpringBeanUtils.getInstance().getBean(NamespaceMapper.class)).thenReturn(namespaceMapper);
-        when(namespaceMapper.existed(SYS_DEFAULT_NAMESPACE_ID)).thenReturn(true);
-        this.mockMvc.perform(MockMvcRequestBuilders.post("/meta-data/createOrUpdate")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(GsonUtils.getInstance().toJson(metaDataDTO)))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code", is(500)))
-                .andExpect(jsonPath("$.message", is("Request error! invalid argument [id: meta data is not existed]")))
-                .andReturn();
+        return metaDataDTO;
     }
 
     @Test
@@ -212,9 +249,7 @@ public final class MetaDataControllerTest {
         final List<String> ids = new ArrayList<>(2);
         ids.add("1");
         ids.add("2");
-        SpringBeanUtils.getInstance().setApplicationContext(mock(ConfigurableApplicationContext.class));
         given(this.metaDataService.deleteByIdsAndNamespaceId(ids, SYS_DEFAULT_NAMESPACE_ID)).willReturn(2);
-        when(SpringBeanUtils.getInstance().getBean(NamespaceMapper.class)).thenReturn(namespaceMapper);
         when(namespaceMapper.existed(SYS_DEFAULT_NAMESPACE_ID)).thenReturn(true);
         final BatchNamespaceCommonDTO batchNamespaceCommonDTO = new BatchNamespaceCommonDTO();
         batchNamespaceCommonDTO.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);

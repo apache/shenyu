@@ -56,12 +56,30 @@ is required.
 The `2.7.2-upgrade-2.7.3-<dialect>.sql` scripts add the empty
 `namespace_user_role` table, which binds a user to a role in one namespace.
 The existing `user_role` table keeps the global bindings and is not migrated.
-Admin reads the new table when it authorizes selector and rule writes and when
-it builds the permission menu of a namespace, but the table starts empty and
-nothing in 2.7.3 writes it, so existing roles keep their current permissions.
-Fresh installations create the table
-directly; an existing persistent H2 database requires
-`2.7.2-upgrade-2.7.3-h2.sql`. No gateway change is required.
+Fresh installations create the table directly. An existing persistent H2
+database requires `2.7.2-upgrade-2.7.3-h2.sql`. No gateway change is required.
+
+Global roles keep their grants in every namespace and the built-in `admin`
+retains full access. Namespace bindings are optional and managed directly in
+`namespace_user_role`. In addition to selector and rule writes and the permission
+menu, Admin now uses these bindings for namespace plugin operations, metadata,
+application authorizations, discovery writes and exports of selected selectors.
+These checks require no additional migration or configuration.
+
+The following reads now require a list permission even if `namespace_user_role`
+is empty. If users relied on these reads without the corresponding grant,
+add it to a global role or a role bound in the required namespace.
+
+- Under `/namespace-plugin`, the paged list, `/all/{namespaceId}`,
+  `/snapshot/active` and `/listByNamespace` require `system:plugin:list`.
+- `/appAuth/list/search` and `/appAuth/list/search/adaptor` require
+  `system:authen:list`. Clients using a namespace binding must supply a
+  nonblank `condition.namespaceId`.
+
+Metadata, application authorization and discovery updates now reject a
+namespace that differs from the stored one. After authorization, metadata
+updates return result code `400` for a namespace mismatch and `404` for an
+unknown ID. An update that affects no metadata row now reports failure.
 
 ### API-debug request headers in 2.7.3
 

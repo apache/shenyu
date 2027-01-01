@@ -94,3 +94,107 @@ The permission menu returned for a namespace MUST contain the resources of the u
 
 Source SPEC comments:
 - https://github.com/apache/shenyu/issues/8729#issuecomment-7269667803
+
+### Requirement: Namespace resource operations are authorized in the namespace of the object
+
+Admin MUST accept the required action grant from a global role or a role bound in the target namespace for namespace plugin relations, metadata, application authorizations and discovery writes. Existing action permissions MUST be preserved. Creates, paged lists and user-initiated syncs of all plugins in a namespace MUST use the requested namespace.
+
+GET /namespace-plugin, /namespace-plugin/all/{namespaceId}, /namespace-plugin/snapshot/active and /namespace-plugin/listByNamespace MUST require system:plugin:list in the requested namespace. POST /appAuth/list/search and /appAuth/list/search/adaptor MUST require system:authen:list in the namespace specified by condition.namespaceId. An omitted, null or blank condition.namespaceId MUST require the global list grant.
+
+Details, updates, discovery deletion, application authorization path and secret changes and syncs of a single plugin relation MUST use the stored namespace. If the object cannot be resolved, Admin MUST require a global grant. After authorization, Admin MUST reject an update naming a different namespace without writing or publishing changes.
+
+Metadata updates MUST check system:meta:edit before reporting an unknown ID or a namespace mismatch. Once authorized, Admin MUST return result code 404 for an unknown ID and 400 for a namespace mismatch. An update affecting no row MUST report failure and MUST NOT publish a change.
+
+Admin MUST authorize every namespace a batch can change before writing anything. A denied batch MUST leave all records unchanged. Plugin relation and metadata batches MUST check and affect only the requested namespace. Application authorization batches MUST use the stored namespaces of all selected records. An application authorization batch containing an unresolved ID or an application authorization delete with no IDs MUST require a global grant.
+
+Metadata findAll, findAllGroup and syncData and application authorization syncData MUST retain their global permission checks. Gateway sync, client registration, metadata cleanup for API documents and the internal steps of an authorized configuration import MUST continue to work without a dashboard user's namespace grants.
+
+#### Scenario: Operations limited to the bound namespace
+
+- **WHEN** a user has write grants only in A, metadata and application authorization list grants in A and B, and membership without grants in C
+- **THEN** the user can write only in A and can list metadata and application authorizations in A and B only
+
+#### Scenario: Namespace plugin reads
+
+- **WHEN** a user with system:plugin:list only in A requests the paged plugin list, all plugins, the active snapshot or the list by namespace in A and B
+- **THEN** each read succeeds in A and is refused in B, and the paged list returns the requested page of plugins in A
+
+#### Scenario: Application authorization searches
+
+- **WHEN** a user with system:authen:list only in A calls either search endpoint for A and then B
+- **THEN** the search in A returns only records and a total for A, and the search in B is refused
+
+#### Scenario: Search without a namespace
+
+- **WHEN** either search receives a valid condition object with namespaceId omitted, null, empty or whitespace-only
+- **THEN** a namespace-only grant is insufficient, and a user with global system:authen:list or the built-in administrator passes the permission check
+
+#### Scenario: Object stored in another namespace
+
+- **WHEN** a user with the required action grant only in A requests details of a plugin relation, metadata or application authorization stored in B, attempts to update an object in B, deletes a discovery definition in B or syncs a plugin relation in B
+- **THEN** Admin refuses the request even if it names A, and the object is unchanged
+
+#### Scenario: Update naming another namespace
+
+- **WHEN** a user authorized to update a plugin relation, metadata, application authorization or discovery definition stored in A submits an update naming B
+- **THEN** Admin rejects the update without changing the object or publishing an event to either namespace
+
+#### Scenario: Metadata update errors
+
+- **WHEN** an otherwise valid metadata update names an unknown record ID or a namespace different from the stored namespace
+- **THEN** a caller without the required permission receives a permission denial, and an authorized caller receives result code 404 for the unknown ID or 400 for the mismatch
+
+#### Scenario: Metadata update affects no row
+
+- **WHEN** authorization succeeds and the metadata record was found, but the update affects no row
+- **THEN** Admin reports failure and publishes no update
+
+#### Scenario: Application authorization batch across namespaces
+
+- **WHEN** a user authorized only in A tries to enable, open or delete application authorizations in a batch containing a record in A and either a record in B or an unknown ID
+- **THEN** Admin refuses the entire batch and changes no records
+
+#### Scenario: Plugin relation and metadata batches
+
+- **WHEN** an authorized batch targets namespace A and includes plugin relation or metadata IDs from both A and B
+- **THEN** only matching records in A are changed
+
+#### Scenario: Operations that span every namespace
+
+- **WHEN** a user whose roles are only bound in namespaces calls metadata findAll, findAllGroup or syncData or application authorization syncData
+- **THEN** the request is refused, and a user with the required global grant passes the permission check
+
+#### Scenario: Global grants still apply everywhere
+
+- **WHEN** a user holds the required global grant or is the built-in administrator
+- **THEN** the permission check succeeds in every namespace and the same input and consistency checks still apply
+
+#### Scenario: Internal callers
+
+- **WHEN** a gateway connects, a client registers metadata, discovery or API documents, or a user with the global import grant imports a configuration
+- **THEN** the internal calls require no additional dashboard namespace grants
+
+Source SPEC comments:
+- https://github.com/apache/shenyu/issues/8729#issuecomment-7411354809
+
+### Requirement: Selector export is authorized in the namespaces of the selectors
+
+Exporting selected selectors MUST require system:manager:exportConfig in every namespace the selectors are stored in, whichever namespace the request names, held through the global roles or through the roles bound in those namespaces, and MUST otherwise be refused before anything is exported. A selected selector that does not exist MUST only be permitted through a grant of a global role. The existing checks of the selector export MUST still apply after authorization: every selector must belong to the namespace the request names, and the selector and rule data permissions are enforced. The export of one namespace MUST keep requiring the global system:manager:exportConfig grant, because it also exports the global plugin templates, plugin handles and dictionaries that its import needs. The export of every namespace and every configuration import MUST keep requiring their global grants.
+
+#### Scenario: Selector export limited to the bound namespace
+
+- **WHEN** a user has an editor role bound in namespace A, a read-only role bound in namespace B and no role in namespace C, and exports selectors of each namespace
+- **THEN** the export of the selectors of A succeeds and those of B and C are refused
+
+#### Scenario: Selectors stored in another namespace
+
+- **WHEN** the same user names namespace A in a selector export that includes a selector stored in B, or a selector that does not exist
+- **THEN** the export is refused and returns no archive
+
+#### Scenario: Exports and imports that need a global grant
+
+- **WHEN** a user whose roles are only bound in namespaces exports namespace A, exports without naming a namespace, exports every namespace or imports a configuration
+- **THEN** the request is refused, and a user with the global grant or the built-in administrator is permitted as before
+
+Source SPEC comments:
+- https://github.com/apache/shenyu/issues/8729#issuecomment-7411356110

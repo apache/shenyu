@@ -89,8 +89,8 @@ import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.only;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -196,8 +196,6 @@ public final class AppAuthServiceTest {
         authApplyDTO.setOpen(null);
         authApplyDTO.setPathList(null);
         authApplyDTO.setAppParam("{\"env\":\"updated\"}");
-        authApplyDTO.setNamespaceId("request-ns");
-        appAuthDO.setNamespaceId("stored-ns");
         final AuthParamDO existingParam = AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), "{\"env\":\"old\"}");
         final String existingParamId = existingParam.getId();
         given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
@@ -214,7 +212,7 @@ public final class AppAuthServiceTest {
         assertEquals(ConfigGroupEnum.APP_AUTH, eventCaptor.getValue().getGroupKey());
         assertEquals(DataEventTypeEnum.UPDATE, ReflectionTestUtils.invokeMethod(eventCaptor.getValue(), "getEventType"));
         verify(namespacePermissionResolver).requirePermission("stored-ns", "system:authen:edit");
-        verify(namespacePermissionResolver, never()).requirePermission(eq("request-ns"), any());
+        verify(namespacePermissionResolver).requirePermission("stored-ns", "system:authen:add");
     }
 
     @Test
@@ -225,12 +223,11 @@ public final class AppAuthServiceTest {
         given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName())).willReturn(existingParam);
         given(authPathMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName()))
                 .willReturn(List.of(storedPath("/testPath", authApplyDTO.getAppName(), true)));
-        lenient().doThrow(new UnauthorizedException("no edit permission")).when(namespacePermissionResolver).requirePermission(any(), any());
 
         ShenyuAdminResult result = appAuthService.applyUpdate(authApplyDTO);
 
         assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, result.getMessage());
-        verifyNoInteractions(namespacePermissionResolver);
+        verify(namespacePermissionResolver, only()).requirePermission("stored-ns", "system:authen:add");
         verify(authParamMapper, never()).update(any());
         verify(authParamMapper, never()).save(any());
         verify(appAuthMapper).updateSelective(argThat(updated -> authApplyDTO.getPhone().equals(updated.getPhone())
@@ -258,7 +255,7 @@ public final class AppAuthServiceTest {
         assertEquals(authApplyDTO.getAppName(), savedParam.getValue().getAppName());
         assertEquals("{\"env\":\"first\"}", savedParam.getValue().getAppParam());
         verify(authParamMapper, never()).update(any());
-        verifyNoInteractions(namespacePermissionResolver);
+        verify(namespacePermissionResolver, only()).requirePermission("stored-ns", "system:authen:add");
     }
 
     @Test
@@ -276,7 +273,7 @@ public final class AppAuthServiceTest {
         assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, result.getMessage());
         verify(authParamMapper, never()).update(any());
         verify(authParamMapper, never()).save(any());
-        verifyNoInteractions(namespacePermissionResolver);
+        verify(namespacePermissionResolver, only()).requirePermission("stored-ns", "system:authen:add");
     }
 
     @Test
@@ -285,18 +282,15 @@ public final class AppAuthServiceTest {
         authApplyDTO.setOpen(null);
         authApplyDTO.setPathList(null);
         authApplyDTO.setAppParam("{\"env\":\"updated\"}");
-        authApplyDTO.setNamespaceId("request-ns");
-        appAuthDO.setNamespaceId("stored-ns");
         final AuthParamDO existingParam = AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), "{\"env\":\"old\"}");
         given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
         given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName())).willReturn(existingParam);
-        doThrow(new UnauthorizedException("no edit permission"))
-                .when(namespacePermissionResolver).requirePermission("stored-ns", "system:authen:edit");
+        allowAddButDenyEdit();
 
         assertThrows(UnauthorizedException.class, () -> appAuthService.applyUpdate(authApplyDTO));
 
         verify(namespacePermissionResolver).requirePermission("stored-ns", "system:authen:edit");
-        verify(namespacePermissionResolver, never()).requirePermission(eq("request-ns"), any());
+        verify(namespacePermissionResolver).requirePermission("stored-ns", "system:authen:add");
         verify(appAuthMapper, never()).updateSelective(any());
         verify(authParamMapper, never()).update(any());
         verify(authParamMapper, never()).save(any());
@@ -313,11 +307,10 @@ public final class AppAuthServiceTest {
         final AuthParamDO existingParam = AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), "{\"env\":\"old\",\"tier\":1}");
         given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
         given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName())).willReturn(existingParam);
-        lenient().doThrow(new UnauthorizedException("no edit permission")).when(namespacePermissionResolver).requirePermission(any(), any());
 
         assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, appAuthService.applyUpdate(authApplyDTO).getMessage());
 
-        verifyNoInteractions(namespacePermissionResolver);
+        verify(namespacePermissionResolver, only()).requirePermission("stored-ns", "system:authen:add");
         verify(authParamMapper, never()).update(any());
         verify(authParamMapper, never()).save(any());
     }
@@ -330,12 +323,10 @@ public final class AppAuthServiceTest {
         authApplyDTO.setOpen(null);
         authApplyDTO.setPathList(null);
         authApplyDTO.setAppParam(requested);
-        appAuthDO.setNamespaceId("stored-ns");
         final AuthParamDO existingParam = AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), stored);
         given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
         given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName())).willReturn(existingParam);
-        doThrow(new UnauthorizedException("no edit permission"))
-                .when(namespacePermissionResolver).requirePermission("stored-ns", "system:authen:edit");
+        allowAddButDenyEdit();
 
         assertThrows(UnauthorizedException.class, () -> appAuthService.applyUpdate(authApplyDTO));
 
@@ -348,19 +339,16 @@ public final class AppAuthServiceTest {
     public void testApplyUpdateRejectsPathReplacementWithoutEditPermission() {
         final AuthApplyDTO authApplyDTO = buildAuthApplyDTO();
         authApplyDTO.setPathList(List.of("/new"));
-        authApplyDTO.setNamespaceId("request-ns");
-        appAuthDO.setNamespaceId("stored-ns");
         given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
         given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName()))
                 .willReturn(AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), authApplyDTO.getAppParam()));
         given(authPathMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName()))
                 .willReturn(List.of(storedPath("/old", authApplyDTO.getAppName(), true)));
-        doThrow(new UnauthorizedException("no edit permission"))
-                .when(namespacePermissionResolver).requirePermission("stored-ns", "system:authen:edit");
+        allowAddButDenyEdit();
 
         assertThrows(UnauthorizedException.class, () -> appAuthService.applyUpdate(authApplyDTO));
 
-        verify(namespacePermissionResolver, never()).requirePermission(eq("request-ns"), any());
+        verify(namespacePermissionResolver).requirePermission("stored-ns", "system:authen:add");
         verify(appAuthMapper, never()).updateSelective(any());
         verify(authPathMapper, never()).deleteByAuthIdAndAppName(any(), any());
         verify(authPathMapper, never()).batchSave(any());
@@ -371,7 +359,6 @@ public final class AppAuthServiceTest {
     public void testApplyUpdateReplacesPathsWithEditPermission() {
         final AuthApplyDTO authApplyDTO = buildAuthApplyDTO();
         authApplyDTO.setPathList(List.of("/new"));
-        appAuthDO.setNamespaceId("stored-ns");
         given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
         given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName()))
                 .willReturn(AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), authApplyDTO.getAppParam()));
@@ -394,11 +381,10 @@ public final class AppAuthServiceTest {
                 .willReturn(AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), authApplyDTO.getAppParam()));
         given(authPathMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName()))
                 .willReturn(List.of(storedPath("/a", authApplyDTO.getAppName(), true), storedPath("/b", authApplyDTO.getAppName(), false)));
-        lenient().doThrow(new UnauthorizedException("no edit permission")).when(namespacePermissionResolver).requirePermission(any(), any());
 
         assertEquals(ShenyuResultMessage.UPDATE_SUCCESS, appAuthService.applyUpdate(authApplyDTO).getMessage());
 
-        verifyNoInteractions(namespacePermissionResolver);
+        verify(namespacePermissionResolver, only()).requirePermission("stored-ns", "system:authen:add");
         verify(authPathMapper).batchSave(argThat(paths -> List.of("/b", "/a").equals(paths.stream().map(AuthPathDO::getPath).toList())));
     }
 
@@ -409,12 +395,10 @@ public final class AppAuthServiceTest {
         authApplyDTO.setOpen(!storedOpen);
         authApplyDTO.setPathList(storedOpen ? null : List.of("/testPath"));
         appAuthDO.setOpen(storedOpen);
-        appAuthDO.setNamespaceId("stored-ns");
         given(appAuthMapper.findByAppKey(appAuthDO.getAppKey())).willReturn(appAuthDO);
         given(authParamMapper.findByAuthIdAndAppName(appAuthDO.getId(), authApplyDTO.getAppName()))
                 .willReturn(AuthParamDO.create(appAuthDO.getId(), authApplyDTO.getAppName(), authApplyDTO.getAppParam()));
-        doThrow(new UnauthorizedException("no edit permission"))
-                .when(namespacePermissionResolver).requirePermission("stored-ns", "system:authen:edit");
+        allowAddButDenyEdit();
 
         assertThrows(UnauthorizedException.class, () -> appAuthService.applyUpdate(authApplyDTO));
 
@@ -433,6 +417,7 @@ public final class AppAuthServiceTest {
         secondPath.setAppName("secondAppName");
         secondPath.setPath("/second");
         appAuthDTO.setAuthPathList(List.of(firstPath, secondPath));
+        given(appAuthMapper.selectById(appAuthDTO.getId())).willReturn(appAuthDO);
         ShenyuAdminResult successResult = this.appAuthService.updateDetail(appAuthDTO);
         assertEquals(CommonErrorCode.SUCCESSFUL, successResult.getCode().intValue());
         verify(authPathMapper).batchSave(argThat(paths -> paths.size() == 2
@@ -440,6 +425,21 @@ public final class AppAuthServiceTest {
                 && "secondAppName".equals(paths.get(1).getAppName())));
         verify(appAuthMapper).updateSelective(any(AppAuthDO.class));
         verify(appAuthMapper, never()).update(any(AppAuthDO.class));
+    }
+
+    @Test
+    public void testUpdateDetailRejectsUnknownId() {
+        AppAuthDTO appAuthDTO = buildAppAuthDTO("unknown-id");
+        appAuthDTO.setAuthParamList(Collections.singletonList(buildAuthParamDTO()));
+        appAuthDTO.setAuthPathList(Collections.singletonList(buildAuthPathDTO()));
+
+        ShenyuAdminResult result = this.appAuthService.updateDetail(appAuthDTO);
+
+        assertEquals(AdminConstants.ID_NOT_EXIST, result.getMessage());
+        verify(appAuthMapper, never()).updateSelective(any());
+        verify(authParamMapper, never()).batchSave(any());
+        verify(authPathMapper, never()).batchSave(any());
+        verify(eventPublisher, never()).publishEvent(any());
     }
 
     @Test
@@ -997,9 +997,16 @@ public final class AppAuthServiceTest {
         assertEquals(Boolean.TRUE, publishedData.getOpen());
     }
 
+    private void allowAddButDenyEdit() {
+        doNothing().when(namespacePermissionResolver).requirePermission("stored-ns", "system:authen:add");
+        doThrow(new UnauthorizedException("no edit permission"))
+                .when(namespacePermissionResolver).requirePermission("stored-ns", "system:authen:edit");
+    }
+
     private AuthApplyDTO buildAuthApplyDTO() {
         AuthApplyDTO authApplyDTO = new AuthApplyDTO();
         authApplyDTO.setAppKey("testAppKey");
+        authApplyDTO.setNamespaceId("stored-ns");
         authApplyDTO.setAppName("testAppName");
         authApplyDTO.setAppParam("{\"appParam\":\"json\"}");
         authApplyDTO.setUserId("1");
@@ -1017,6 +1024,7 @@ public final class AppAuthServiceTest {
     private AppAuthDTO buildAppAuthDTO(final String id) {
         AppAuthDTO appAuthDTO = new AppAuthDTO();
         appAuthDTO.setId(id);
+        appAuthDTO.setNamespaceId("stored-ns");
         appAuthDTO.setAppKey("testAppKey");
         appAuthDTO.setAppSecret("testAppSecret");
         appAuthDTO.setUserId("1");
@@ -1069,9 +1077,7 @@ public final class AppAuthServiceTest {
         AuthPathWarpDTO update = new AuthPathWarpDTO();
         update.setId(appAuthDO.getId());
         update.setAuthPathDTOList(requested);
-        if ("path".equals(endpoint)) {
-            given(appAuthMapper.selectById(appAuthDO.getId())).willReturn(appAuthDO);
-        }
+        given(appAuthMapper.selectById(appAuthDO.getId())).willReturn(appAuthDO);
         given(authPathMapper.findByAuthId(appAuthDO.getId())).willAnswer(invocation -> new ArrayList<>(stored));
         doAnswer(invocation -> {
             stored.clear();

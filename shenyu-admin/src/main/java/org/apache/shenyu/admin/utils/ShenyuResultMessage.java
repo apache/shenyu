@@ -38,6 +38,10 @@ public final class ShenyuResultMessage {
     public static final String DELETE_FAIL = "delete fail";
 
     public static final String UPDATE_SUCCESS = "update success";
+
+    public static final String UPDATE_FAILED = "update failed";
+
+    public static final String METADATA_NAMESPACE_MISMATCH = "Metadata does not belong to the requested namespace";
     
     public static final String QUERY_SUCCESS = "query success";
     
