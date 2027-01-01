@@ -94,14 +94,15 @@ positive after current observations recover and the section returns to `OK`.
   place. Changed content may be accepted with an older timestamp.
   Metadata accepts a changed digest even with an equal or older timestamp.
   It retries incomplete reconciliation even when the digest matches.
-  Selector snapshots validate namespace and rows.
-  Rule snapshots advance their applied cursor only after all registered
-  work succeeds. `PENDING` means this delivery still has outstanding work.
+  Selector snapshots validate namespace and rows first.
+  Selector and rule snapshots advance their applied cursor only after all
+  registered work succeeds. `PENDING` means this delivery still has outstanding work.
   `IN_FLIGHT` means the poll skipped a snapshot while another was applying.
   A late result updates the original attempt's history without changing
   that later poll's decision. Check `lastFailure` for a rejected attempt
-  even if the same content later succeeds. For deferred rule cleanup,
-  `batchRemoved` counts only original rows actually removed on completion.
+  even if the same content later succeeds. For deferred selector and rule
+  cleanup, `batchRemoved` counts only original rows actually removed on
+  completion.
   HTTP factories share refreshers and the group cache in the same JVM.
   A later factory can replace the subscriber used by an earlier poller.
   If diagnostics detect a callback in another context, the delivery shows

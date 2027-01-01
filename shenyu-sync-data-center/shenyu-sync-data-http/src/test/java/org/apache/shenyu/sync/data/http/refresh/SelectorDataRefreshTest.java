@@ -24,6 +24,7 @@ import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
 import org.apache.shenyu.common.utils.GsonUtils;
+import org.apache.shenyu.common.utils.InitialSyncApplication;
 import org.apache.shenyu.sync.data.api.PluginDataSubscriber;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -258,7 +259,7 @@ public final class SelectorDataRefreshTest {
             });
             assertTrue(started.await(5, TimeUnit.SECONDS));
             assertThrows(TimeoutException.class, () -> newer.get(500, TimeUnit.MILLISECONDS));
-            assertThat(refresh.cacheConfigData().getMd5(), is("empty"));
+            assertNull(refresh.cacheConfigData());
             release.countDown();
             assertTrue(empty.get(5, TimeUnit.SECONDS));
             assertTrue(newer.get(5, TimeUnit.SECONDS));
@@ -269,6 +270,32 @@ public final class SelectorDataRefreshTest {
             executor.shutdownNow();
             assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
         }
+    }
+
+    @Test
+    public void testInvalidSnapshotDuringRecoveryPreservesRetryState() {
+        final PluginDataSubscriber subscriber = mock(PluginDataSubscriber.class);
+        final SelectorDataRefresh refresh = new SelectorDataRefresh(subscriber);
+        final String namespace = Constants.SYS_DEFAULT_NAMESPACE_ID;
+        final SelectorData v1 = selector("v1", namespace);
+        final SelectorData v2 = selector("v2", namespace);
+        doAnswer(invocation -> {
+            InitialSyncApplication.reportFailure(new IllegalStateException("transient failure"));
+            return null;
+        }).doNothing().when(subscriber).applySelectorDataSnapshot(namespace, List.of(v2));
+
+        assertTrue(refresh.refresh(snapshot("v1", 1, List.of(v1))));
+        assertFalse(refresh.refresh(snapshot("v2", 2, List.of(v2))));
+        assertThat(refresh.cacheConfigData().getMd5(), is("v1"));
+        assertThat(refresh.recoveryDelaySeconds(), is(5));
+
+        assertFalse(refresh.refresh(snapshot("foreign", 3, List.of(selector("other", "other-ns")))));
+        assertThat(refresh.cacheConfigData().getMd5(), is("v1"));
+        assertThat(refresh.recoveryDelaySeconds(), is(5));
+
+        assertTrue(refresh.refresh(snapshot("v2", 2, List.of(v2))));
+        assertThat(refresh.cacheConfigData().getMd5(), is("v2"));
+        assertThat(refresh.recoveryDelaySeconds(), is(0));
     }
 
     private SelectorData selector(final String id, final String namespace) {

@@ -366,14 +366,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
             // keeps the row cached, so the next apply rediscovers it as stale and retries the handler state.
             final List<SelectorData> cleaned = new ArrayList<>(stale.size());
             for (SelectorData data : stale) {
-                if (runCallback(propagateHandlerFailures, data, () -> {
-                    // the concurrent handler map rejects null keys, and a dangling selector carries no plugin name
-                    if (StringUtils.isNotBlank(data.getPluginName())) {
-                        invoke(data, data.getPluginName(), true, Mutation.UNKNOWN, handler -> handler.removeSelector(data));
-                    } else {
-                        record(data, true, Mutation.UNKNOWN, Outcome.NO_HANDLER);
-                    }
-                })) {
+                if (removeSnapshotSelector(propagateHandlerFailures, data)) {
                     cleaned.add(data);
                 }
             }
@@ -392,6 +385,42 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
             // mirroring rows the aborted apply already replaced.
             invalidateSelectorMatchCacheByPlugins(collectAffectedPlugins(incoming, stale, SelectorData::getPluginName));
             invalidateDanglingSelectorMatchCache(incoming, stale);
+        }
+    }
+
+    private boolean removeSnapshotSelector(final boolean propagateHandlerFailures, final SelectorData data) {
+        final Runnable removal = () -> removeSelectorHandle(data, Mutation.UNKNOWN);
+        if (propagateHandlerFailures || !InitialSyncApplication.isObserving()) {
+            return runCallback(propagateHandlerFailures, data, removal);
+        }
+        // Track just this row so one rejected cleanup does not retain every stale selector.
+        final CompletableFuture<Void> completion = InitialSyncApplication.observe(() -> {
+            try {
+                removal.run();
+            } catch (Exception failure) {
+                // Wait for work registered before the throw and report the row once at completion.
+                InitialSyncApplication.reportFailure(failure);
+            }
+        });
+        if (completion.isDone() && !completion.isCompletedExceptionally()) {
+            return true;
+        }
+        // Keep the row discoverable for retry until both the handler and cache cleanup finish.
+        InitialSyncApplication.register(completion.thenRun(() -> finishSelectorRemoval(data)).whenComplete((ignored, failure) -> {
+            if (Objects.nonNull(failure)) {
+                LOG.error("Snapshot removal failed for selector {} in plugin {}", data.getId(), data.getPluginName(), failure);
+            }
+        }));
+        return false;
+    }
+
+    private void finishSelectorRemoval(final SelectorData data) {
+        writeBatch(ConfigGroupEnum.SELECTOR, () -> recorder.batchRemoved(ConfigGroupEnum.SELECTOR, BaseDataCache.getInstance().removeSelectDataIfCurrent(data)));
+        final String pluginName = data.getPluginName();
+        if (StringUtils.isBlank(pluginName)) {
+            invalidateDanglingSelectorMatchCache(List.of(), List.of(data));
+        } else {
+            invalidateSelectorMatchCacheByPlugins(Set.of(pluginName));
         }
     }
 
@@ -754,12 +783,7 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
         } else if (data instanceof SelectorData) {
             SelectorData selectorData = (SelectorData) data;
             Mutation mutation = remove(selectorData, () -> BaseDataCache.getInstance().removeSelectorIfPresent(selectorData));
-            // the concurrent handler map rejects null keys, and a dangling selector carries no plugin name
-            if (StringUtils.isNotBlank(selectorData.getPluginName())) {
-                invoke(selectorData, selectorData.getPluginName(), true, mutation, handler -> handler.removeSelector(selectorData));
-            } else {
-                record(selectorData, true, mutation, Outcome.NO_HANDLER);
-            }
+            removeSelectorHandle(selectorData, mutation);
             // remove match cache
             if (selectorMatchConfig.getCache().getEnabled()) {
                 MatchDataCache.getInstance().removeSelectorData(selectorData.getPluginName(), selectorData.getId());
@@ -812,6 +836,15 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
         if (ruleMatchCacheConfig.getCache().getEnabled()) {
             MatchDataCache.getInstance().removeRuleDataBySelector(selectorData.getPluginName(), selectorData.getId());
             MatchDataCache.getInstance().removeEmptyRuleData(selectorData.getPluginName());
+        }
+    }
+
+    private void removeSelectorHandle(final SelectorData selector, final Mutation mutation) {
+        // the concurrent handler map rejects null keys, and a dangling selector carries no plugin name
+        if (StringUtils.isNotBlank(selector.getPluginName())) {
+            invoke(selector, selector.getPluginName(), true, mutation, handler -> handler.removeSelector(selector));
+        } else {
+            record(selector, true, mutation, Outcome.NO_HANDLER);
         }
     }
 
@@ -870,6 +903,8 @@ public class CommonPluginDataSubscriber implements PluginDataSubscriber, Namespa
             InitialSyncApplication.reportFailure(e);
             if (data instanceof RuleData rule) {
                 LOG.error("Snapshot handler failed for rule {} in selector {}", rule.getId(), rule.getSelectorId(), e);
+            } else if (data instanceof SelectorData selector) {
+                LOG.error("Snapshot handler failed for selector {} in plugin {}", selector.getId(), selector.getPluginName(), e);
             } else {
                 LOG.error("Snapshot handler failed for {}", data.getClass().getSimpleName(), e);
             }

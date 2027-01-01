@@ -105,7 +105,7 @@ public final class SnapshotOrderingTest {
             });
             assertTrue(started.await(5, TimeUnit.SECONDS));
             assertThrows(TimeoutException.class, () -> second.get(500, TimeUnit.MILLISECONDS));
-            if (group == ConfigGroupEnum.RULE) {
+            if (group == ConfigGroupEnum.RULE || group == ConfigGroupEnum.SELECTOR) {
                 assertNull(blockedRefresh.cacheConfigData());
             } else {
                 assertThat(blockedRefresh.cacheConfigData().getMd5(), is("v2"));

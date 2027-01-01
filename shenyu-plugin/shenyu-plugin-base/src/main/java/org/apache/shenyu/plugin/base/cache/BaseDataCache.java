@@ -312,28 +312,65 @@ public final class BaseDataCache {
 
     private int removeSelectDataByIds(final String pluginName, final Set<String> selectorIds) {
         synchronized (SELECTOR_WRITE_LOCK) {
-            final SelectorCacheState current = selectorState;
-            final List<SelectorData> existing = current.getSelectors().get(pluginName);
-            final List<SelectorData> remaining = Objects.isNull(existing)
-                    ? null
-                    : existing.stream()
-                            .filter(selector -> !selectorIds.contains(selector.getId()))
-                            .collect(Collectors.toList());
-            final List<SelectorData> published = Objects.isNull(remaining) || remaining.isEmpty() ? null : List.copyOf(remaining);
-            // The snapshot is built before the shared list is touched, so a failure here
-            // cannot leave a changed list paired with a snapshot of the old one.
-            final SelectorSnapshot snapshot = Objects.isNull(published) ? null : SelectorSnapshot.of(published);
-            current.getSelectors().compute(pluginName, (key, value) -> published);
-            publish(current.withSnapshot(pluginName, snapshot));
-            // The child rules of a removed selector go with it. A rule left behind would
-            // still be matched for the selector id, even though the selector itself no
-            // longer exists, so the removal would not have taken effect. The rules are
-            // read from the rule map and not from the match cache, so the cascade has to
-            // happen here.
+            final int removed = removeSelectDataMatching(pluginName, selector -> selectorIds.contains(selector.getId()));
+            // The child rules of a removed selector go with it, even if the selector row was already absent.
+            // A rule left behind would still be matched for the selector id, even though the selector itself
+            // no longer exists, so the removal would not have taken effect. The rules are read from the rule
+            // map and not from the match cache, so the cascade has to happen here.
             selectorIds.forEach(ruleMap::remove);
             bumpVersion();
-            return Objects.isNull(existing) ? 0 : existing.size() - remaining.size();
+            return removed;
         }
+    }
+
+    /**
+     * A deferred removal owns only the original row, even if a replacement has the same id.
+     *
+     * @param removed the row whose cleanup completed
+     * @return the number of original rows actually removed
+     */
+    int removeSelectDataIfCurrent(final SelectorData removed) {
+        if (Objects.isNull(removed)) {
+            return 0;
+        }
+        synchronized (SELECTOR_WRITE_LOCK) {
+            final int count;
+            if (StringUtils.isBlank(removed.getPluginName())) {
+                int total = 0;
+                for (String pluginName : selectorState.getSelectors().keySet()) {
+                    total += removeSelectDataMatching(pluginName, row -> row == removed);
+                }
+                count = total;
+            } else {
+                count = removeSelectDataMatching(removed.getPluginName(), row -> row == removed);
+            }
+            bumpVersion();
+            return count;
+        }
+    }
+
+    private int removeSelectDataMatching(final String pluginName, final Predicate<SelectorData> matches) {
+        final SelectorCacheState current = selectorState;
+        final List<SelectorData> existing = current.getSelectors().get(pluginName);
+        if (Objects.isNull(existing)) {
+            return 0;
+        }
+        final List<SelectorData> removedRows = existing.stream().filter(matches).collect(Collectors.toList());
+        if (removedRows.isEmpty()) {
+            return 0;
+        }
+        final List<SelectorData> remaining = existing.stream().filter(matches.negate()).collect(Collectors.toList());
+        final List<SelectorData> published = remaining.isEmpty() ? null : List.copyOf(remaining);
+        // The snapshot is built before the shared list is touched, so a failure here
+        // cannot leave a changed list paired with a snapshot of the old one.
+        final SelectorSnapshot snapshot = Objects.isNull(published) ? null : SelectorSnapshot.of(published);
+        current.getSelectors().compute(pluginName, (key, value) -> published);
+        publish(current.withSnapshot(pluginName, snapshot));
+        removedRows.stream()
+                .map(SelectorData::getId)
+                .filter(Objects::nonNull)
+                .forEach(ruleMap::remove);
+        return removedRows.size();
     }
 
     /**

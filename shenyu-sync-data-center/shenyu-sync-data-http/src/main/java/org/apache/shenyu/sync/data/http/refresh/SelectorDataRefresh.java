@@ -49,7 +49,7 @@ public class SelectorDataRefresh extends AbstractDataRefresh<SelectorData> {
 
     private final String namespaceId;
 
-    private final Object snapshotLock = new Object();
+    private final ConfirmedSnapshotTracker<SelectorData> tracker = new ConfirmedSnapshotTracker<>(LOG, "selector");
 
     public SelectorDataRefresh(final PluginDataSubscriber pluginDataSubscriber) {
         this(pluginDataSubscriber, Constants.SYS_DEFAULT_NAMESPACE_ID);
@@ -73,12 +73,23 @@ public class SelectorDataRefresh extends AbstractDataRefresh<SelectorData> {
 
     @Override
     protected boolean updateCacheIfNeed(final ConfigData<SelectorData> result) {
-        return updateCacheIfNeed(result, ConfigGroupEnum.SELECTOR);
+        return tracker.apply(result, this::refresh);
     }
 
     @Override
+    int recoveryDelaySeconds() {
+        return tracker.recoveryDelaySeconds();
+    }
+
+    /**
+     * Each SELECTOR subscriber acknowledges its own completed application, so a shared group cache
+     * could advertise another subscriber's digest before this one has applied it.
+     *
+     * @return the last successfully applied snapshot, or null until the first application succeeds
+     */
+    @Override
     public ConfigData<?> cacheConfigData() {
-        return GROUP_CACHE.get(ConfigGroupEnum.SELECTOR);
+        return tracker.appliedConfig();
     }
 
     @Override
@@ -92,17 +103,7 @@ public class SelectorDataRefresh extends AbstractDataRefresh<SelectorData> {
         if (!prepareSnapshot(snapshot)) {
             return false;
         }
-        // A newer snapshot must not recreate a selector while its previous removal is still running.
-        synchronized (snapshotLock) {
-            if (!updateCacheIfNeed(snapshot)) {
-                DataRefreshFactory.observe(Signal.UNCHANGED, 0);
-                return false;
-            }
-            DataRefreshFactory.observe(Signal.ADVANCED, 0);
-            refresh(snapshot.getData());
-            DataRefreshFactory.observe(Signal.UPDATED, 0);
-            return true;
-        }
+        return updateCacheIfNeed(snapshot);
     }
 
     @Override
