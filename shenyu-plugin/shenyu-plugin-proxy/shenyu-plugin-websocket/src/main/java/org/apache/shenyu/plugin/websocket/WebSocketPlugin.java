@@ -123,6 +123,10 @@ public class WebSocketPlugin extends AbstractShenyuPlugin {
             return chain.execute(exchange);
         }
         final WebSocketRuleHandle ruleHandle = buildRuleHandle(rule);
+        if (Objects.isNull(ruleHandle)) {
+            LOG.error("websocket rule handle is null :{}", rule);
+            return handleRuleIfNull(named(), exchange, chain);
+        }
         Upstream upstream = LoadbalancerUtils.getForExchange(upstreamList, ruleHandle.getLoadBalance(), exchange);
         if (Objects.isNull(upstream)) {
             LOG.error("websocket has no upstream, error:{}", rule);
