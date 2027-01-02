@@ -77,6 +77,8 @@ import static org.mockito.Mockito.when;
 
 class CacheSecurityChainTest {
 
+    private org.apache.shenyu.web.observation.PluginObservationManager observations = org.apache.shenyu.web.observation.PluginObservationManager.disabled();
+
     private final Map<String, PluginData> previousPlugins = new HashMap<>();
 
     private final Map<String, byte[]> entries = new ConcurrentHashMap<>();
@@ -135,6 +137,7 @@ class CacheSecurityChainTest {
 
     @AfterEach
     void tearDown() {
+        observations.close();
         previousPlugins.forEach((name, data) -> {
             BaseDataCache.getInstance().removePluginDataByPluginName(name);
             BaseDataCache.getInstance().cachePluginData(data);
@@ -324,6 +327,13 @@ class CacheSecurityChainTest {
 
     @Test
     void shouldBypassCacheForRoleLessCustomAuthenticationPlugin() {
+        assertUnknownMatchablePluginBypassesCache(null);
+    }
+
+    @Test
+    void shouldPreserveCacheSecurityWhenLifecycleObservationIsSampled() {
+        observations = new org.apache.shenyu.web.observation.PluginObservationManager(128, 1, 128, 262144,
+                org.apache.shenyu.common.metrics.PluginObservationSink.NOOP);
         assertUnknownMatchablePluginBypassesCache(null);
     }
 
@@ -553,7 +563,7 @@ class CacheSecurityChainTest {
                 return "security-test-upstream";
             }
         };
-        return new ShenyuWebHandler(List.of(cache, new AuthenticationPlugin(name), upstream), mock(ShenyuLoaderService.class), config);
+        return new ShenyuWebHandler(List.of(cache, new AuthenticationPlugin(name), upstream), mock(ShenyuLoaderService.class), config, observations);
     }
 
     private MockServerWebExchange invoke(final ShenyuWebHandler handler, final String path, final String credential) {

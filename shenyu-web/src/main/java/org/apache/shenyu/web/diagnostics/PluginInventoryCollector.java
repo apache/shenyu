@@ -226,6 +226,7 @@ public final class PluginInventoryCollector implements SectionCollector {
         root.put("collected", legacyInventory.size());
         root.put("scope", SCOPE);
         root.put("requestSelection", REQUEST_SELECTION_UNKNOWN);
+        root.put("pluginObservation", webHandler.observationStats());
         root.put("plugins", legacyInventory);
         root.put("installedCount", installed.size());
         root.put("installedCollected", installedInventory.size());
