@@ -221,7 +221,9 @@ public class AiProxyPlugin extends AbstractShenyuPlugin {
             return forwardNative(exchange, handle, observation, session);
         }
         return withProxyKey(exchange, selector, handle, observation.getContext(), (resolved, mapping) -> {
-            AiCommonConfig config = authorizedConfig(selector, handle, mapping, session);
+            AiCommonConfig config = AiProxyConfigService.applyRuleOverrides(
+                    authorizedConfig(selector, handle, mapping, session),
+                    aiProxyPluginHandler.getRuleOverrides(selector.getId(), route.rule().getId()));
             Supplier<Mono<Void>> forward = () -> readBody(exchange)
                     .flatMap(body -> {
                         final JsonNode payload = inspectRequest(exchange, body, config, session);
