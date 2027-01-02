@@ -18,6 +18,9 @@
 package org.apache.shenyu.plugin.mcp.server.transport;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.core.ResolvableType;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.core.io.buffer.DataBufferUtils;
@@ -34,6 +37,7 @@ import reactor.test.StepVerifier;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 
@@ -76,6 +80,30 @@ final class SseEventFormatterTest {
 
         assertArrayEquals("data: ping\nid: evt-1\nretry: 5000\n\n".getBytes(StandardCharsets.UTF_8),
                 readAndRelease(buffer));
+    }
+
+    @ParameterizedTest
+    @MethodSource("retryBoundaryCases")
+    void testFormatEventRetryBoundaries(final Duration retry, final String expected) {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/mcp/sse").build());
+        ServerSentEvent<String> event = ServerSentEvent.builder("ping")
+                .id("evt-1")
+                .retry(retry)
+                .build();
+
+        DataBuffer buffer = SseEventFormatter.formatEvent(event, exchange);
+
+        assertArrayEquals(expected.getBytes(StandardCharsets.UTF_8), readAndRelease(buffer));
+    }
+
+    private static Stream<Arguments> retryBoundaryCases() {
+        String withoutRetry = "data: ping\nid: evt-1\n\n";
+        String zeroRetry = "data: ping\nid: evt-1\nretry: 0\n\n";
+        return Stream.of(
+                Arguments.of(Duration.ofMillis(-5), withoutRetry),
+                Arguments.of(Duration.ofNanos(-1), withoutRetry),
+                Arguments.of(Duration.ZERO, zeroRetry),
+                Arguments.of(Duration.ofNanos(999_999), zeroRetry));
     }
 
     @Test
