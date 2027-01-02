@@ -18,14 +18,11 @@
 package org.apache.shenyu.plugin.ai.prompt;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.google.common.collect.Lists;
-import com.google.common.collect.Maps;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.google.gson.JsonPrimitive;
-import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.RuleData;
@@ -33,7 +30,6 @@ import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.plugin.AiPromptConfig;
 import org.apache.shenyu.common.dto.convert.rule.AiPromptHandle;
 import org.apache.shenyu.common.enums.PluginEnum;
-import org.apache.shenyu.common.utils.GsonUtils;
 import org.apache.shenyu.common.utils.Singleton;
 import org.apache.shenyu.plugin.ai.common.view.AiRequestViewOperations;
 import org.apache.shenyu.plugin.ai.prompt.handler.AiPromptPluginDataHandler;
@@ -54,7 +50,6 @@ import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -142,38 +137,31 @@ public class AiPromptPlugin extends AbstractShenyuPlugin {
     }
 
     private String decorateBody(final String originalBody, final AiPromptConfig aiPromptConfig) {
-        Map<String, Object> requestBodyMap = GsonUtils.getInstance().convertToMap(originalBody);
-        Object rawMessages = requestBodyMap.get(Constants.MESSAGES);
-        
+        // Preserve JSON-looking strings and numeric precision when decorating the request.
+        // GsonUtils#convertToMap recursively parses object-shaped strings into Maps.
+        JsonObject body = JsonParser.parseString(originalBody).getAsJsonObject();
+        JsonElement rawMessages = body.get(Constants.MESSAGES);
+
         // If there is no message body, return directly
-        if (Objects.isNull(rawMessages)) {
+        if (!(rawMessages instanceof JsonArray messages)) {
             return originalBody;
         }
-        List messages = (List) rawMessages;
-        if (CollectionUtils.isEmpty(messages)) {
+        if (messages.isEmpty()) {
             return originalBody;
         }
-        
-        List<Object> decoratedMessages = Lists.newArrayList();
+
+        JsonArray decoratedMessages = new JsonArray();
         // If prepend in aiPromptConfig is not empty, add prepend to the front of message body
         if (hasPrepend(aiPromptConfig)) {
-            // Assemble prepend content role
-            Map<String, Object> prependMap = Maps.newHashMap();
-            prependMap.put(Constants.CONTENT, aiPromptConfig.getPrepend());
-            prependMap.put(Constants.ROLE, aiPromptConfig.getPreRole());
-            decoratedMessages.add(prependMap);
+            decoratedMessages.add(message(aiPromptConfig.getPreRole(), aiPromptConfig.getPrepend()));
         }
         decoratedMessages.addAll(messages);
         // If append in aiPromptConfig is not empty, add append to the end of message body
         if (hasAppend(aiPromptConfig)) {
-            // Assemble append content role
-            Map<String, Object> appendMap = Maps.newHashMap();
-            appendMap.put(Constants.CONTENT, aiPromptConfig.getAppend());
-            appendMap.put(Constants.ROLE, aiPromptConfig.getPostRole());
-            decoratedMessages.add(appendMap);
+            decoratedMessages.add(message(aiPromptConfig.getPostRole(), aiPromptConfig.getAppend()));
         }
-        requestBodyMap.put(Constants.MESSAGES, decoratedMessages);
-        return GsonUtils.getInstance().toJson(requestBodyMap);
+        body.add(Constants.MESSAGES, decoratedMessages);
+        return body.toString();
     }
 
     private String decorateResponsesBody(final String originalBody, final AiPromptConfig aiPromptConfig) {
