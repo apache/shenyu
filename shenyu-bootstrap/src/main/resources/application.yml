@@ -379,6 +379,15 @@ shenyu:
 #      headers:
 #        authorization: Bearer example
 #  plugins:
+#    mcp:
+#      server:
+#        session-retirement:
+#          # Set to true to opt in to retiring MCP Server sessions on configuration changes. Default: false.
+#          enabled: false
+#          # Time for existing MCP sessions and detached transports to finish after the first replacement. Zero closes them immediately. Default: 30s.
+#          grace: 30s
+#          # Maximum concurrent tracked MCP streams and Streamable HTTP calls per gateway. Excess admissions receive HTTP 503. Default: 1024.
+#          max-sessions: 1024
 #    ai:
 #      proxy:
 #        retry:

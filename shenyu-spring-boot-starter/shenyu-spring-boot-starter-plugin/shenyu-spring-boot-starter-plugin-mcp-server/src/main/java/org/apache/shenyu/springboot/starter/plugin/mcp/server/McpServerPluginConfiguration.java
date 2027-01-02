@@ -22,13 +22,18 @@ import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.mcp.server.McpServerPlugin;
 import org.apache.shenyu.plugin.mcp.server.handler.McpServerPluginDataHandler;
+import org.apache.shenyu.plugin.mcp.server.handler.McpSessionRetirement;
 import org.apache.shenyu.plugin.mcp.server.manager.ShenyuMcpServerManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.convert.DurationStyle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.http.codec.ServerCodecConfigurer;
+import org.springframework.util.StringUtils;
 
 import java.util.Objects;
 
@@ -61,6 +66,24 @@ public class McpServerPluginConfiguration {
 //    }
     
     /**
+     * Track MCP Server SSE sessions, Streamable HTTP calls, and detached server generations across configuration reloads.
+     *
+     * @param grace maximum time for a superseded session or transport generation to finish
+     * @param maxSessions maximum concurrent tracked MCP streams and Streamable HTTP calls
+     * @return the gateway's MCP session retirement coordinator
+     */
+    @Bean(destroyMethod = "close")
+    @ConditionalOnProperty(name = "shenyu.plugins.mcp.server.session-retirement.enabled", havingValue = "true")
+    public McpSessionRetirement mcpSessionRetirement(
+            @Value("${shenyu.plugins.mcp.server.session-retirement.grace:30s}") final String grace,
+            @Value("${shenyu.plugins.mcp.server.session-retirement.max-sessions:1024}") final int maxSessions) {
+        if (!StringUtils.hasText(grace)) {
+            throw new IllegalArgumentException("shenyu.plugins.mcp.server.session-retirement.grace must be a duration");
+        }
+        return new McpSessionRetirement(DurationStyle.detectAndParse(grace.trim()), maxSessions);
+    }
+
+    /**
      * Shenyu mcp server manager.
      *
      * @param shenyuConfig the shenyu config
@@ -76,12 +99,14 @@ public class McpServerPluginConfiguration {
      * Mcp Server plugin data handler.
      *
      * @param shenyuMcpServerManager the shenyu mcp server manager
+     * @param sessionRetirement optional session retirement coordinator
      * @return the plugin data handler
      */
     @Bean
     public PluginDataHandler mcpServerPluginDataHandler(
-            final ShenyuMcpServerManager shenyuMcpServerManager) {
-        return new McpServerPluginDataHandler(shenyuMcpServerManager);
+            final ShenyuMcpServerManager shenyuMcpServerManager,
+            final ObjectProvider<McpSessionRetirement> sessionRetirement) {
+        return new McpServerPluginDataHandler(shenyuMcpServerManager, sessionRetirement.getIfAvailable());
     }
     
     /**
@@ -90,13 +115,16 @@ public class McpServerPluginConfiguration {
      * @param shenyuMcpServerManager the shenyu mcp server manager
      * @param configurer the server codec configurer
      * @param shenyuConfig the shenyu config
+     * @param sessionRetirement optional session retirement coordinator
      * @return the shenyu plugin
      */
     @Bean
     public ShenyuPlugin mcpServerPlugin(final ShenyuMcpServerManager shenyuMcpServerManager,
                                         final ServerCodecConfigurer configurer,
-                                        final ShenyuConfig shenyuConfig) {
-        return new McpServerPlugin(shenyuMcpServerManager, configurer.getReaders(), resolveCorsAllowedHeaders(shenyuConfig));
+                                        final ShenyuConfig shenyuConfig,
+                                        final ObjectProvider<McpSessionRetirement> sessionRetirement) {
+        return new McpServerPlugin(shenyuMcpServerManager, configurer.getReaders(),
+                resolveCorsAllowedHeaders(shenyuConfig), sessionRetirement.getIfAvailable());
     }
 
     private String resolveCorsAllowedHeaders(final ShenyuConfig shenyuConfig) {

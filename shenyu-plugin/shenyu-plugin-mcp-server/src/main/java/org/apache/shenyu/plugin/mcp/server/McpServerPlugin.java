@@ -30,6 +30,7 @@ import org.apache.shenyu.plugin.api.context.ShenyuContext;
 import org.apache.shenyu.plugin.api.utils.RequestUrlUtils;
 import org.apache.shenyu.plugin.base.AbstractShenyuPlugin;
 import org.apache.shenyu.plugin.mcp.server.handler.McpServerPluginDataHandler;
+import org.apache.shenyu.plugin.mcp.server.handler.McpSessionRetirement;
 import org.apache.shenyu.plugin.mcp.server.manager.ShenyuMcpServerManager;
 import org.apache.shenyu.plugin.mcp.server.model.ShenyuMcpServer;
 import org.apache.shenyu.plugin.mcp.server.transport.ShenyuSseServerTransportProvider;
@@ -52,6 +53,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * MCP (Model Context Protocol) Server Plugin for Shenyu Gateway.
@@ -129,6 +131,8 @@ public class McpServerPlugin extends AbstractShenyuPlugin {
 
     private final String configuredCorsAllowHeaders;
 
+    private final McpSessionRetirement sessionRetirement;
+
     /**
      * Constructs a new MCP server plugin.
      *
@@ -150,9 +154,25 @@ public class McpServerPlugin extends AbstractShenyuPlugin {
     public McpServerPlugin(final ShenyuMcpServerManager shenyuMcpServerManager,
                            final List<HttpMessageReader<?>> messageReaders,
                            final String configuredCorsAllowHeaders) {
+        this(shenyuMcpServerManager, messageReaders, configuredCorsAllowHeaders, null);
+    }
+
+    /**
+     * Constructs a new MCP server plugin with optional bounded session retirement.
+     *
+     * @param shenyuMcpServerManager     the MCP server manager for handling transport providers
+     * @param messageReaders             the HTTP message readers for request processing
+     * @param configuredCorsAllowHeaders CORS allow headers configured by {@code shenyu.cross.allowedHeaders}
+     * @param sessionRetirement          optional session retirement coordinator
+     */
+    public McpServerPlugin(final ShenyuMcpServerManager shenyuMcpServerManager,
+                           final List<HttpMessageReader<?>> messageReaders,
+                           final String configuredCorsAllowHeaders,
+                           final McpSessionRetirement sessionRetirement) {
         this.shenyuMcpServerManager = shenyuMcpServerManager;
         this.messageReaders = messageReaders;
         this.configuredCorsAllowHeaders = configuredCorsAllowHeaders;
+        this.sessionRetirement = sessionRetirement;
     }
 
     @Override
@@ -192,7 +212,7 @@ public class McpServerPlugin extends AbstractShenyuPlugin {
         final ServerRequest request = ServerRequest.create(exchange, messageReaders);
 
         // Route based on protocol type
-        return routeByProtocol(exchange, chain, request, selector, uri);
+        return routeByProtocol(exchange, chain, request, new RouteTarget(selector, rule, uri));
     }
 
     @Override
@@ -230,22 +250,30 @@ public class McpServerPlugin extends AbstractShenyuPlugin {
     private Mono<Void> routeByProtocol(final ServerWebExchange exchange,
                                        final ShenyuPluginChain chain,
                                        final ServerRequest request,
-                                       final SelectorData selector,
-                                       final String uri) {
-
+                                       final RouteTarget target) {
+        String uri = target.uri();
         if ("OPTIONS".equalsIgnoreCase(exchange.getRequest().getMethod().name())) {
             return handleCorsPreflight(exchange, uri);
         }
 
         if (isStreamableHttpProtocol(uri)) {
-            return handleStreamableHttpRequest(exchange, chain, request, uri);
+            return trackIfEnabled(exchange, target, () -> handleStreamableHttpRequest(exchange, chain, request, uri));
         } else if (isSseProtocol(uri)) {
-            return handleSseRequest(exchange, chain, request, selector, uri);
+            return handleSseRequest(exchange, chain, request, target);
         } else {
             // Default to SSE for backward compatibility
             LOG.debug("Using default SSE protocol for URI: {}", uri);
-            return handleSseRequest(exchange, chain, request, selector, uri);
+            return handleSseRequest(exchange, chain, request, target);
         }
+    }
+
+    private Mono<Void> trackIfEnabled(final ServerWebExchange exchange,
+                                      final RouteTarget target,
+                                      final Supplier<Mono<Void>> pipeline) {
+        if (Objects.isNull(sessionRetirement)) {
+            return pipeline.get();
+        }
+        return sessionRetirement.track(exchange, target.selector(), target.rule(), pipeline);
     }
 
     /**
@@ -363,9 +391,9 @@ public class McpServerPlugin extends AbstractShenyuPlugin {
     private Mono<Void> handleSseRequest(final ServerWebExchange exchange,
                                         final ShenyuPluginChain chain,
                                         final ServerRequest request,
-                                        final SelectorData selector,
-                                        final String uri) {
-
+                                        final RouteTarget target) {
+        String uri = target.uri();
+        SelectorData selector = target.selector();
         LOG.debug("Handling SSE MCP request for URI: {}", uri);
         ShenyuMcpServer server = McpServerPluginDataHandler.CACHED_SERVER.get().obtainHandle(selector.getId());
 
@@ -388,7 +416,7 @@ public class McpServerPlugin extends AbstractShenyuPlugin {
             setupSseSessionContext(exchange, chain, transportProvider);
             return handleMessageEndpoint(exchange, transportProvider, request);
         } else {
-            return handleSseEndpoint(exchange, transportProvider, request);
+            return trackIfEnabled(exchange, target, () -> handleSseEndpoint(exchange, transportProvider, request));
         }
     }
 
@@ -765,6 +793,9 @@ public class McpServerPlugin extends AbstractShenyuPlugin {
                         "message", message
                 )
         );
+    }
+
+    private record RouteTarget(SelectorData selector, RuleData rule, String uri) {
     }
 
 }
