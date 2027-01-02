@@ -20,16 +20,26 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.service;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.shenyu.common.dto.convert.rule.AiStructuredOutputConfig;
+import org.apache.shenyu.common.metrics.AiAttemptEvent;
+import org.apache.shenyu.common.metrics.AiCallObserver;
+import org.apache.shenyu.common.metrics.AiCallOutcome;
+import org.apache.shenyu.common.metrics.AiTerminalEvent;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmission;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmissionProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AnthropicMessages;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiChat;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiResponses;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProviderFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAi;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiCompatible;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAiProviderOptions;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptEvent;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptTracer;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.transport.AiProxyTransport;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
@@ -371,6 +381,318 @@ class AiProxyEngineStructuredOutputTest {
         structuredOutput = tooManyAttempts;
         engine(transport(of(200, envelope(VALID_CONTENT, "stop"))));
         StepVerifier.create(execute()).verifyError(AiProxyException.class);
+    }
+
+    @Test
+    void repairReleasesParentTargetPermitUnderConcurrencyAdmission() {
+        structuredOutput = policy(2);
+        AiConcurrencyAdmissionProperties admissionProps = new AiConcurrencyAdmissionProperties();
+        admissionProps.setEnabled(true);
+        admissionProps.setTenantMaxInflight(1);
+        admissionProps.setTenantMaxWaiting(0);
+        admissionProps.setModelMaxInflight(1);
+        admissionProps.setModelMaxWaiting(0);
+        admissionProps.setMaxWaitMillis(100L);
+        AiConcurrencyAdmission admission = new AiConcurrencyAdmission(admissionProps);
+
+        List<Integer> observedModelInflight = new ArrayList<>();
+        AiProxyTransport transport = transport(index -> {
+            observedModelInflight.add(admission.inflightOf("model:main-model"));
+            if (index == 1) {
+                return of(200, envelope(MISMATCH_CONTENT, "stop"));
+            }
+            if (index == 2) {
+                return of(200, envelope("{not json", "stop"));
+            }
+            return of(200, envelope(VALID_CONTENT, "stop"));
+        });
+        AiProxyEngine admittedEngine = AiProxyEngine.builder(
+                        new AiProxyProtocolFactory(List.of(new OpenAiChat())),
+                        new AiProxyProviderFactory(List.of(new OpenAi())),
+                        protocolRouteResolver(), transport)
+                .retryProperties(new AiProxyRetryProperties(0, 0, Duration.ofSeconds(5)))
+                .admission(admission)
+                .attemptListener(events::add)
+                .build();
+
+        StepVerifier.create(admittedEngine.execute(BODY, config(), Optional.empty(), consumeBody()))
+                .verifyComplete();
+
+        assertEquals(3, calls.get());
+        assertEquals(List.of(1, 1, 1), observedModelInflight,
+                "each repair attempt must acquire a fresh target permit after the prior attempt released its own");
+        assertEquals(0, admission.inflightOf("model:main-model"));
+        assertEquals(0, admission.waitingOf("model:main-model"));
+        assertEquals(0, admission.inflightOf("tenant:anonymous"));
+        assertEquals(envelope(VALID_CONTENT, "stop"), String.join("", received));
+        assertEquals(List.of(
+                AiProxyAttemptEvent.Reason.CONTENT_REPAIR,
+                AiProxyAttemptEvent.Reason.CONTENT_REPAIR,
+                AiProxyAttemptEvent.Reason.COMPLETED),
+                events.stream().map(AiProxyAttemptEvent::reason).toList());
+        assertEquals(List.of(
+                AiProxyAttemptEvent.Phase.PRIMARY,
+                AiProxyAttemptEvent.Phase.REPAIR,
+                AiProxyAttemptEvent.Phase.REPAIR),
+                events.stream().map(AiProxyAttemptEvent::phase).toList());
+    }
+
+    @Test
+    void repairAfterFallbackReleasesFallbackTargetPermitUnderConcurrencyAdmission() {
+        structuredOutput = policy(1);
+        AiConcurrencyAdmissionProperties admissionProps = new AiConcurrencyAdmissionProperties();
+        admissionProps.setEnabled(true);
+        admissionProps.setTenantMaxInflight(1);
+        admissionProps.setTenantMaxWaiting(0);
+        admissionProps.setModelMaxInflight(1);
+        admissionProps.setModelMaxWaiting(0);
+        admissionProps.setMaxWaitMillis(100L);
+        AiConcurrencyAdmission admission = new AiConcurrencyAdmission(admissionProps);
+
+        List<Integer> observedMainInflight = new ArrayList<>();
+        List<Integer> observedFallbackInflight = new ArrayList<>();
+        List<String> spanLog = new ArrayList<>();
+        AiAttemptTracer tracer = (identity, view) -> {
+            String tag = identity.attemptNumber() + ":" + identity.kind();
+            spanLog.add("start:" + tag);
+            return (outcome, httpStatus) -> spanLog.add("finish:" + tag + ":" + outcome + ":" + httpStatus);
+        };
+        AiProxyTransport transport = transport(index -> {
+            if (index == 1) {
+                observedMainInflight.add(admission.inflightOf("model:main-model"));
+                return of(500, "{\"error\":{\"message\":\"primary down\"}}");
+            }
+            observedFallbackInflight.add(admission.inflightOf("model:fallback-model"));
+            if (index == 2) {
+                return of(200, envelope(MISMATCH_CONTENT, "stop"));
+            }
+            return of(200, envelope(VALID_CONTENT, "stop"));
+        });
+        AiProxyEngine admittedEngine = AiProxyEngine.builder(
+                        new AiProxyProtocolFactory(List.of(new OpenAiChat())),
+                        new AiProxyProviderFactory(List.of(new OpenAi())),
+                        protocolRouteResolver(), transport)
+                .retryProperties(new AiProxyRetryProperties(0, 0, Duration.ofSeconds(5)))
+                .admission(admission)
+                .tracer(tracer)
+                .attemptListener(events::add)
+                .build();
+
+        StepVerifier.create(admittedEngine.execute(BODY, config(), Optional.of(fallbackConfig()), consumeBody()))
+                .verifyComplete();
+
+        assertEquals(3, calls.get());
+        assertEquals(List.of(1), observedMainInflight);
+        assertEquals(List.of(1, 1), observedFallbackInflight,
+                "repair after fallback must acquire a fresh permit on the fallback model pool");
+        assertEquals(0, admission.inflightOf("model:main-model"));
+        assertEquals(0, admission.inflightOf("model:fallback-model"));
+        assertEquals(0, admission.waitingOf("model:fallback-model"));
+        assertEquals(0, admission.inflightOf("tenant:anonymous"));
+        assertEquals(List.of(
+                "start:1:PRIMARY",
+                "finish:1:PRIMARY:ERROR:500",
+                "start:2:FALLBACK",
+                "finish:2:FALLBACK:SUCCESS:200",
+                "start:3:REPAIR",
+                "finish:3:REPAIR:SUCCESS:200"), spanLog);
+        assertEquals(List.of(
+                AiProxyAttemptEvent.Reason.FALLBACK_STATUS,
+                AiProxyAttemptEvent.Reason.CONTENT_REPAIR,
+                AiProxyAttemptEvent.Reason.COMPLETED),
+                events.stream().map(AiProxyAttemptEvent::reason).toList());
+        assertEquals(List.of(
+                AiProxyAttemptEvent.Phase.PRIMARY,
+                AiProxyAttemptEvent.Phase.FALLBACK,
+                AiProxyAttemptEvent.Phase.REPAIR),
+                events.stream().map(AiProxyAttemptEvent::phase).toList());
+    }
+
+    @Test
+    void repairFinishesParentObservationAndSpanBeforeStartingRepairAttempt() {
+        structuredOutput = policy(1);
+        List<AiAttemptEvent> observedAttempts = new ArrayList<>();
+        List<AiTerminalEvent> terminalEvents = new ArrayList<>();
+        List<String> spanLog = new ArrayList<>();
+        AiCallObserver observer = new AiCallObserver() {
+            @Override
+            public void record(final AiTerminalEvent event) {
+                terminalEvents.add(event);
+            }
+
+            @Override
+            public void recordAttempt(final AiAttemptEvent event) {
+                observedAttempts.add(event);
+            }
+        };
+        AiAttemptTracer tracer = (identity, view) -> {
+            String tag = identity.attemptNumber() + ":" + identity.kind();
+            spanLog.add("start:" + tag);
+            return (outcome, httpStatus) -> spanLog.add("finish:" + tag + ":" + outcome + ":" + httpStatus);
+        };
+
+        AiProxyEngine observedEngine = AiProxyEngine.builder(
+                        new AiProxyProtocolFactory(List.of(new OpenAiChat())),
+                        new AiProxyProviderFactory(List.of(new OpenAi())),
+                        protocolRouteResolver(),
+                        transport(index -> index == 1
+                                ? of(200, envelopeWithUsage(MISMATCH_CONTENT, 10, 5, 15))
+                                : of(200, envelopeWithUsage(VALID_CONTENT, 30, 10, 40))))
+                .retryProperties(new AiProxyRetryProperties(0, 0, Duration.ofSeconds(5)))
+                .observer(observer)
+                .tracer(tracer)
+                .attemptListener(events::add)
+                .build();
+
+        StepVerifier.create(observedEngine.execute(BODY, config(), Optional.empty(), consumeBody()))
+                .verifyComplete();
+
+        assertEquals(List.of(
+                "start:1:PRIMARY",
+                "finish:1:PRIMARY:SUCCESS:200",
+                "start:2:REPAIR",
+                "finish:2:REPAIR:SUCCESS:200"), spanLog);
+        assertEquals(List.of(AiAttemptEvent.Kind.PRIMARY, AiAttemptEvent.Kind.REPAIR),
+                observedAttempts.stream().map(AiAttemptEvent::kind).toList());
+        assertEquals(List.of(AiCallOutcome.SUCCESS, AiCallOutcome.SUCCESS),
+                observedAttempts.stream().map(AiAttemptEvent::outcome).toList());
+        assertEquals(1, terminalEvents.size());
+        assertEquals(30L, terminalEvents.get(0).usage().promptTokens());
+        assertEquals(10L, terminalEvents.get(0).usage().completionTokens());
+        assertEquals(40L, terminalEvents.get(0).usage().totalTokens());
+        assertEquals(40L, terminalEvents.get(0).usageTotals().promptTokens());
+        assertEquals(15L, terminalEvents.get(0).usageTotals().completionTokens());
+        assertEquals(55L, terminalEvents.get(0).usageTotals().totalTokens());
+        assertEquals(List.of(
+                AiProxyAttemptEvent.Reason.CONTENT_REPAIR,
+                AiProxyAttemptEvent.Reason.COMPLETED),
+                events.stream().map(AiProxyAttemptEvent::reason).toList());
+    }
+
+    @Test
+    void failedRepairPreservesParentHttp200ObservationAndSpan() {
+        structuredOutput = policy(1);
+        List<AiAttemptEvent> observedAttempts = new ArrayList<>();
+        List<String> spanLog = new ArrayList<>();
+        AiCallObserver observer = new AiCallObserver() {
+            @Override
+            public void record(final AiTerminalEvent event) {
+            }
+
+            @Override
+            public void recordAttempt(final AiAttemptEvent event) {
+                observedAttempts.add(event);
+            }
+        };
+        AiAttemptTracer tracer = (identity, view) -> {
+            String tag = identity.attemptNumber() + ":" + identity.kind();
+            spanLog.add("start:" + tag);
+            return (outcome, httpStatus) -> spanLog.add("finish:" + tag + ":" + outcome + ":" + httpStatus);
+        };
+
+        AiProxyEngine observedEngine = AiProxyEngine.builder(
+                        new AiProxyProtocolFactory(List.of(new OpenAiChat())),
+                        new AiProxyProviderFactory(List.of(new OpenAi())),
+                        protocolRouteResolver(),
+                        transport(index -> index == 1
+                                ? of(200, envelope(MISMATCH_CONTENT, "stop"))
+                                : of(500, "{\"error\":{\"message\":\"boom\"}}")))
+                .retryProperties(new AiProxyRetryProperties(0, 0, Duration.ofSeconds(5)))
+                .observer(observer)
+                .tracer(tracer)
+                .attemptListener(events::add)
+                .build();
+
+        StepVerifier.create(observedEngine.execute(BODY, config(), Optional.empty(), consumeBody()))
+                .expectErrorSatisfies(error -> {
+                    assertTrue(error instanceof AiProxyException);
+                    assertEquals(AiProxyException.Kind.TRANSPORT, ((AiProxyException) error).getKind());
+                })
+                .verify();
+
+        assertEquals(List.of(
+                "start:1:PRIMARY",
+                "finish:1:PRIMARY:SUCCESS:200",
+                "start:2:REPAIR",
+                "finish:2:REPAIR:ERROR:500"), spanLog);
+        assertEquals(List.of(AiAttemptEvent.Kind.PRIMARY, AiAttemptEvent.Kind.REPAIR),
+                observedAttempts.stream().map(AiAttemptEvent::kind).toList());
+        assertEquals(List.of(200, 500),
+                observedAttempts.stream().map(AiAttemptEvent::httpStatus).toList());
+        assertEquals(List.of(AiCallOutcome.SUCCESS, AiCallOutcome.ERROR),
+                observedAttempts.stream().map(AiAttemptEvent::outcome).toList());
+    }
+
+    @Test
+    void convertedResponsesTrafficBypassesChatStructuredOutputValidation() throws Exception {
+        structuredOutput = policy(1);
+        String chatUpstream = "{\"id\":\"chatcmpl-1\",\"object\":\"chat.completion\",\"created\":1,"
+                + "\"model\":\"deepseek-chat\",\"choices\":[{\"index\":0,"
+                + "\"message\":{\"role\":\"assistant\",\"content\":\"{\\\"answer\\\":42}\"},\"finish_reason\":\"stop\"}]}";
+        final AiProxyEngine responsesEngine = AiProxyEngine.builder(
+                        new AiProxyProtocolFactory(List.of(new OpenAiChat(), new OpenAiResponses())),
+                        new AiProxyProviderFactory(List.of(new OpenAiCompatible("DeepSeek"))),
+                        protocolRouteResolver(),
+                        transport(of(200, chatUpstream)))
+                .retryProperties(new AiProxyRetryProperties(0, 0, Duration.ofSeconds(5)))
+                .attemptListener(events::add)
+                .build();
+        AiCommonConfig responsesConfig = new AiCommonConfig();
+        responsesConfig.setProvider("DeepSeek");
+        responsesConfig.setProtocol(OpenAiResponses.NAME);
+        responsesConfig.setBaseUrl("https://deepseek.example");
+        responsesConfig.setApiKey("deepseek-key");
+        responsesConfig.setModel("deepseek-chat");
+        responsesConfig.setStream(false);
+        responsesConfig.setStructuredOutput(structuredOutput);
+
+        StepVerifier.create(responsesEngine.execute(
+                        "{\"model\":\"deepseek-chat\",\"input\":\"give me json\"}",
+                        responsesConfig, Optional.empty(), consumeBody()))
+                .verifyComplete();
+        assertEquals(1, calls.get());
+        JsonNode responsesJson = MAPPER.readTree(String.join("", received));
+        assertTrue(responsesJson.path("output").isArray() && !responsesJson.path("output").isEmpty());
+        assertTrue(events.stream().noneMatch(event -> event.reason().name().startsWith("CONTENT")));
+    }
+
+    @Test
+    void anthropicMessagesTrafficBypassesChatStructuredOutputValidation() {
+        structuredOutput = policy(1);
+        String anthropicUpstream = "{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\","
+                + "\"content\":[{\"type\":\"text\",\"text\":\"{\\\"answer\\\":42}\"}]}";
+        final AiProxyEngine anthropicEngine = AiProxyEngine.builder(
+                        new AiProxyProtocolFactory(List.of(new OpenAiChat(), new AnthropicMessages())),
+                        new AiProxyProviderFactory(List.of(
+                                new OpenAiCompatible("anthropic", OpenAiProviderOptions.anthropicMessages()))),
+                        protocolRouteResolver(),
+                        transport(of(200, anthropicUpstream)))
+                .retryProperties(new AiProxyRetryProperties(0, 0, Duration.ofSeconds(5)))
+                .attemptListener(events::add)
+                .build();
+        AiCommonConfig anthropicConfig = new AiCommonConfig();
+        anthropicConfig.setProvider("anthropic");
+        anthropicConfig.setProtocol(AnthropicMessages.NAME);
+        anthropicConfig.setBaseUrl("https://anthropic.example");
+        anthropicConfig.setApiKey("anthropic-key");
+        anthropicConfig.setModel("claude-fixture");
+        anthropicConfig.setStream(false);
+        anthropicConfig.setStructuredOutput(structuredOutput);
+
+        StepVerifier.create(anthropicEngine.execute(
+                        "{\"model\":\"claude-fixture\",\"max_tokens\":64,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}",
+                        anthropicConfig, Optional.empty(), consumeBody()))
+                .verifyComplete();
+        assertEquals(1, calls.get());
+        assertEquals(anthropicUpstream, String.join("", received));
+        assertTrue(events.stream().noneMatch(event -> event.reason().name().startsWith("CONTENT")));
+    }
+
+    private String envelopeWithUsage(final String content, final int promptTokens,
+                                     final int completionTokens, final int totalTokens) {
+        return "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"" + content.replace("\"", "\\\"")
+                + "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":" + promptTokens
+                + ",\"completion_tokens\":" + completionTokens + ",\"total_tokens\":" + totalTokens + "}}";
     }
 
     private String envelope(final String content, final String finishReason) {

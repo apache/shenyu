@@ -19,9 +19,15 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration;
 
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.dto.convert.rule.AiStructuredOutputConfig;
+import org.apache.shenyu.common.metrics.AiAttemptEvent;
+import org.apache.shenyu.common.metrics.AiCallObserver;
+import org.apache.shenyu.common.metrics.AiCallOutcome;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
+import org.apache.shenyu.common.metrics.AiTerminalEvent;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyTestUtils;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmission;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmissionProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
@@ -34,6 +40,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptEv
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiAttemptExecutor;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiExecutionState;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.failure.AiStatusFailureClassifier;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.observation.AiAttemptTracer;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.planning.AiExchangePlanner;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.planning.AiPreparedExchange;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.structured.AiStructuredOutputSession;
@@ -53,6 +60,7 @@ import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -174,14 +182,97 @@ class AiAttemptOrchestratorTest {
         assertEquals(1, consumed.size());
         assertEquals(List.of(
                 AiProxyAttemptEvent.Reason.CONTENT_REPAIR,
-                AiProxyAttemptEvent.Reason.COMPLETED,
                 AiProxyAttemptEvent.Reason.COMPLETED),
                 events.stream().map(AiProxyAttemptEvent::reason).toList());
         assertEquals(List.of(
                 AiProxyAttemptEvent.Phase.PRIMARY,
-                AiProxyAttemptEvent.Phase.REPAIR,
-                AiProxyAttemptEvent.Phase.PRIMARY),
+                AiProxyAttemptEvent.Phase.REPAIR),
                 events.stream().map(AiProxyAttemptEvent::phase).toList());
+    }
+
+    @Test
+    void testExpiredDeadlineBeforeRepairPreservesParentObservationAndReleasesPermit() {
+        final List<AiProxyAttemptEvent> events = new ArrayList<>();
+        final List<AiAttemptEvent> observedAttempts = new ArrayList<>();
+        final List<String> spanLog = new ArrayList<>();
+        final AtomicInteger calls = new AtomicInteger();
+        AiExchangePlanner planner = planner();
+        AiCommonConfig primaryConfig = openAiConfig("primary-key");
+        primaryConfig.setModel("gpt-4o-mini");
+        final AiPreparedExchange primary = planner.prepare(REQUEST_BODY, primaryConfig);
+
+        AiConcurrencyAdmission admission = singleInflightAdmission();
+        final long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(250);
+        AiAttemptTracer tracer = deadlineExpiringTracer(spanLog, deadlineNanos);
+        AiAttemptOrchestrator orchestrator = orchestrator(planner, request -> {
+            calls.incrementAndGet();
+            return Mono.just(jsonResponse("{\"choices\":[{\"message\":{\"content\":\"not-json\"}}]}"));
+        }, events, 0, tracer, admission);
+
+        AiCallObserver observer = new AiCallObserver() {
+            @Override
+            public void record(final AiTerminalEvent event) {
+            }
+
+            @Override
+            public void recordAttempt(final AiAttemptEvent event) {
+                observedAttempts.add(event);
+            }
+        };
+        AiExecutionState state = executionState(primaryConfig, repairPolicy(), deadlineNanos, new ArrayList<>(), observer);
+
+        StepVerifier.create(orchestrator.execute(state, primary, Optional.empty()))
+                .expectErrorSatisfies(error -> {
+                    assertTrue(error instanceof AiProxyException);
+                    assertEquals(AiProxyException.Kind.TRANSPORT, ((AiProxyException) error).getKind());
+                    assertEquals("AI proxy request deadline exceeded before repair", error.getMessage());
+                })
+                .verify();
+
+        assertEquals(1, calls.get(), "expired deadline must abort before launching the repair attempt");
+        assertEquals(0, admission.inflightOf("model:gpt-4o-mini"));
+        assertEquals(0, admission.waitingOf("model:gpt-4o-mini"));
+        assertEquals(List.of("start:1:PRIMARY", "finish:1:PRIMARY:SUCCESS:200"), spanLog);
+        assertEquals(1, observedAttempts.size());
+        assertEquals(AiAttemptEvent.Kind.PRIMARY, observedAttempts.get(0).kind());
+        assertEquals(AiCallOutcome.SUCCESS, observedAttempts.get(0).outcome());
+        assertEquals(200, observedAttempts.get(0).httpStatus());
+        assertEquals(List.of(AiProxyAttemptEvent.Reason.REQUEST_DEADLINE_EXCEEDED),
+                events.stream().map(AiProxyAttemptEvent::reason).toList());
+        assertEquals(List.of(AiProxyAttemptEvent.Phase.PRIMARY),
+                events.stream().map(AiProxyAttemptEvent::phase).toList());
+    }
+
+    private static AiStructuredOutputPolicy repairPolicy() {
+        AiStructuredOutputConfig structuredConfig = new AiStructuredOutputConfig();
+        structuredConfig.setSchema("{\"type\":\"object\",\"properties\":{\"ok\":{\"type\":\"boolean\"}},\"required\":[\"ok\"]}");
+        structuredConfig.setRepairEnabled(true);
+        structuredConfig.setRepairPrompt("Return valid JSON matching schema");
+        structuredConfig.setRepairMaxAttempts(1);
+        return AiStructuredOutputPolicy.of(structuredConfig);
+    }
+
+    private static AiConcurrencyAdmission singleInflightAdmission() {
+        AiConcurrencyAdmissionProperties admissionProps = new AiConcurrencyAdmissionProperties();
+        admissionProps.setEnabled(true);
+        admissionProps.setModelMaxInflight(1);
+        admissionProps.setModelMaxWaiting(0);
+        admissionProps.setMaxWaitMillis(100L);
+        return new AiConcurrencyAdmission(admissionProps);
+    }
+
+    private static AiAttemptTracer deadlineExpiringTracer(final List<String> spanLog, final long deadlineNanos) {
+        return (identity, view) -> {
+            String tag = identity.attemptNumber() + ":" + identity.kind();
+            spanLog.add("start:" + tag);
+            return (outcome, httpStatus) -> {
+                spanLog.add("finish:" + tag + ":" + outcome + ":" + httpStatus);
+                // After the parent attempt's timeout operator has already completed, wait past the
+                // shared deadline before startRepair runs so the pre-repair deadline check fires deterministically.
+                await().pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(2))
+                        .until(() -> System.nanoTime() > deadlineNanos);
+            };
+        };
     }
 
     private static AiExchangePlanner planner() {
@@ -195,6 +286,15 @@ class AiAttemptOrchestratorTest {
                                                       final AiProxyTransport transport,
                                                       final List<AiProxyAttemptEvent> events,
                                                       final int maxRetries) {
+        return orchestrator(planner, transport, events, maxRetries, AiAttemptTracer.noop(), null);
+    }
+
+    private static AiAttemptOrchestrator orchestrator(final AiExchangePlanner planner,
+                                                      final AiProxyTransport transport,
+                                                      final List<AiProxyAttemptEvent> events,
+                                                      final int maxRetries,
+                                                      final AiAttemptTracer tracer,
+                                                      final AiConcurrencyAdmission admission) {
         AiProxyRetryProperties retryProps = new AiProxyRetryProperties(
                 maxRetries, 0, Duration.ZERO, Duration.ofMillis(5), 0d, Duration.ofSeconds(5), Duration.ofSeconds(10));
         AiRetrySettings retrySettings = new AiRetrySettings(retryProps);
@@ -202,7 +302,8 @@ class AiAttemptOrchestratorTest {
         AiStatusFailureClassifier classifier = new AiStatusFailureClassifier(
                 retryProps.getCredentialFailureFallback(), new AiProxyProtocolFactory(List.of(new OpenAiChat())));
         AiStatusOutcomeResolver statusResolver = new AiStatusOutcomeResolver(retrySettings, classifier, emitter);
-        return new AiAttemptOrchestrator(planner, new AiAttemptExecutor(transport), retrySettings, emitter, statusResolver);
+        return new AiAttemptOrchestrator(
+                planner, new AiAttemptExecutor(transport, tracer, admission), retrySettings, emitter, statusResolver);
     }
 
     private static AiCommonConfig openAiConfig(final String apiKey) {
@@ -218,7 +319,15 @@ class AiAttemptOrchestratorTest {
                                                    final AiStructuredOutputPolicy policy,
                                                    final long deadlineNanos,
                                                    final List<String> consumedBodies) {
-        AiRequestObservation observation = new AiRequestObservation(null,
+        return executionState(config, policy, deadlineNanos, consumedBodies, null);
+    }
+
+    private static AiExecutionState executionState(final AiCommonConfig config,
+                                                   final AiStructuredOutputPolicy policy,
+                                                   final long deadlineNanos,
+                                                   final List<String> consumedBodies,
+                                                   final AiCallObserver observer) {
+        AiRequestObservation observation = new AiRequestObservation(observer,
                 new AgentRequestContext("req-1", "llm", "sel-1", "rule-1"));
         AiExecutionState.RequestExecution req = new AiExecutionState.RequestExecution(
                 new AiExecutionState.RequestPayload(REQUEST_BODY),

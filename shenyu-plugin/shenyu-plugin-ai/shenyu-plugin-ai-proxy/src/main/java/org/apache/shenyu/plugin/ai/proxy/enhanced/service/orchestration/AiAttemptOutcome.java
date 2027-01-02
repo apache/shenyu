@@ -55,6 +55,20 @@ public sealed interface AiAttemptOutcome {
     }
 
     /**
+     * Structured-output regeneration requested after the current attempt's response was validated.
+     * Returning this outcome exits the current attempt boundary (observation, trace span, and
+     * model concurrency permit) before the repair attempt starts.
+     *
+     * @param requestBody complete repair request body
+     */
+    record Repair(String requestBody) implements AiAttemptOutcome {
+
+        public Repair {
+            Objects.requireNonNull(requestBody, "requestBody must not be null");
+        }
+    }
+
+    /**
      * Next orchestration action after one attempt.
      */
     enum Decision {
