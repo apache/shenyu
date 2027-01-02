@@ -89,7 +89,7 @@ public final class MetaDataCache {
         negativeCacheDirty = true;
         final String path = data.getPath();
         clean(path);
-        if (!path.contains("*")) {
+        if (!path.contains("*") && Boolean.TRUE.equals(data.getEnabled())) {
             // only in this condition, we need to init cache
             initCache(path, data, path);
         }
@@ -182,7 +182,7 @@ public final class MetaDataCache {
 
     private MetaData matchCandidates(final List<MetaData> candidates, final String path) {
         return candidates.stream()
-                .filter(data -> data.getEnabled() && PathMatchUtils.match(data.getPath(), path))
+                .filter(data -> Boolean.TRUE.equals(data.getEnabled()) && PathMatchUtils.match(data.getPath(), path))
                 .min((left, right) -> PathMatchUtils.compare(left.getPath(), right.getPath(), path))
                 .orElse(null);
     }

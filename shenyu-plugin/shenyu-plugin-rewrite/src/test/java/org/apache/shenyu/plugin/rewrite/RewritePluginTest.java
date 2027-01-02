@@ -44,6 +44,7 @@ import java.time.Duration;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -119,6 +120,37 @@ public final class RewritePluginTest {
         final ShenyuContext context = (ShenyuContext) rewriteExchange.getAttributes().get(Constants.CONTEXT);
         assertEquals("dubbo", context.getRpcType(), "metadata lookup must use the bare rewritten path when no context path exists");
         MetaDataCache.getInstance().clean();
+    }
+
+    @Test
+    public void shouldUseEnabledWildcardMetaDataWhenExactRewriteTargetIsDisabled() {
+        final RuleData rule = new RuleData();
+        rule.setId("disabled-rewrite-target");
+        rule.setHandle("{\"regex\":\"^/shenyu/test$\",\"replace\":\"/rewrite-target/orders\",\"rewriteMetaData\":true}");
+        final RewritePluginDataHandler handler = new RewritePluginDataHandler();
+        final MetaDataCache cache = MetaDataCache.getInstance();
+        final String targetPath = "/rewrite-target/orders";
+        final MetaData wildcard = MetaData.builder().id("rewrite-wildcard").path("/rewrite-target/**").rpcType("dubbo").enabled(true).build();
+        final MetaData exact = MetaData.builder().id("rewrite-exact").path(targetPath).rpcType("grpc").enabled(true).build();
+        final MetaData disabled = MetaData.builder().id(exact.getId()).path(targetPath).rpcType(exact.getRpcType()).enabled(false).build();
+
+        try {
+            handler.handlerRule(rule);
+            cache.cache(wildcard);
+            cache.cache(exact);
+            cache.cache(disabled);
+            when(chain.execute(exchange)).thenReturn(Mono.empty());
+
+            StepVerifier.create(rewritePlugin.doExecute(exchange, chain, new SelectorData(), rule)).verifyComplete();
+
+            final ShenyuContext context = exchange.getRequiredAttribute(Constants.CONTEXT);
+            assertEquals(wildcard.getRpcType(), context.getRpcType());
+            assertSame(wildcard, exchange.getAttribute(Constants.META_DATA));
+        } finally {
+            handler.removeRule(rule);
+            cache.remove(exact);
+            cache.remove(wildcard);
+        }
     }
 
     @Test
