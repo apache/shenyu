@@ -35,6 +35,7 @@ import org.apache.shenyu.admin.utils.ShenyuResultMessage;
 import org.apache.shenyu.common.constant.AdminConstants;
 import org.apache.shenyu.common.dto.MetaData;
 import org.apache.shenyu.common.enums.ConfigGroupEnum;
+import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.register.common.dto.MetaDataRegisterDTO;
 import org.apache.shiro.authz.UnauthorizedException;
 import org.apache.shiro.subject.Subject;
@@ -54,6 +55,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -150,10 +152,11 @@ public final class MetaDataServiceTest {
      */
     @Test
     public void testSaveOrUpdateMetaDataKeepsExistingEnabledStatus() {
-        MetaDataDO exist = MetaDataDO.builder().id("1").enabled(false).namespaceId(SYS_DEFAULT_NAMESPACE_ID).build();
         MetaDataRegisterDTO registerDTO = new MetaDataRegisterDTO();
         registerDTO.setPath("/svc/m1");
         registerDTO.setEnabled(true);
+        when(metaDataMapper.update(any())).thenReturn(1);
+        MetaDataDO exist = MetaDataDO.builder().id("1").enabled(false).namespaceId(SYS_DEFAULT_NAMESPACE_ID).build();
 
         metaDataService.saveOrUpdateMetaData(exist, registerDTO);
 
@@ -225,6 +228,254 @@ public final class MetaDataServiceTest {
         assertNotNull(deleteEvent, "a DELETE event for the old path must be published");
         final MetaData removed = (MetaData) deleteEvent.getSource().get(0);
         org.junit.jupiter.api.Assertions.assertEquals("/a/x", removed.getPath(), "the DELETE must carry the old path");
+    }
+
+    /**
+     * Changing RPC type on the same path must publish DELETE for the old record before UPDATE.
+     */
+    @Test
+    public void testRpcTypeChangeWithSamePathPublishesDeleteBeforeUpdate() {
+        MetaDataDTO dto = new MetaDataDTO();
+        dto.setId("id1");
+        dto.setAppName("order-app");
+        dto.setPath("/order/find");
+        dto.setRpcType("grpc");
+        dto.setServiceName("com.example.GrpcOrderService");
+        dto.setMethodName("findGrpc");
+        dto.setRpcExt("{\"timeout\":5000}");
+        dto.setEnabled(true);
+        dto.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        MetaDataDO before = MetaDataDO.builder()
+                .id("id1")
+                .appName("order-app")
+                .path("/order/find")
+                .rpcType("dubbo")
+                .serviceName("com.example.DubboOrderService")
+                .methodName("find")
+                .parameterTypes("java.lang.String")
+                .rpcExt("{\"loadbalance\":\"random\"}")
+                .enabled(true)
+                .namespaceId(SYS_DEFAULT_NAMESPACE_ID)
+                .build();
+        when(metaDataMapper.pathExistedExclude("/order/find", SYS_DEFAULT_NAMESPACE_ID, Collections.singletonList("id1")))
+                .thenReturn(null);
+        when(metaDataMapper.selectById("id1")).thenReturn(before);
+        when(metaDataMapper.update(any())).thenReturn(1);
+
+        metaDataService.createOrUpdate(dto);
+
+        ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher, times(2)).publishEvent(eventCaptor.capture());
+        List<DataChangedEvent> events = eventCaptor.getAllValues();
+        DataChangedEvent deleteEvent = events.get(0);
+        Assertions.assertEquals(ConfigGroupEnum.META_DATA, deleteEvent.getGroupKey());
+        Assertions.assertEquals(DataEventTypeEnum.DELETE, ReflectionTestUtils.invokeMethod(deleteEvent, "getEventType"));
+        Assertions.assertEquals(1, deleteEvent.getSource().size());
+        MetaData removed = (MetaData) deleteEvent.getSource().get(0);
+        Assertions.assertEquals("id1", removed.getId());
+        Assertions.assertEquals("/order/find", removed.getPath());
+        Assertions.assertEquals("dubbo", removed.getRpcType());
+        Assertions.assertEquals("com.example.DubboOrderService", removed.getServiceName());
+        Assertions.assertEquals("find", removed.getMethodName());
+        Assertions.assertEquals(SYS_DEFAULT_NAMESPACE_ID, removed.getNamespaceId());
+
+        DataChangedEvent updateEvent = events.get(1);
+        Assertions.assertEquals(ConfigGroupEnum.META_DATA, updateEvent.getGroupKey());
+        Assertions.assertEquals(DataEventTypeEnum.UPDATE, ReflectionTestUtils.invokeMethod(updateEvent, "getEventType"));
+        Assertions.assertEquals(1, updateEvent.getSource().size());
+        MetaData updated = (MetaData) updateEvent.getSource().get(0);
+        Assertions.assertEquals("id1", updated.getId());
+        Assertions.assertEquals("/order/find", updated.getPath());
+        Assertions.assertEquals("grpc", updated.getRpcType());
+        Assertions.assertEquals("com.example.GrpcOrderService", updated.getServiceName());
+        Assertions.assertEquals("findGrpc", updated.getMethodName());
+    }
+
+    /**
+     * Changing both path and RPC type must publish DELETE built from the before record before UPDATE.
+     */
+    @Test
+    public void testPathAndRpcTypeChangePublishesBeforeRecordDeleteBeforeUpdate() {
+        MetaDataDTO dto = new MetaDataDTO();
+        dto.setId("id1");
+        dto.setPath("/order/v2");
+        dto.setRpcType("grpc");
+        dto.setServiceName("com.example.GrpcOrderService");
+        dto.setMethodName("findV2");
+        dto.setEnabled(true);
+        dto.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        MetaDataDO before = MetaDataDO.builder()
+                .id("id1")
+                .path("/order/v1")
+                .rpcType("dubbo")
+                .serviceName("com.example.DubboOrderService")
+                .methodName("findV1")
+                .enabled(true)
+                .namespaceId(SYS_DEFAULT_NAMESPACE_ID)
+                .build();
+        when(metaDataMapper.pathExistedExclude("/order/v2", SYS_DEFAULT_NAMESPACE_ID, Collections.singletonList("id1")))
+                .thenReturn(null);
+        when(metaDataMapper.selectById("id1")).thenReturn(before);
+        when(metaDataMapper.update(any())).thenReturn(1);
+
+        metaDataService.createOrUpdate(dto);
+
+        ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher, times(2)).publishEvent(eventCaptor.capture());
+        List<DataChangedEvent> events = eventCaptor.getAllValues();
+        DataChangedEvent deleteEvent = events.get(0);
+        Assertions.assertEquals(DataEventTypeEnum.DELETE, ReflectionTestUtils.invokeMethod(deleteEvent, "getEventType"));
+        MetaData removed = (MetaData) deleteEvent.getSource().get(0);
+        Assertions.assertEquals("/order/v1", removed.getPath());
+        Assertions.assertEquals("dubbo", removed.getRpcType());
+        Assertions.assertEquals("com.example.DubboOrderService", removed.getServiceName());
+        Assertions.assertEquals("findV1", removed.getMethodName());
+
+        DataChangedEvent updateEvent = events.get(1);
+        Assertions.assertEquals(DataEventTypeEnum.UPDATE, ReflectionTestUtils.invokeMethod(updateEvent, "getEventType"));
+        MetaData updated = (MetaData) updateEvent.getSource().get(0);
+        Assertions.assertEquals("/order/v2", updated.getPath());
+        Assertions.assertEquals("grpc", updated.getRpcType());
+        Assertions.assertEquals("com.example.GrpcOrderService", updated.getServiceName());
+        Assertions.assertEquals("findV2", updated.getMethodName());
+    }
+
+    /**
+     * Updating only pathDesc and enabled must publish only UPDATE without DELETE and preserve enabled.
+     */
+    @Test
+    public void testUpdateChangingOnlyPathDescAndEnabledPublishesOnlyUpdate() {
+        MetaDataDTO dto = new MetaDataDTO();
+        dto.setId("id1");
+        dto.setPath("/order/find");
+        dto.setPathDesc("new");
+        dto.setRpcType("dubbo");
+        dto.setServiceName("svc");
+        dto.setMethodName("find");
+        dto.setEnabled(false);
+        dto.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        MetaDataDO before = MetaDataDO.builder()
+                .id("id1")
+                .path("/order/find")
+                .pathDesc("old")
+                .rpcType("dubbo")
+                .serviceName("svc")
+                .methodName("find")
+                .enabled(true)
+                .namespaceId(SYS_DEFAULT_NAMESPACE_ID)
+                .build();
+        when(metaDataMapper.pathExistedExclude("/order/find", SYS_DEFAULT_NAMESPACE_ID, Collections.singletonList("id1")))
+                .thenReturn(null);
+        when(metaDataMapper.selectById("id1")).thenReturn(before);
+        when(metaDataMapper.update(any())).thenReturn(1);
+
+        metaDataService.createOrUpdate(dto);
+
+        ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher, times(1)).publishEvent(eventCaptor.capture());
+        DataChangedEvent updateEvent = eventCaptor.getValue();
+        Assertions.assertEquals(DataEventTypeEnum.UPDATE, ReflectionTestUtils.invokeMethod(updateEvent, "getEventType"));
+        MetaData updated = (MetaData) updateEvent.getSource().get(0);
+        Assertions.assertEquals("dubbo", updated.getRpcType());
+        Assertions.assertTrue(updated.getEnabled());
+    }
+
+    /**
+     * Changing RPC type and path must not publish events when the DB update returns zero rows.
+     */
+    @Test
+    public void testRpcTypeAndPathChangeDoesNotPublishWhenUpdateReturnsZero() {
+        MetaDataDTO dto = new MetaDataDTO();
+        dto.setId("id1");
+        dto.setPath("/order/v2");
+        dto.setRpcType("grpc");
+        dto.setEnabled(true);
+        dto.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        MetaDataDO before = MetaDataDO.builder()
+                .id("id1")
+                .path("/order/v1")
+                .rpcType("dubbo")
+                .enabled(true)
+                .namespaceId(SYS_DEFAULT_NAMESPACE_ID)
+                .build();
+        when(metaDataMapper.pathExistedExclude("/order/v2", SYS_DEFAULT_NAMESPACE_ID, Collections.singletonList("id1")))
+                .thenReturn(null);
+        when(metaDataMapper.selectById("id1")).thenReturn(before);
+        when(metaDataMapper.update(any())).thenReturn(0);
+
+        metaDataService.createOrUpdate(dto);
+
+        verifyNoInteractions(eventPublisher, publisher);
+    }
+
+    /**
+     * Client re-registration changing RPC type must publish DELETE for the old record before UPDATE.
+     */
+    @Test
+    public void testSaveOrUpdateMetaDataRpcTypeChangePublishesDeleteBeforeUpdate() {
+        MetaDataRegisterDTO registerDTO = new MetaDataRegisterDTO();
+        registerDTO.setPath("/svc/m1");
+        registerDTO.setRpcType("grpc");
+        registerDTO.setServiceName("NewSvc");
+        registerDTO.setMethodName("m1");
+        registerDTO.setEnabled(true);
+        registerDTO.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        MetaDataDO exist = MetaDataDO.builder()
+                .id("1")
+                .path("/svc/m1")
+                .rpcType("dubbo")
+                .serviceName("OldSvc")
+                .methodName("m1")
+                .enabled(false)
+                .namespaceId(SYS_DEFAULT_NAMESPACE_ID)
+                .build();
+        when(metaDataMapper.update(any())).thenReturn(1);
+
+        metaDataService.saveOrUpdateMetaData(exist, registerDTO);
+
+        ArgumentCaptor<DataChangedEvent> eventCaptor = ArgumentCaptor.forClass(DataChangedEvent.class);
+        verify(eventPublisher, times(2)).publishEvent(eventCaptor.capture());
+        List<DataChangedEvent> events = eventCaptor.getAllValues();
+        DataChangedEvent deleteEvent = events.get(0);
+        Assertions.assertEquals(DataEventTypeEnum.DELETE, ReflectionTestUtils.invokeMethod(deleteEvent, "getEventType"));
+        MetaData removed = (MetaData) deleteEvent.getSource().get(0);
+        Assertions.assertEquals("dubbo", removed.getRpcType());
+        Assertions.assertEquals("OldSvc", removed.getServiceName());
+
+        DataChangedEvent updateEvent = events.get(1);
+        Assertions.assertEquals(DataEventTypeEnum.UPDATE, ReflectionTestUtils.invokeMethod(updateEvent, "getEventType"));
+        MetaData updated = (MetaData) updateEvent.getSource().get(0);
+        Assertions.assertEquals("grpc", updated.getRpcType());
+        Assertions.assertEquals("NewSvc", updated.getServiceName());
+        Assertions.assertFalse(updated.getEnabled());
+    }
+
+    /**
+     * Client re-registration must not publish events when the DB update returns zero rows.
+     */
+    @Test
+    public void testSaveOrUpdateMetaDataDoesNotPublishWhenUpdateReturnsZero() {
+        MetaDataRegisterDTO registerDTO = new MetaDataRegisterDTO();
+        registerDTO.setPath("/svc/m1");
+        registerDTO.setRpcType("grpc");
+        registerDTO.setServiceName("NewSvc");
+        registerDTO.setMethodName("m1");
+        registerDTO.setEnabled(true);
+        registerDTO.setNamespaceId(SYS_DEFAULT_NAMESPACE_ID);
+        when(metaDataMapper.update(any())).thenReturn(0);
+        MetaDataDO exist = MetaDataDO.builder()
+                .id("1")
+                .path("/svc/m1")
+                .rpcType("dubbo")
+                .serviceName("OldSvc")
+                .methodName("m1")
+                .enabled(true)
+                .namespaceId(SYS_DEFAULT_NAMESPACE_ID)
+                .build();
+
+        metaDataService.saveOrUpdateMetaData(exist, registerDTO);
+
+        verifyNoInteractions(eventPublisher, publisher);
     }
 
     /**

@@ -63,6 +63,7 @@ public class CommonMetaDataSubscriber implements MetaDataSubscriber {
 
     @Override
     public void onSubscribe(final MetaData metaData) {
+        retirePreviousRpcType(metaData);
         remember(metaData);
         handlerOf(metaData).ifPresentOrElse(handler -> {
             LOG.info("subscribe metaData: {}", JsonUtils.toJson(metaData));
@@ -158,14 +159,53 @@ public class CommonMetaDataSubscriber implements MetaDataSubscriber {
     }
 
     /**
-     * Whether two records are the same subscription, which is the same id and the same path.
+     * Retire any previously subscribed record under the same id or path whose RPC type differs from the incoming
+     * subscription. When a transport delivers only the replacement update (for example after event coalescing or a
+     * reconnect refresh), the new handler never sees the old protocol's registration.
+     *
+     * @param metaData the incoming subscription
+     */
+    private void retirePreviousRpcType(final MetaData metaData) {
+        if (StringUtils.isBlank(metaData.getRpcType())) {
+            return;
+        }
+        MetaData previousById = StringUtils.isBlank(metaData.getId()) ? null : subscribedById.get(metaData.getId());
+        MetaData previousByPath = StringUtils.isBlank(metaData.getPath()) ? null : subscribedByPath.get(metaData.getPath());
+        if (hasDifferentRpcType(previousById, metaData)) {
+            retire(previousById);
+        }
+        if (previousByPath != previousById && hasDifferentRpcType(previousByPath, metaData)) {
+            retire(previousByPath);
+        }
+    }
+
+    private void retire(final MetaData previous) {
+        if (ownsPath(previous)) {
+            handlerOf(previous).ifPresent(handler -> {
+                LOG.info("retire previous metaData before RPC type change: {}", JsonUtils.toJson(previous));
+                handler.remove(previous);
+            });
+        }
+        forget(previous);
+    }
+
+    private static boolean hasDifferentRpcType(final MetaData previous, final MetaData current) {
+        return Objects.nonNull(previous)
+                && StringUtils.isNotBlank(previous.getRpcType())
+                && !Objects.equals(previous.getRpcType(), current.getRpcType());
+    }
+
+    /**
+     * Whether two records are the same subscription, which is the same id, the same path, and the same RPC type.
      *
      * @param first the first record
      * @param second the second record
-     * @return true when both records have the same id and the same path
+     * @return true when both records have the same id, the same path, and the same RPC type
      */
     private static boolean isSameRecord(final MetaData first, final MetaData second) {
-        return Objects.equals(first.getId(), second.getId()) && Objects.equals(first.getPath(), second.getPath());
+        return Objects.equals(first.getId(), second.getId())
+                && Objects.equals(first.getPath(), second.getPath())
+                && Objects.equals(first.getRpcType(), second.getRpcType());
     }
 
     @Override
