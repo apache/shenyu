@@ -18,7 +18,7 @@
 package org.apache.shenyu.web.handler;
 
 import org.apache.shenyu.common.exception.StreamIdleTimeoutException;
-import org.apache.shenyu.plugin.api.result.ShenyuResultWrap;
+import org.apache.shenyu.plugin.api.failure.GatewayFailure;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
 import org.apache.shenyu.plugin.base.alert.AlarmSender;
@@ -40,6 +40,8 @@ import reactor.core.publisher.Mono;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.TimeoutException;
 
 /**
  * GlobalErrorHandler.
@@ -58,31 +60,14 @@ public class GlobalErrorHandler implements ErrorWebExceptionHandler {
     @Override
     @NonNull
     public Mono<Void> handle(@NonNull final ServerWebExchange exchange, @NonNull final Throwable throwable) {
-        if (exchange.getResponse().isCommitted()
-                && (throwable instanceof StreamIdleTimeoutException || LocalPoolRejectionException.isLocalRejection(throwable))) {
-            return Mono.error(throwable);
-        }
+        final GatewayFailure facts = WebFluxResultUtils.failure(exchange, classify(throwable), GatewayFailure.Stage.GLOBAL_HANDLER, null);
         if (!LocalPoolRejectionException.isLocalRejection(throwable)) {
             LOG.error("handle error: {} formatError:{} throwable:", exchange.getLogPrefix(), formatError(throwable, exchange.getRequest()), throwable);
         }
-        boolean deadlineError = Objects.nonNull(exchange.getAttribute(HttpRouteDeadline.REQUEST))
-                || throwable instanceof SharedHttpRequestDeadline.Expired || throwable.getCause() instanceof StreamIdleTimeoutException;
-        if (deadlineError && throwable instanceof ResponseStatusException status
-                && HttpStatus.GATEWAY_TIMEOUT.equals(status.getStatusCode())) {
-            if (exchange.getResponse().isCommitted()) {
-                return Mono.error(throwable);
-            }
-            // A timeout can follow upstream headers. They describe a different body from the error response.
-            exchange.getResponse().getHeaders().remove(HttpHeaders.CONTENT_ENCODING);
-            exchange.getResponse().getHeaders().remove(HttpHeaders.CONTENT_TYPE);
-            exchange.getResponse().getHeaders().remove(HttpHeaders.CONTENT_LENGTH);
-        }
         HttpStatusCode httpStatusCode;
-        Object errorResult;
         String errorMsg = "";
         if (throwable instanceof IllegalArgumentException) {
             httpStatusCode = HttpStatus.BAD_REQUEST;
-            errorResult = ShenyuResultWrap.error(exchange, httpStatusCode.value(), throwable.getMessage(), null);
             errorMsg = throwable.getMessage();
         } else if (throwable instanceof ResponseStatusException) {
             ResponseStatusException responseStatusException = (ResponseStatusException) throwable;
@@ -92,21 +77,59 @@ public class GlobalErrorHandler implements ErrorWebExceptionHandler {
                 HttpStatus httpStatus = HttpStatus.resolve(httpStatusCode.value());
                 errMsg = Objects.isNull(httpStatus) ? httpStatusCode.toString() : httpStatus.getReasonPhrase();
             }
-            errorResult = ShenyuResultWrap.error(exchange, httpStatusCode.value(), errMsg, null);
             errorMsg = errMsg;
         } else {
             HttpStatus httpStatus = LocalPoolRejectionException.isLocalRejection(throwable)
                     ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.INTERNAL_SERVER_ERROR;
             httpStatusCode = httpStatus;
-            errorResult = ShenyuResultWrap.error(exchange, httpStatusCode.value(), httpStatus.getReasonPhrase(), null);
             errorMsg = httpStatus.getReasonPhrase();
         }
-        exchange.getResponse().setStatusCode(httpStatusCode);
         Map<String, String> labels = new HashMap<>(8);
         labels.put("global", "error");
         labels.put("component", "gateway");
         AlarmSender.alarmMediumCritical("ShenYu-Gateway-Global-Error", errorMsg, labels);
-        return WebFluxResultUtils.result(exchange, errorResult);
+        if (exchange.getResponse().isCommitted()
+                && (throwable instanceof StreamIdleTimeoutException || LocalPoolRejectionException.isLocalRejection(throwable))) {
+            return Mono.error(throwable);
+        }
+        if (facts.reason() == GatewayFailure.Reason.CANCELLATION || facts.output() == GatewayFailure.Output.STARTED_OR_COMMITTED) {
+            return WebFluxResultUtils.failureResult(exchange, facts, null, 500, "Internal Server Error", throwable);
+        }
+        if (throwable instanceof ResponseStatusException status
+                && (Objects.nonNull(exchange.getAttribute(HttpRouteDeadline.REQUEST))
+                || throwable instanceof SharedHttpRequestDeadline.Expired
+                || status.getCause() instanceof StreamIdleTimeoutException)
+                && HttpStatus.GATEWAY_TIMEOUT.equals(status.getStatusCode())) {
+            // A timeout can follow upstream headers. They describe a different body from the error response.
+            exchange.getResponse().getHeaders().remove(HttpHeaders.CONTENT_ENCODING);
+            exchange.getResponse().getHeaders().remove(HttpHeaders.CONTENT_TYPE);
+            exchange.getResponse().getHeaders().remove(HttpHeaders.CONTENT_LENGTH);
+        }
+        return WebFluxResultUtils.failureResult(exchange, facts, httpStatusCode, httpStatusCode.value(), errorMsg, throwable);
+    }
+
+    private GatewayFailure.Reason classify(final Throwable error) {
+        Throwable current = error;
+        for (int depth = 0; depth < 16 && Objects.nonNull(current); depth++) {
+            if (current instanceof CancellationException) {
+                return GatewayFailure.Reason.CANCELLATION;
+            }
+            if (current instanceof TimeoutException) {
+                return GatewayFailure.Reason.DEADLINE;
+            }
+            current = current.getCause();
+        }
+        if (error instanceof ResponseStatusException status) {
+            return switch (status.getStatusCode().value()) {
+                case 401 -> GatewayFailure.Reason.AUTHENTICATION;
+                case 403 -> GatewayFailure.Reason.AUTHORIZATION;
+                case 429 -> GatewayFailure.Reason.RESOURCE_LIMIT;
+                case 504 -> GatewayFailure.Reason.DEADLINE;
+                case 502, 503 -> GatewayFailure.Reason.UPSTREAM;
+                default -> GatewayFailure.Reason.UNKNOWN;
+            };
+        }
+        return error instanceof IllegalArgumentException ? GatewayFailure.Reason.INVALID_REQUEST : GatewayFailure.Reason.UNKNOWN;
     }
 
     /**
