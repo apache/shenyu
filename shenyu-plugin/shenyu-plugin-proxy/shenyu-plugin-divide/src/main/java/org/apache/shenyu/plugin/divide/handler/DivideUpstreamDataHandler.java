@@ -49,6 +49,8 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
 
     private final UpstreamCircuitBreaker circuitBreaker;
 
+    private final DivideStreamRetirement streamRetirement;
+
     public DivideUpstreamDataHandler() {
         this(null);
     }
@@ -76,9 +78,23 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
      */
     public DivideUpstreamDataHandler(final DivideEligibilityEvidence evidence, final DivideProfileRoutes profileRoutes,
                                      final UpstreamCircuitBreaker circuitBreaker) {
+        this(evidence, profileRoutes, circuitBreaker, null);
+    }
+
+    /**
+     * Apply discovery updates to the namespace profile, gateway breaker, and optional stream retirement policy.
+     *
+     * @param evidence optional diagnostic store
+     * @param profileRoutes namespace profile policy
+     * @param circuitBreaker the gateway's upstream circuit breaker
+     * @param streamRetirement optional stream retirement coordinator
+     */
+    public DivideUpstreamDataHandler(final DivideEligibilityEvidence evidence, final DivideProfileRoutes profileRoutes,
+                                     final UpstreamCircuitBreaker circuitBreaker, final DivideStreamRetirement streamRetirement) {
         this.evidence = evidence;
         this.profileRoutes = Objects.requireNonNull(profileRoutes);
         this.circuitBreaker = Objects.requireNonNull(circuitBreaker);
+        this.streamRetirement = streamRetirement;
     }
 
     @Override
@@ -92,7 +108,13 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
         String namespace = discoverySyncData.getNamespaceId();
         boolean scoped = Objects.isNull(discoverySyncData.getUpstreamDataList()) || discoverySyncData.getUpstreamDataList().stream()
                 .allMatch(member -> Objects.isNull(member.getNamespaceId()) || member.getNamespaceId().equals(namespace));
-        profileRoutes.applyDiscovery(selector, scoped ? namespace : null, () -> applyMembership(namespace, selector, endpoints));
+        String scopeNamespace = scoped ? namespace : null;
+        Runnable apply = () -> profileRoutes.applyDiscovery(selector, scopeNamespace, () -> applyMembership(namespace, selector, endpoints));
+        if (Objects.isNull(streamRetirement)) {
+            apply.run();
+        } else {
+            streamRetirement.upstreamsUpdated(scopeNamespace, selector, endpoints, apply);
+        }
         afterSubmitUpstreamData(selector);
     }
 
@@ -156,13 +178,18 @@ public class DivideUpstreamDataHandler extends AbstractDiscoveryUpstreamDataHand
 
     @Override
     protected void removeUpstreamData(final String selectorId) {
-        profileRoutes.applyDiscovery(selectorId, null, () -> {
+        Runnable clear = () -> profileRoutes.applyDiscovery(selectorId, null, () -> {
             if (Objects.isNull(evidence)) {
                 clearUpstreams(selectorId);
             } else {
                 evidence.apply(null, selectorId, List.of(), () -> clearUpstreams(selectorId));
             }
         });
+        if (Objects.isNull(streamRetirement)) {
+            clear.run();
+        } else {
+            streamRetirement.upstreamsRemoved(selectorId, clear);
+        }
     }
 
     private void clearUpstreams(final String selectorId) {

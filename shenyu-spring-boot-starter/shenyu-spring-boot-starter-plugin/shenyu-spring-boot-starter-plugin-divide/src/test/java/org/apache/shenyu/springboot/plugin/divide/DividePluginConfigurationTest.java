@@ -27,6 +27,7 @@ import org.apache.shenyu.plugin.base.handler.MetaDataHandler;
 import org.apache.shenyu.plugin.base.handler.PluginDataHandler;
 import org.apache.shenyu.plugin.divide.canary.CanaryDecisionService;
 import org.apache.shenyu.plugin.divide.canary.DefaultCanaryDecisionService;
+import org.apache.shenyu.plugin.divide.handler.DivideStreamRetirement;
 import org.apache.shenyu.plugin.divide.handler.DivideUpstreamDataHandler;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -222,5 +223,40 @@ public class DividePluginConfigurationTest {
                 assertNotNull(decorator);
             }
         );
+    }
+
+    @Test
+    void testDivideStreamRetirementDisabledByDefault() {
+        applicationContextRunner.run(context -> assertThat(context).doesNotHaveBean(DivideStreamRetirement.class));
+    }
+
+    @Test
+    void testDivideStreamRetirementEnabledWithCustomProperties() {
+        applicationContextRunner.withPropertyValues(
+                "shenyu.plugins.divide.stream-retirement.enabled=true",
+                "shenyu.plugins.divide.stream-retirement.grace=5s",
+                "shenyu.plugins.divide.stream-retirement.max-sessions=16"
+        ).run(context -> {
+            DivideStreamRetirement retirement = context.getBean(DivideStreamRetirement.class);
+            assertThat(retirement).isNotNull();
+            assertThat(retirement.size()).isZero();
+            assertThat(retirement.snapshot().retiring()).isZero();
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "grace=",
+        "grace=-1s",
+        "grace=invalid",
+        "grace=PT9223372036854776S",
+        "max-sessions=0",
+        "max-sessions=-1"
+    })
+    void testRejectInvalidStreamRetirementProperties(final String property) {
+        applicationContextRunner.withPropertyValues(
+                "shenyu.plugins.divide.stream-retirement.enabled=true",
+                "shenyu.plugins.divide.stream-retirement." + property
+        ).run(context -> assertThat(context.getStartupFailure()).isNotNull());
     }
 }

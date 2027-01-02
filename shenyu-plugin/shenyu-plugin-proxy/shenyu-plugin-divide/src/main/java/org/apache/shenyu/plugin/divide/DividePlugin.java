@@ -56,6 +56,7 @@ import org.apache.shenyu.plugin.divide.canary.CanaryDecision;
 import org.apache.shenyu.plugin.divide.canary.CanaryDecisionService;
 import org.apache.shenyu.plugin.divide.canary.DefaultCanaryDecisionService;
 import org.apache.shenyu.plugin.divide.handler.DividePluginDataHandler;
+import org.apache.shenyu.plugin.divide.handler.DivideStreamRetirement;
 import org.apache.shenyu.loadbalancer.factory.LoadBalancerFactory;
 import org.apache.shenyu.loadbalancer.entity.LoadBalanceData;
 import org.apache.shenyu.plugin.divide.sticky.DeterministicKeyExtractor;
@@ -111,6 +112,8 @@ public class DividePlugin extends AbstractShenyuPlugin {
 
     private final UpstreamCircuitBreaker circuitBreaker;
 
+    private final DivideStreamRetirement streamRetirement;
+
     public DividePlugin() {
         this(new DefaultCanaryDecisionService());
     }
@@ -137,9 +140,23 @@ public class DividePlugin extends AbstractShenyuPlugin {
      * @param circuitBreaker the gateway's breaker
      */
     public DividePlugin(final CanaryDecisionService canaryDecisionService, final DivideProfileRoutes profileRoutes, final UpstreamCircuitBreaker circuitBreaker) {
+        this(canaryDecisionService, profileRoutes, circuitBreaker, null);
+    }
+
+    /**
+     * Create the Divide plugin with its namespace policy, gateway-scoped breaker, and optional stream retirement policy.
+     *
+     * @param canaryDecisionService request partition decision service
+     * @param profileRoutes namespace profile policy
+     * @param circuitBreaker the gateway's breaker
+     * @param streamRetirement optional stream retirement coordinator
+     */
+    public DividePlugin(final CanaryDecisionService canaryDecisionService, final DivideProfileRoutes profileRoutes,
+                        final UpstreamCircuitBreaker circuitBreaker, final DivideStreamRetirement streamRetirement) {
         this.canaryDecisionService = Objects.requireNonNull(canaryDecisionService);
         this.profileRoutes = Objects.requireNonNull(profileRoutes);
         this.circuitBreaker = Objects.requireNonNull(circuitBreaker);
+        this.streamRetirement = streamRetirement;
     }
 
     @Override
@@ -149,6 +166,13 @@ public class DividePlugin extends AbstractShenyuPlugin {
 
     @Override
     protected Mono<Void> doExecute(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector, final RuleData rule) {
+        if (Objects.isNull(streamRetirement)) {
+            return executeMatched(exchange, chain, selector, rule);
+        }
+        return streamRetirement.track(exchange, selector, rule, () -> executeMatched(exchange, chain, selector, rule));
+    }
+
+    private Mono<Void> executeMatched(final ServerWebExchange exchange, final ShenyuPluginChain chain, final SelectorData selector, final RuleData rule) {
         return Mono.defer(() -> {
             DivideRuleHandle handle = buildRuleHandle(rule);
             // The matched rule can be removed before this deferred lookup.

@@ -18,6 +18,7 @@
 package org.apache.shenyu.web.handler;
 
 import org.apache.shenyu.common.exception.StreamIdleTimeoutException;
+import org.apache.shenyu.common.exception.StreamRetirementException;
 import org.apache.shenyu.plugin.api.result.ShenyuResultWrap;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.WebFluxResultUtils;
@@ -58,8 +59,7 @@ public class GlobalErrorHandler implements ErrorWebExceptionHandler {
     @Override
     @NonNull
     public Mono<Void> handle(@NonNull final ServerWebExchange exchange, @NonNull final Throwable throwable) {
-        if (exchange.getResponse().isCommitted()
-                && (throwable instanceof StreamIdleTimeoutException || LocalPoolRejectionException.isLocalRejection(throwable))) {
+        if (exchange.getResponse().isCommitted() && isCommittedAbort(throwable)) {
             return Mono.error(throwable);
         }
         if (!LocalPoolRejectionException.isLocalRejection(throwable)) {
@@ -107,6 +107,12 @@ public class GlobalErrorHandler implements ErrorWebExceptionHandler {
         labels.put("component", "gateway");
         AlarmSender.alarmMediumCritical("ShenYu-Gateway-Global-Error", errorMsg, labels);
         return WebFluxResultUtils.result(exchange, errorResult);
+    }
+
+    private boolean isCommittedAbort(final Throwable throwable) {
+        return throwable instanceof StreamIdleTimeoutException
+                || throwable instanceof StreamRetirementException
+                || LocalPoolRejectionException.isLocalRejection(throwable);
     }
 
     /**

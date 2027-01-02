@@ -65,6 +65,8 @@ public class DividePluginDataHandler implements PluginDataHandler {
 
     private final UpstreamCircuitBreaker circuitBreaker;
 
+    private final DivideStreamRetirement streamRetirement;
+
     public DividePluginDataHandler() {
         this(null, UpstreamCircuitBreaker.getInstance());
     }
@@ -92,19 +94,59 @@ public class DividePluginDataHandler implements PluginDataHandler {
      * @param circuitBreaker the gateway's upstream circuit breaker
      */
     public DividePluginDataHandler(final DivideEligibilityEvidence evidence, final DivideProfileRoutes profileRoutes, final UpstreamCircuitBreaker circuitBreaker) {
+        this(evidence, profileRoutes, circuitBreaker, null);
+    }
+
+    /**
+     * Create a handler sharing the Divide plugin's routing policy, breaker, and optional stream retirement coordinator.
+     *
+     * @param evidence optional diagnostic store
+     * @param profileRoutes namespace profile policy
+     * @param circuitBreaker the gateway's upstream circuit breaker
+     * @param streamRetirement optional stream retirement coordinator
+     */
+    public DividePluginDataHandler(final DivideEligibilityEvidence evidence, final DivideProfileRoutes profileRoutes,
+                                   final UpstreamCircuitBreaker circuitBreaker, final DivideStreamRetirement streamRetirement) {
         this.evidence = evidence;
         this.profileRoutes = Objects.requireNonNull(profileRoutes);
         this.circuitBreaker = Objects.requireNonNull(circuitBreaker);
+        this.streamRetirement = streamRetirement;
     }
 
     @Override
     public void handlerPlugin(final PluginData pluginData) {
-        profileRoutes.update(pluginData);
+        if (Objects.isNull(pluginData)) {
+            return;
+        }
+        if (Boolean.FALSE.equals(pluginData.getEnabled())) {
+            if (Objects.isNull(streamRetirement)) {
+                profileRoutes.remove(pluginData);
+            } else {
+                streamRetirement.pluginWithdrawn(pluginData.getNamespaceId(), () -> profileRoutes.remove(pluginData));
+            }
+            return;
+        }
+        if (Objects.isNull(streamRetirement)) {
+            profileRoutes.update(pluginData);
+        } else {
+            streamRetirement.pluginUpdated(pluginData, () -> profileRoutes.update(pluginData));
+        }
     }
 
     @Override
     public void removePlugin(final PluginData pluginData) {
-        profileRoutes.remove(pluginData);
+        if (Objects.isNull(streamRetirement) || Objects.isNull(pluginData)) {
+            profileRoutes.remove(pluginData);
+        } else {
+            streamRetirement.pluginWithdrawn(pluginData.getNamespaceId(), () -> profileRoutes.remove(pluginData));
+        }
+    }
+
+    @Override
+    public void onPluginSnapshotAbsent(final String namespaceId) {
+        if (Objects.nonNull(streamRetirement)) {
+            streamRetirement.pluginWithdrawn(namespaceId);
+        }
     }
 
     /**
@@ -133,6 +175,9 @@ public class DividePluginDataHandler implements PluginDataHandler {
         if (!selectorData.getContinued()) {
             CACHED_HANDLE.get().cachedHandle(CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE), DivideRuleHandle.newInstance());
         }
+        if (Objects.nonNull(streamRetirement)) {
+            streamRetirement.selectorUpdated(selectorData);
+        }
     }
 
     @Override
@@ -148,13 +193,17 @@ public class DividePluginDataHandler implements PluginDataHandler {
         circuitBreaker.resetSelector(selector);
         MetaDataCache.getInstance().clean();
         CACHED_HANDLE.get().removeHandle(CacheKeyUtils.INST.getKey(selector, Constants.DEFAULT_RULE));
+        if (Objects.nonNull(streamRetirement)) {
+            streamRetirement.selectorRemoved(selectorData);
+        }
     }
 
     @Override
     public synchronized void handlerRule(final RuleData ruleData) {
         String previous = profileRoutes.movedFrom(ruleData);
         if (Objects.nonNull(previous)) {
-            RuleData old = RuleData.builder().id(ruleData.getId()).selectorId(previous).pluginName(ruleData.getPluginName()).build();
+            RuleData old = RuleData.builder().id(ruleData.getId()).selectorId(previous)
+                    .pluginName(ruleData.getPluginName()).namespaceId(ruleData.getNamespaceId()).build();
             // A delta upserts the new selector bucket only. Retire the old matcher, handle and label owner together.
             DivideRuleHandle retained = CACHED_HANDLE.get().obtainHandle(CacheKeyUtils.INST.getKey(old));
             BaseDataCache.getInstance().removeRuleData(old);
@@ -165,6 +214,7 @@ public class DividePluginDataHandler implements PluginDataHandler {
                 } else {
                     applyRule(ruleData, retained);
                 }
+                notifyRuleRetirement(ruleData);
                 return;
             }
         }
@@ -190,6 +240,13 @@ public class DividePluginDataHandler implements PluginDataHandler {
             }
             applyRule(ruleData, divideRuleHandle);
         });
+        notifyRuleRetirement(ruleData);
+    }
+
+    private void notifyRuleRetirement(final RuleData ruleData) {
+        if (Objects.nonNull(streamRetirement)) {
+            streamRetirement.ruleUpdated(ruleData);
+        }
     }
 
     private void applyRule(final RuleData ruleData, final DivideRuleHandle divideRuleHandle) {
@@ -217,6 +274,9 @@ public class DividePluginDataHandler implements PluginDataHandler {
         UpstreamCacheManager.getInstance().unregisterLabelSubsets(ruleData.getSelectorId(), key);
         CACHED_HANDLE.get().removeHandle(key);
         MetaDataCache.getInstance().clean();
+        if (Objects.nonNull(streamRetirement)) {
+            streamRetirement.ruleRemoved(ruleData);
+        }
     }
 
     @Override
