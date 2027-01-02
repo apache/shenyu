@@ -192,6 +192,11 @@ public final class MetaDataCache {
             CACHE.clear();
             return;
         }
+        if (key.contains("?") || key.contains("{")) {
+            CACHE.entrySet().removeIf(entry -> !NULL.equals(entry.getValue())
+                    && (Objects.equals(key, entry.getValue().getPath()) || PathMatchUtils.match(key, entry.getKey())));
+            return;
+        }
         CACHE.entrySet().removeIf(entry -> Objects.equals(key, NULL.equals(entry.getValue())
                 ? DIVIDE_CACHE_KEY : entry.getValue().getPath()));
     }
