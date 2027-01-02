@@ -78,6 +78,41 @@ public class SpringMvcApiMetaRegisterTest {
     }
     
     @Test
+    void testClassLevelRuleNameUsedWhenMethodHasNoShenyuAnnotation() throws Exception {
+
+        ApiBean apiBean = createSimpleApiBean(TestApiBeanClassLevelRuleName.class);
+
+        springMvcApiMetaRegister.register(apiBean);
+
+        assertThat(testShenyuClientRegisterEventPublisher.metaData.getPath(),
+                equalTo("/testContext/orders/open"));
+        assertThat(testShenyuClientRegisterEventPublisher.metaData.getRuleName(),
+                equalTo("orders-rule"));
+    }
+
+    @Test
+    void testMethodLevelRuleNameOverridesClassLevelRuleName() throws Exception {
+
+        ApiBean apiBean = createSimpleApiBean(TestApiBeanMethodLevelRuleName.class);
+
+        springMvcApiMetaRegister.register(apiBean);
+
+        assertThat(testShenyuClientRegisterEventPublisher.metaData.getRuleName(),
+                equalTo("open-orders-rule"));
+    }
+
+    @Test
+    void testBlankMethodLevelRuleNameFallsBackToApiPath() throws Exception {
+
+        ApiBean apiBean = createSimpleApiBean(TestApiBeanBlankMethodLevelRuleName.class);
+
+        springMvcApiMetaRegister.register(apiBean);
+
+        assertThat(testShenyuClientRegisterEventPublisher.metaData.getRuleName(),
+                equalTo("/testContext/orders/open"));
+    }
+
+    @Test
     void testAnnotatedMethod() throws Exception {
         
         ApiBean apiBean = createSimpleApiBean(TestApiBeanAnnotatedMethod.class);
@@ -229,6 +264,38 @@ public class SpringMvcApiMetaRegisterTest {
         }
     }
     
+    @ShenyuSpringMvcClient(path = "/orders", ruleName = "orders-rule")
+    @RestController
+    @RequestMapping("/orders")
+    static class TestApiBeanClassLevelRuleName {
+        @RequestMapping("/open")
+        public String open() {
+            return "";
+        }
+    }
+
+    @ShenyuSpringMvcClient(path = "/orders", ruleName = "orders-rule")
+    @RestController
+    @RequestMapping("/orders")
+    static class TestApiBeanMethodLevelRuleName {
+        @RequestMapping("/open")
+        @ShenyuSpringMvcClient(path = "/open", ruleName = "open-orders-rule")
+        public String open() {
+            return "";
+        }
+    }
+
+    @ShenyuSpringMvcClient(path = "/orders", ruleName = "orders-rule")
+    @RestController
+    @RequestMapping("/orders")
+    static class TestApiBeanBlankMethodLevelRuleName {
+        @RequestMapping("/open")
+        @ShenyuSpringMvcClient(path = "/open", ruleName = " ")
+        public String open() {
+            return "";
+        }
+    }
+
     @RestController
     @RequestMapping("/testClass")
     static class TestApiBeanAnnotatedMethod {

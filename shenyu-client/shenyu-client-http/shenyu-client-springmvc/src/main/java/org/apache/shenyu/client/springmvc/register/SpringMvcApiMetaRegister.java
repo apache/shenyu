@@ -162,7 +162,8 @@ public class SpringMvcApiMetaRegister extends AbstractApiMetaRegistrar {
         boolean enabled = (Objects.isNull(classAnnotation) || classAnnotation.enabled())
                 && (Objects.isNull(methodAnnotation) || methodAnnotation.enabled());
 
-        String explicitRuleName = Objects.isNull(methodAnnotation) ? null : methodAnnotation.ruleName();
+        String explicitRuleName = Objects.nonNull(methodAnnotation) ? methodAnnotation.ruleName()
+                : Objects.isNull(classAnnotation) ? null : classAnnotation.ruleName();
 
         boolean registerMetaData = (Objects.isNull(classAnnotation) || classAnnotation.registerMetaData())
                 && (Objects.isNull(methodAnnotation) || methodAnnotation.registerMetaData());
@@ -176,7 +177,7 @@ public class SpringMvcApiMetaRegister extends AbstractApiMetaRegistrar {
                     if (!seen.add(apiPath)) {
                         continue;
                     }
-                    String ruleName = StringUtils.isEmpty(explicitRuleName) ? apiPath : explicitRuleName;
+                    String ruleName = StringUtils.isBlank(explicitRuleName) ? apiPath : explicitRuleName;
                     result.add(MetaDataRegisterDTO.builder()
                             .namespaceId(namespaceId)
                             .contextPath(clientRegisterConfig.getContextPath())
