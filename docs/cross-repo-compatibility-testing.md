@@ -48,6 +48,83 @@ Use a distinct test namespace, application name and port per run. Poll observabl
 readiness with a deadline; do not use fixed sleep as success. On timeout retain
 redacted logs, current route/instance state and the last unsuccessful response.
 
+## In-tree mixed Spring MVC and gRPC smoke test
+
+[#8428](https://github.com/apache/shenyu/issues/8428) also has a source-candidate
+lane for the staged starters in this repository. Run it with a disposable H2
+Admin and a separate bootstrap process from the same checkout. Bind both
+processes to loopback.
+
+Build both distributions from the checkout root:
+
+```bash
+./mvnw -pl shenyu-dist/shenyu-admin-dist,shenyu-dist/shenyu-bootstrap-dist -am -Prelease package \
+  -DskipTests -Dmaven.javadoc.skip=true
+```
+
+Unpack the two binary archives. Configure `server.address=127.0.0.1` and the
+ports below in each distribution's `conf/application.yml`. In Admin, use the
+H2 profile, configure a local JWT secret, and start with a fresh database and
+the seeded dashboard credentials. Configure bootstrap's
+`shenyu.sync.websocket.urls` to point to this Admin and set the same
+`SHENYU_SYNC_WEBSOCKET_TOKEN` for both processes. Enable gRPC in the default
+namespace and keep the Divide plugin enabled. Leave the fixture selectors,
+rules and metadata to client registration.
+
+The test defaults to Admin on port 19095 and the gateway on port 19195. It
+starts one Spring application with Spring MVC on port 18180 and a unary gRPC
+service on port 18181. The registered HTTP prefix is configured on the starter,
+while the backend serves `/ping` at its servlet root. Both starters register
+with Admin over HTTP using local discovery. The test waits for the gateway to
+return the MVC marker at
+`GET /mixed-http/ping` and the gRPC echo at `POST /mixed-grpc/echo`.
+
+From the checkout root, run:
+
+```bash
+./mvnw -pl shenyu-spring-boot-starter/shenyu-spring-boot-starter-client/shenyu-spring-boot-starter-client-grpc -am test \
+  -Dtest=MixedStarterGatewayTest -Dsurefire.failIfNoSpecifiedTests=false -Dshenyu.test.mixed-gateway=true
+```
+
+Use `shenyu.test.admin-url` and `shenyu.test.gateway-url` to set the loopback
+URLs if the server ports differ. Set `shenyu.test.mixed-http-port` and
+`shenyu.test.mixed-grpc-port` if the fixture ports are occupied. Run in a
+separate Surefire process to let the gRPC starter's shutdown hook release the
+listener. Stop the disposable gateway and Admin after collecting the logs.
+
+This lane covers simultaneous registration and live forwarding with the
+in-tree artifacts, local discovery and a single namespace. It does not certify
+published client coordinates, external registries or protocol shutdown isolation.
+
+## In-tree mixed Spring MVC and WebSocket smoke test
+
+For the HTTP and WebSocket case of [#8428](https://github.com/apache/shenyu/issues/8428),
+start a fresh H2 Admin and bootstrap as above with Divide, contextPath and
+WebSocket enabled in the default namespace. Let the native WebSocket example
+register both routes over HTTP using local discovery. The example has its own
+Maven reactor, so install both starters from this checkout first.
+
+```bash
+./mvnw -pl :shenyu-spring-boot-starter-client-spring-websocket -am install \
+  -Dtest=MixedStarterUriRegistrationTest -Dsurefire.failIfNoSpecifiedTests=false -Dmaven.javadoc.skip=true
+./mvnw -f shenyu-examples/pom.xml -pl :shenyu-example-spring-native-websocket -am test \
+  -Dtest=MixedWebSocketGatewayTest -Dsurefire.failIfNoSpecifiedTests=false -Dshenyu.test.mixed-gateway=true
+```
+
+One Spring application listens on two loopback ports. A test filter rejects
+requests on the wrong connector so a registration that reuses the other
+starter's port fails the test.
+
+| Gateway request | Upstream port | Expected result |
+| --- | --- | --- |
+| WebSocket `/mixed-ws/myWebSocket?token=<id>` | 18182 | Sending `ping` returns the example's echo with the session ID and payload. |
+| `GET /mixed-mvc/ws/sendMsg?token=<id>&msg=from-mvc` | 18180 | HTTP 200 with `Message sent successfully` and `from-mvc` on the same open socket. |
+
+Use `shenyu.test.admin-url` and `shenyu.test.gateway-url` for alternative
+loopback URLs (defaults `http://127.0.0.1:19095` and `http://127.0.0.1:19195`).
+Set `shenyu.test.mixed-http-port` and `shenyu.test.mixed-websocket-port` to
+distinct free ports if needed. Stop both disposable processes after the run.
+
 ## Matrix and scheduling
 
 Resolve immutable client coordinates plus source ref and Admin/bootstrap image digest

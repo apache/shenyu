@@ -23,6 +23,7 @@ import com.google.gson.JsonParser;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.dto.convert.rule.AiEvaluationRouteConfig;
 import org.apache.shenyu.common.dto.convert.rule.AiModelRoutingPolicy;
@@ -44,6 +45,8 @@ import org.apache.shenyu.plugin.base.utils.CacheKeyUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -71,7 +74,10 @@ public class AiProxyPluginHandler implements PluginDataHandler {
 
     private final Map<SelectorOwner, Boolean> routedSelectors = new ConcurrentHashMap<>();
 
-    private volatile AiCommonConfig globalConfig;
+    private final AiStreamRetirement streamRetirement;
+
+    // Legacy plugin and selector rows can both have a null namespace.
+    private final Map<String, AiCommonConfig> defaultsByNamespace = Collections.synchronizedMap(new HashMap<>());
 
     /**
      * Create a handler without registries for programmatic compatibility.
@@ -81,6 +87,7 @@ public class AiProxyPluginHandler implements PluginDataHandler {
      */
     public AiProxyPluginHandler() {
         credentials = null;
+        streamRetirement = null;
         providerFactory = null;
         protocolFactory = null;
         LOG.warn("AI proxy defaults validationMode=withoutRegistries; provider and protocol names are checked only when preparing requests");
@@ -103,9 +110,30 @@ public class AiProxyPluginHandler implements PluginDataHandler {
      * @param credentials optional scoped credential registry
      */
     public AiProxyPluginHandler(final AiProxyProviderFactory providerFactory, final AiProxyProtocolFactory protocolFactory, final AiSelectorCredentials credentials) {
+        this(providerFactory, protocolFactory, credentials, null);
+    }
+
+    /**
+     * Create a handler with optional stream retirement on configuration changes.
+     * @param providerFactory registered providers
+     * @param protocolFactory registered protocols
+     * @param credentials optional scoped credentials
+     * @param streamRetirement optional gateway stream registry
+     */
+    public AiProxyPluginHandler(final AiProxyProviderFactory providerFactory, final AiProxyProtocolFactory protocolFactory,
+                                final AiSelectorCredentials credentials, final AiStreamRetirement streamRetirement) {
+        this.streamRetirement = streamRetirement;
         this.credentials = credentials;
         this.providerFactory = Objects.requireNonNull(providerFactory, "providerFactory");
         this.protocolFactory = Objects.requireNonNull(protocolFactory, "protocolFactory");
+    }
+
+    /**
+     * Get the instance that receives stream retirement notifications.
+     * @return stream registry, or null when disabled
+     */
+    public AiStreamRetirement getStreamRetirement() {
+        return streamRetirement;
     }
 
     @Override
@@ -117,7 +145,7 @@ public class AiProxyPluginHandler implements PluginDataHandler {
             if (Objects.nonNull(credentials)) {
                 credentials.suspendNamespace(pluginData.getNamespaceId());
             }
-            globalConfig = null;
+            onPluginSnapshotAbsent(pluginData.getNamespaceId());
             LOG.info("AI proxy defaults action=disabled pluginId={} namespaceId={}", pluginData.getId(), pluginData.getNamespaceId());
             return;
         }
@@ -125,7 +153,7 @@ public class AiProxyPluginHandler implements PluginDataHandler {
             credentials.resumeNamespace(pluginData.getNamespaceId());
         }
         if (StringUtils.isBlank(pluginData.getConfig())) {
-            globalConfig = null;
+            publishDefaults(pluginData, null);
             LOG.info("AI proxy defaults action=cleared reason=blankConfig pluginId={} namespaceId={}", pluginData.getId(), pluginData.getNamespaceId());
             return;
         }
@@ -137,7 +165,7 @@ public class AiProxyPluginHandler implements PluginDataHandler {
             return;
         }
         if (Objects.isNull(candidate)) {
-            globalConfig = null;
+            publishDefaults(pluginData, null);
             LOG.info("AI proxy defaults action=cleared reason=jsonNull pluginId={} namespaceId={}", pluginData.getId(), pluginData.getNamespaceId());
             return;
         }
@@ -147,7 +175,24 @@ public class AiProxyPluginHandler implements PluginDataHandler {
             logRejectedConfig(e, pluginData);
             return;
         }
-        globalConfig = candidate;
+        publishDefaults(pluginData, candidate);
+    }
+
+    private void publishDefaults(final PluginData plugin, final AiCommonConfig candidate) {
+        String namespace = plugin.getNamespaceId();
+        if (Objects.isNull(streamRetirement)) {
+            storeDefaults(namespace, candidate);
+            return;
+        }
+        streamRetirement.updateDefaults(namespace, false, () -> {
+            AiCommonConfig previous = storeDefaults(namespace, candidate);
+            // AiCommonConfig.equals omits structured output and evaluation settings.
+            return !GsonUtils.getGson().toJsonTree(previous).equals(GsonUtils.getGson().toJsonTree(candidate));
+        });
+    }
+
+    private AiCommonConfig storeDefaults(final String namespace, final AiCommonConfig candidate) {
+        return Objects.isNull(candidate) ? defaultsByNamespace.remove(namespace) : defaultsByNamespace.put(namespace, candidate);
     }
 
     private void logRejectedConfig(final RuntimeException error, final PluginData pluginData) {
@@ -182,11 +227,36 @@ public class AiProxyPluginHandler implements PluginDataHandler {
     public synchronized void removePlugin(final PluginData pluginData) {
         if (Objects.nonNull(pluginData)) {
             routedSelectors.keySet().removeIf(owner -> Objects.equals(owner.namespace(), pluginData.getNamespaceId()));
+            onPluginSnapshotAbsent(pluginData.getNamespaceId());
+        } else {
+            defaultsByNamespace.clear();
         }
         removeCredentials(pluginData);
-        globalConfig = null;
         LOG.info("AI proxy defaults action=removed pluginId={} namespaceId={}",
                 Objects.isNull(pluginData) ? null : pluginData.getId(), Objects.isNull(pluginData) ? null : pluginData.getNamespaceId());
+    }
+
+    @Override
+    public void onPluginSnapshotAbsent(final String namespaceId) {
+        if (Objects.isNull(streamRetirement)) {
+            defaultsByNamespace.remove(namespaceId);
+        } else {
+            streamRetirement.updateDefaults(namespaceId, true, () -> Objects.nonNull(defaultsByNamespace.remove(namespaceId)));
+        }
+    }
+
+    @Override
+    public void handlerRule(final RuleData rule) {
+        if (Boolean.FALSE.equals(rule.getEnabled())) {
+            removeRule(rule);
+        }
+    }
+
+    @Override
+    public void removeRule(final RuleData rule) {
+        if (Objects.nonNull(streamRetirement)) {
+            streamRetirement.ruleRemoved(rule);
+        }
     }
 
     private void removeCredentials(final PluginData pluginData) {
@@ -222,6 +292,23 @@ public class AiProxyPluginHandler implements PluginDataHandler {
     }
 
     /**
+     * Verify the effective discovery protocol before filtering the routing snapshot.
+     * @param selector matched selector
+     * @param handle admitted handle
+     * @param protocol resolved client protocol
+     * @return routing snapshot for a registered protocol
+     */
+    public AiModelTargetCredentials discoveryRouting(final SelectorData selector, final AiProxyHandle handle, final String protocol) {
+        AiModelTargetCredentials snapshot = routing(selector, handle);
+        try {
+            protocolFactory.getProtocol(protocol);
+        } catch (ShenyuException unknownProtocol) {
+            throw AiModelTargetCredentials.unavailable();
+        }
+        return snapshot;
+    }
+
+    /**
      * Admit a request to the prepared credential scoped to its selector.
      * @param selector trusted selector
      * @param handle exact managed handle observed by the request
@@ -236,12 +323,23 @@ public class AiProxyPluginHandler implements PluginDataHandler {
     }
 
     /**
-     * Return a request-local copy of the latest plugin defaults.
+     * Return plugin defaults for callers managing a single namespace.
      *
-     * @return global configuration, or null when cleared or disabled
+     * @return a copy of the sole configuration, or null when absent or ambiguous
      */
     public AiCommonConfig getGlobalConfig() {
-        AiCommonConfig snapshot = globalConfig;
+        synchronized (defaultsByNamespace) {
+            return defaultsByNamespace.size() == 1 ? new AiCommonConfig(defaultsByNamespace.values().iterator().next()) : null;
+        }
+    }
+
+    /**
+     * Read the last accepted plugin defaults for a matched selector.
+     * @param namespaceId selector namespace
+     * @return a request-local copy, or null when absent, cleared or disabled
+     */
+    public AiCommonConfig getGlobalConfig(final String namespaceId) {
+        AiCommonConfig snapshot = defaultsByNamespace.get(namespaceId);
         return Objects.isNull(snapshot) ? null : new AiCommonConfig(snapshot);
     }
 
@@ -249,11 +347,17 @@ public class AiProxyPluginHandler implements PluginDataHandler {
     public synchronized void handlerSelector(final SelectorData selectorData) {
         // Do NOT remove AiProxyApiKeyCache here. Admin will push updated AI_PROXY_API_KEY events
         // with refreshed realApiKey after selector changes. Removing here introduces a window of misses.
+        if (Boolean.FALSE.equals(selectorData.getEnabled())) {
+            withdrawSelector(selectorData);
+        }
         SelectorOwner owner = SelectorOwner.of(selectorData);
         String key = CacheKeyUtils.INST.getKey(selectorData.getId(), Constants.DEFAULT_RULE);
         String raw = selectorData.getHandle();
         if (StringUtils.isEmpty(raw)) {
             clearSelectorHandle(selectorData, owner, key, routedSelectors.containsKey(owner));
+            if (Objects.nonNull(streamRetirement)) {
+                streamRetirement.selectorChanged(selectorData, true);
+            }
             return;
         }
         final AiProxyHandle aiProxyHandle;
@@ -262,6 +366,7 @@ public class AiProxyPluginHandler implements PluginDataHandler {
             warnInvalidEvaluationRate(selectorData, aiProxyHandle);
         } catch (RuntimeException error) {
             clearSelectorHandle(selectorData, owner, key, routedSelectors.containsKey(owner) || raw.contains("modelRouting"));
+            withdrawSelector(selectorData);
             LOG.warn("AI proxy selector configuration rejected: selectorId={}", selectorData.getId());
             return;
         }
@@ -275,6 +380,9 @@ public class AiProxyPluginHandler implements PluginDataHandler {
             routedSelectors.put(owner, true);
         }
         selectorCachedHandle.cachedHandle(key, aiProxyHandle);
+        if (Objects.nonNull(streamRetirement)) {
+            streamRetirement.selectorChanged(selectorData, Objects.nonNull(aiProxyHandle.getModelRouting()));
+        }
     }
 
     private AiProxyHandle parseSelectorHandle(final String raw, final SelectorOwner owner) {
@@ -297,6 +405,12 @@ public class AiProxyPluginHandler implements PluginDataHandler {
             credentials.remove(selector);
         }
         selectorCachedHandle.removeHandle(key);
+    }
+
+    private void withdrawSelector(final SelectorData selector) {
+        if (Objects.nonNull(streamRetirement)) {
+            streamRetirement.selectorRemoved(selector);
+        }
     }
 
     /**
@@ -349,6 +463,7 @@ public class AiProxyPluginHandler implements PluginDataHandler {
 
     @Override
     public synchronized void removeSelector(final SelectorData selectorData) {
+        withdrawSelector(selectorData);
         routedSelectors.remove(SelectorOwner.of(selectorData));
         if (Objects.nonNull(credentials)) {
             credentials.remove(selectorData);

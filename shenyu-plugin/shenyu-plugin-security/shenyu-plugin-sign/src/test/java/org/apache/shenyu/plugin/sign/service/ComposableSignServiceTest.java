@@ -19,6 +19,8 @@ package org.apache.shenyu.plugin.sign.service;
 
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.plugin.api.context.ShenyuContext;
+import org.apache.shenyu.common.dto.AppAuthData;
+import org.apache.shenyu.common.dto.AuthPathData;
 import org.apache.shenyu.plugin.sign.api.SignParameters;
 import org.apache.shenyu.plugin.sign.api.VerifyResult;
 import org.apache.shenyu.plugin.sign.extractor.DefaultExtractor;
@@ -32,6 +34,8 @@ import org.mockito.quality.Strictness;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.net.URI;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.function.BiFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -129,5 +133,39 @@ public final class ComposableSignServiceTest {
         assertFalse(ComposableSignService.signatureEquals(null, "abcdef0123456789"));
         assertFalse(ComposableSignService.signatureEquals("abcdef0123456789", null));
         assertFalse(ComposableSignService.signatureEquals(null, null));
+    }
+
+    private boolean pathAllowed(final String method, final String authorizedPath) throws Exception {
+        final AppAuthData appAuthData = AppAuthData.builder().open(true).pathDataList(
+                Collections.singletonList(AuthPathData.builder().appName("consumer").path(authorizedPath).enabled(true).build())).build();
+        final SignParameters signParameters = new SignParameters("2.0.0", "key", "1", "sign", new URI("http://localhost" + "/openapi/demo/order"), "HS256");
+        final VerifyResult result = ReflectionTestUtils.invokeMethod(signService, "verifyPath", appAuthData, signParameters, "req-1", "/openapi/demo/order", method);
+        return result.isSuccess();
+    }
+
+    @Test
+    public void plainAuthorizedPathAllowsEveryMethod() throws Exception {
+        assertTrue(pathAllowed("GET", "/openapi/demo/**"));
+        assertTrue(pathAllowed("POST", "/openapi/demo/**"));
+    }
+
+    @Test
+    public void methodAuthorizedPathAllowsOnlyThatMethod() throws Exception {
+        assertTrue(pathAllowed("GET", "GET /openapi/demo/**"));
+        assertFalse(pathAllowed("POST", "GET /openapi/demo/**"));
+    }
+
+    @Test
+    public void credentialMayHoldDifferentMethodsOfTheSamePath() throws Exception {
+        final AppAuthData appAuthData = AppAuthData.builder().open(true).pathDataList(Arrays.asList(
+                AuthPathData.builder().appName("consumer").path("GET /openapi/demo/order").enabled(true).build(),
+                AuthPathData.builder().appName("consumer").path("PUT /openapi/demo/order").enabled(true).build())).build();
+        final SignParameters get = new SignParameters("2.0.0", "key", "1", "sign", new URI("http://localhost/openapi/demo/order"), "HS256");
+        final VerifyResult asGet = ReflectionTestUtils.invokeMethod(signService, "verifyPath", appAuthData, get, "req-1", "/openapi/demo/order", "GET");
+        final VerifyResult asPut = ReflectionTestUtils.invokeMethod(signService, "verifyPath", appAuthData, get, "req-1", "/openapi/demo/order", "put");
+        final VerifyResult asDelete = ReflectionTestUtils.invokeMethod(signService, "verifyPath", appAuthData, get, "req-1", "/openapi/demo/order", "DELETE");
+        assertTrue(asGet.isSuccess());
+        assertTrue(asPut.isSuccess());
+        assertFalse(asDelete.isSuccess());
     }
 }

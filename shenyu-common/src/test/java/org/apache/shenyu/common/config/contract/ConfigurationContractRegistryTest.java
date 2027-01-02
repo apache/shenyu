@@ -55,9 +55,11 @@ class ConfigurationContractRegistryTest {
     }
 
     @Test
-    void absentEnumerationIsOptional() {
+    void absentEnumerationIsOptionalInBothFieldConstructors() {
         ConfigurationContract.Field shortForm = new ConfigurationContract.Field(STRING, false, false, null, null, false, null, null, null);
+        ConfigurationContract.Field fullForm = new ConfigurationContract.Field(STRING, false, false, null, null, false, null, null, null, null);
         assertEquals(List.of(), shortForm.values());
+        assertEquals(List.of(), fullForm.values());
         assertThrows(UnsupportedOperationException.class, () -> shortForm.values().add("changed"));
     }
 
@@ -185,6 +187,20 @@ class ConfigurationContractRegistryTest {
         assertEquals(accepted ? ConfigurationValidation.Status.VALID : ConfigurationValidation.Status.INVALID, result.status());
         assertFalse(result.toString().contains("SECRET"));
         assertTrue(ConfigurationContractRegistry.shared().catalog().stream().anyMatch(contract -> contract.plugin().equals("agentGateway")));
+    }
+
+    /**
+     * The accepted budget path is asserted here rather than as a fixture row: the same fixture file is
+     * replayed by {@code ManagedRemoteMcpCatalogTest}, which dials every declared server endpoint, so an
+     * accepted row with a remote server cannot stay offline.
+     */
+    @Test
+    void acceptsConfiguredRemotePayloadBudgetsWithinHardBounds() {
+        String source = "{\"aggregation\":{\"revision\":\"v1\",\"servers\":[{\"name\":\"orders\",\"endpoint\":\"https://192.0.2.10:443/mcp\","
+                + "\"credentialRef\":\"service/orders\",\"credentialVersion\":\"v1\",\"remoteRequestBytes\":16384,\"remoteResponseBytes\":65536}]}}";
+        ConfigurationValidation result = ConfigurationContractRegistry.shared().validate("agentGateway", ConfigurationScope.PLUGIN, "1", source);
+        assertEquals(ConfigurationValidation.Status.VALID, result.status());
+        assertTrue(result.violations().isEmpty());
     }
 
     private void assertCode(final ConfigurationContractRegistry registry, final String source, final ConfigurationViolation.Code code) {

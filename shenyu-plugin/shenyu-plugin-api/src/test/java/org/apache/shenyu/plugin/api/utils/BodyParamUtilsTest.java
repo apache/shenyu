@@ -20,6 +20,8 @@ package org.apache.shenyu.plugin.api.utils;
 import org.apache.commons.lang3.tuple.Pair;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -31,6 +33,17 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
  * Test case for {@link BodyParamUtils}.
  */
 public final class BodyParamUtilsTest {
+
+    @Test
+    public void testBuildBodyParamsDefaultsToUtf8() {
+        assertEquals(Map.of("café", List.of("été")), BodyParamUtils.buildBodyParams("caf%C3%A9=%C3%A9t%C3%A9"));
+    }
+
+    @Test
+    public void testBuildBodyParamsDecodesEachFieldOnceWithSuppliedCharset() {
+        String form = "caf%E9=%E9t%E9&caf%E9=a%2Bb%26c%3Dd&caf%E9=%2526";
+        assertEquals(Map.of("café", List.of("été", "a+b&c=d", "%26")), BodyParamUtils.buildBodyParams(form, StandardCharsets.ISO_8859_1));
+    }
 
     @Test
     public void testSingleNameMappedParameterUsesResolvedTypeAndValue() {

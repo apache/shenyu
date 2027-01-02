@@ -43,12 +43,16 @@ import org.springframework.context.ApplicationEventPublisher;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -146,6 +150,36 @@ public final class APDiscoveryProcessorTest {
         assertEquals(ConfigGroupEnum.DISCOVER_UPSTREAM, dataEvents.get(1).getGroupKey());
         assertEquals(ConfigGroupEnum.DISCOVER_UPSTREAM, dataEvents.get(2).getGroupKey());
         assertEquals(ConfigGroupEnum.DISCOVER_UPSTREAM, dataEvents.get(3).getGroupKey());
+    }
+
+    @Test
+    public void concurrentRegistrationsShareOneWatchIncludingTheInitialEvent() throws Exception {
+        DiscoveryHandlerDTO handler = new DiscoveryHandlerDTO();
+        handler.setId("handler");
+        handler.setHandler("{}");
+        handler.setDiscoveryId("disc-1");
+        handler.setListenerNode("wallet");
+        ProxySelectorDTO selector = new ProxySelectorDTO();
+        selector.setId("selector");
+        selector.setPluginName("divide");
+        selector.setNamespaceId("payments");
+        String payload = "{\"url\":\"127.0.0.1:8080\",\"status\":0}";
+        doAnswer(invocation -> {
+            ChangedEventListener listener = invocation.getArgument(1);
+            listener.onEvent("wallet", payload, ChangedEventListener.Event.ADDED);
+            return null;
+        }).when(discoveryRepository).watchInstances(eq("wallet"), any());
+
+        CompletableFuture<?>[] registrations = IntStream.range(0, 8)
+                .mapToObj(index -> CompletableFuture.runAsync(() -> processor.createProxySelector(handler, selector)))
+                .toArray(CompletableFuture<?>[]::new);
+        CompletableFuture.allOf(registrations).get(5, TimeUnit.SECONDS);
+
+        ArgumentCaptor<ChangedEventListener> listener = ArgumentCaptor.forClass(ChangedEventListener.class);
+        verify(discoveryRepository).watchInstances(eq("wallet"), listener.capture());
+        verify(discoveryUpstreamMapper).insert(any());
+        listener.getValue().onEvent("wallet", payload, ChangedEventListener.Event.DELETED);
+        verify(discoveryUpstreamMapper).deleteByUrl("handler", "127.0.0.1:8080");
     }
 
     @Test

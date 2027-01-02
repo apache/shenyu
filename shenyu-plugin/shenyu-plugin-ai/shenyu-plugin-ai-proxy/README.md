@@ -95,8 +95,9 @@ and `OpenAiResponses` as the starting point:
 5. Register a protocol bean and declare a matching native binding in the provider
    capabilities. Set the selector's `protocol` and `provider` identifiers.
 
-`detectionOrder()` resolves overlapping envelope detection. Exact response caching
-is an explicit opt-in; its existing native text Chat eligibility rules still apply.
+`AiProxyProtocolFactory.detect()` uses `detectionOrder()` when called directly.
+Gateway requests with a blank protocol use the shared detector described below.
+Exact response caching is an explicit opt-in; its existing native text Chat eligibility rules still apply.
 Implement a converter only when clients need this protocol against an upstream
 that speaks another protocol. Register its directional route and return the
 request-scoped reverse response adapter together with the converted request.
@@ -394,6 +395,37 @@ configured token field at its Chat endpoint. An explicit client `stream` setting
 takes precedence over the configured default. Existing `maxTokens` and
 `temperature` gateway overrides apply to the selected target protocol.
 
+The effective client `protocol` has two states.
+
+**Configured**. Omitting `protocol` from a selector JSON object applies the
+selector default `openai-chat`, overriding even a different plugin default.
+Any nonblank value selects the client protocol used to decode requests and
+encode responses. The provider chooses the upstream protocol, natively or
+through a converter. Detection never overrides the configured client protocol.
+
+Earlier plugins detect the protocol without the proxy selector. Two cases
+require the proxy to use that same client protocol. The prompt plugin has
+at least one nonblank role and content pair and recognizes the protocol,
+or a request PII scan succeeds with `failClosed=true`. Either requirement
+applies independently. A conflicting client protocol, including a custom
+protocol, returns HTTP 403 before ordinary or virtual-model routing. Without
+either requirement the configured decoder remains authoritative. A mismatch
+with a configured built-in protocol also produces a warning.
+
+**Blank**. An empty or whitespace-only string enables detection. The selector
+JSON reader converts an explicit `"protocol": null` to an empty string, which
+also enables detection. The shared detector checks the request path, exact
+header hints and body shape in order. Only a level with no candidates falls
+through. Ambiguous or unknown requests fail before reaching the upstream.
+
+Ordinary requests reuse the parsed payload for the request view, fallback
+selection and engine planning. When callers pass a parsed JSON tree to
+`AiProxyEngine.execute`, each subscription takes a deep copy so later changes
+by the caller cannot alter fallback input. Virtual-model routing parses the body again
+for admission and routing checks. Direct callers of `AiProxyEngine.execute`
+or `buildRequest` must supply a resolved client protocol. The engine rejects
+null or blank protocols without trying a second body-shape match.
+
 ### Per-protocol request-body overrides
 
 Stable, cross-provider options should continue to use typed fields such as
@@ -622,10 +654,10 @@ is unavailable. Changes reach each gateway through its normal data-sync channel.
 ## Tenant virtual models
 
 Two tenants can call the same `model` alias and use separate upstream models and
-credentials. Enable the Agent Gateway LLM security integration with an authoritative
-tenant resolver and place it before AI Proxy. Only an authenticated tenant and subject
-can use an enrolled selector. A caller-supplied tenant header or a plain proxy API key
-does not establish that identity. Existing proxy-key admission still applies if enabled.
+credentials. Each caller needs an authenticated tenant and subject. Configure the
+Agent Gateway LLM security integration with an authoritative tenant resolver before
+AI Proxy, or bind a proxy key to an identity in the selector as shown below.
+AI Proxy ignores caller-supplied tenant headers.
 
 Tenant model routing uses converted mode. Admin rejects a selector that combines
 `modelRouting` with `mode: passthrough`, which forwards directly to a vendor.
@@ -662,6 +694,15 @@ decoded value. The nested policy can be edited through the Admin API.
   }
 }
 ```
+
+To bind a proxy key, set `"proxyEnabled": "true"` on the handle and add
+`"proxyKeyIdentities": {"key-id": {"tenant": "team-a", "subject": "client-a"}}`
+inside `modelRouting`. Replace `key-id` with the Admin mapping's internal ID.
+Keep the raw proxy key out of the policy. Increase `revision` whenever bindings change.
+The gateway validates the key in `X-API-KEY` against this selector and namespace.
+An existing trusted identity must match the binding. An unbound key still requires
+a trusted tenant and subject. With bindings enabled, upstream requests always use
+the target's mounted credential, so the proxy mapping can omit its upstream key.
 
 Under `shenyu.plugins.ai.proxy.credential-directory`, provide one mounted credential
 per target. For example, `east/v1.json` has the following shape. Set `name` to the
@@ -703,6 +744,31 @@ settings, titles and descriptions. It rejects unrecognized schema keywords, incl
 references, before dispatch. The provider performs the actual constrained generation.
 Enrolled targets use native protocol bindings and require an exact model. Raw outbound
 body patches and caller-supplied fallback configuration are incompatible with this mode.
+
+### Model discovery
+
+Set `"modelDiscoveryEnabled": true` alongside `modelRouting` on a converted selector
+and match `GET /v1/models` or `GET /v1/models/` with the same selector and authentication rules as chat.
+Discovery is off by default. The caller needs a verified tenant and subject.
+For the example above, `team-a` can discover `chat` while a suitable target is available.
+
+```json
+{"object":"list","data":[{"id":"chat","object":"model","created":0,"owned_by":"shenyu"}]}
+```
+
+The gateway lists aliases in sorted order using the selector protocol (OpenAI chat
+by default), `TEXT_INPUT` and `TEXT_OUTPUT` capabilities, prompt restrictions,
+available credentials and current cooldowns. The list is independent of the selector's
+`stream` default. Chat checks `STREAMING` when the effective request uses streaming.
+An unregistered protocol returns `503`. A caller with no eligible aliases receives
+an empty `data` array. List responses use `Cache-Control: no-store`.
+
+Discovery preserves the routing order and skips provider calls and AI Proxy's LLM
+metrics. If Agent Gateway already classified the route as LLM traffic, its own
+request metrics include discovery. Evaluation sampling skips all events with
+zero model attempts.
+
+### Target availability and policy updates
 
 A 429 starts a cooldown for that tenant and target across its aliases on this gateway.
 The cooldown is the longer of the configured interval and the positive upstream

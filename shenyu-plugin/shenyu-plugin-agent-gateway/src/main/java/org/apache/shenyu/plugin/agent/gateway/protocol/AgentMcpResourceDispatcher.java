@@ -95,10 +95,9 @@ final class AgentMcpResourceDispatcher {
             return Mono.error(new AgentMcpProtocolException(403, -32002, "Resource is not available", request.getId(), null));
         }
         if (remote.containsKey(matches.keySet().iterator().next())) {
-            return snapshot.readResource(uri, context);
+            return snapshot.readResource(uri, context, context::notifyAttempt);
         }
-        return registry.read(uri, context.getAllowedResources(), () -> new AgentToolInvocation(context.getRequestId(), context.getSubject(), new JsonObject(),
-                        context.getRuleId(), context.getConfigurationVersion(), context.getDeadline(), request.getClientCapabilities()))
+        return registry.read(uri, context.getAllowedResources(), () -> invocation(context, request), context::notifyAttempt)
                 .map(contents -> {
                     try {
                         ObjectNode result = mapper.createObjectNode();
@@ -118,5 +117,11 @@ final class AgentMcpResourceDispatcher {
 
     private Map<String, ObjectNode> remote(final AgentMcpRemoteCatalog.Snapshot snapshot) {
         return Objects.isNull(snapshot) ? Map.of() : snapshot.resourceDefinitions();
+    }
+
+    private AgentToolInvocation invocation(final AgentMcpExecutionContext context, final AgentMcpRequest request) {
+        AgentToolInvocation base = new AgentToolInvocation(context.getRequestId(), context.getSubject(), new JsonObject(),
+                context.getRuleId(), context.getConfigurationVersion(), context.getDeadline(), request.getClientCapabilities());
+        return new AgentToolInvocation(base, context.getTenant().orElse(null));
     }
 }

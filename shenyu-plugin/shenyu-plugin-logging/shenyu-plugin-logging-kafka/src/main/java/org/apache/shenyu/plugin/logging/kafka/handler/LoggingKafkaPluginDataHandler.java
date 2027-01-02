@@ -70,6 +70,12 @@ public class LoggingKafkaPluginDataHandler extends AbstractLogPluginDataHandler<
     protected void doRefreshConfig(final KafkaLogCollectConfig.KafkaLogConfig globalLogConfig) {
         KafkaLogCollectConfig.INSTANCE.setKafkaLogConfig(globalLogConfig);
         KAFKA_LOG_COLLECT_CLIENT.initClient(globalLogConfig);
+        // the selectors without a topic use the one of the plugin. The map holds the selectors of all logging plugins
+        getSelectApiConfigMap().forEach((selectorId, config) -> {
+            if (config instanceof KafkaLogCollectConfig.LogApiConfig && StringUtils.isBlank(config.getTopic())) {
+                KafkaClientCache.getInstance().initKafkaClient(selectorId, (KafkaLogCollectConfig.LogApiConfig) config);
+            }
+        });
     }
 
     @Override

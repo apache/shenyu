@@ -18,11 +18,14 @@
 package org.apache.shenyu.plugin.ai.proxy.enhanced.service;
 
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.shenyu.common.ai.AiPromptRequestFacts;
 import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmission;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiExactResponseCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiModelTargetCredentials;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
@@ -80,7 +83,7 @@ public final class AiProxyEngine {
     private AiProxyEngine(final Builder builder) {
         this.exchangePlanner = new AiExchangePlanner(
                 builder.protocols, builder.providers, builder.routeResolver);
-        AiAttemptExecutor attemptExecutor = new AiAttemptExecutor(builder.transport, builder.tracer);
+        AiAttemptExecutor attemptExecutor = new AiAttemptExecutor(builder.transport, builder.tracer, builder.admission);
         AiRetrySettings retrySettings = new AiRetrySettings(builder.retryProperties);
         this.passthroughExecutor = new AiPassthroughExecutor(builder.transport, builder.retryProperties, retrySettings, builder.tracer);
         AiAttemptEventEmitter eventEmitter = new AiAttemptEventEmitter(builder.attemptListener);
@@ -91,7 +94,7 @@ public final class AiProxyEngine {
         AiAttemptOrchestrator attemptOrchestrator = new AiAttemptOrchestrator(
                 exchangePlanner, attemptExecutor, retrySettings, eventEmitter, statusOutcomeResolver);
         this.executionCoordinator = new AiExecutionCoordinator(
-                attemptOrchestrator, builder.retryProperties, builder.responseCache);
+                attemptOrchestrator, builder.retryProperties, builder.responseCache, builder.admission);
         this.observationScope = new AiCallObservationScope(builder.observer);
     }
 
@@ -137,11 +140,28 @@ public final class AiProxyEngine {
                               final AiCommonConfig primaryConfig,
                               final Optional<AiCommonConfig> fallbackConfig,
                               final Function<AiUpstreamResponse, Mono<Void>> responseConsumer) {
+        return execute(requestBody, null, primaryConfig, fallbackConfig, responseConsumer);
+    }
+
+    /**
+     * Execute an exchange using a subscription-local snapshot for primary and fallback planning.
+     *
+     * @param requestBody original client request
+     * @param parsedPayload caller-owned request tree copied at subscription, or null to parse the body
+     * @param primaryConfig resolved primary configuration
+     * @param fallbackConfig resolved fallback configuration
+     * @param responseConsumer response boundary consuming the reactive body once
+     * @return completion or a classified failure
+     */
+    public Mono<Void> execute(final String requestBody, final JsonNode parsedPayload, final AiCommonConfig primaryConfig,
+                              final Optional<AiCommonConfig> fallbackConfig,
+                              final Function<AiUpstreamResponse, Mono<Void>> responseConsumer) {
         return observationScope.observe(responseConsumer, observedConsumer -> Mono.defer(() -> {
             AiCommonConfig resolvedPrimary = new AiCommonConfig(primaryConfig);
-            AiPreparedExchange primary = exchangePlanner.prepare(requestBody, resolvedPrimary);
+            ObjectNode payload = exchangePlanner.requestPayload(requestBody, parsedPayload);
+            AiPreparedExchange primary = exchangePlanner.prepare(requestBody, payload, resolvedPrimary);
             AiExecutionRequest executionRequest = new AiExecutionRequest(
-                    new AiExecutionState.RequestPayload(requestBody), resolvedPrimary, primary, fallbackConfig);
+                    new AiExecutionState.RequestPayload(requestBody, payload), resolvedPrimary, primary, fallbackConfig);
             return executionCoordinator.execute(executionRequest, observedConsumer);
         }));
     }
@@ -196,6 +216,8 @@ public final class AiProxyEngine {
 
         private AiExactResponseCache responseCache;
 
+        private AiConcurrencyAdmission admission;
+
         private AiAttemptTracer tracer = AiAttemptTracer.noop();
 
         private Builder(final AiProxyProtocolFactory protocols, final AiProxyProviderFactory providers,
@@ -247,6 +269,17 @@ public final class AiProxyEngine {
          */
         public Builder responseCache(final AiExactResponseCache responseCache) {
             this.responseCache = responseCache;
+            return this;
+        }
+
+        /**
+         * Attach the opt-in concurrency admission (#8254).
+         *
+         * @param admission the admission component, or null to disable
+         * @return builder
+         */
+        public Builder admission(final AiConcurrencyAdmission admission) {
+            this.admission = admission;
             return this;
         }
 

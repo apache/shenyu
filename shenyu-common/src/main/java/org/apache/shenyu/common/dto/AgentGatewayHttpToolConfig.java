@@ -21,6 +21,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
 
+import java.math.BigDecimal;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
@@ -47,6 +48,14 @@ public final class AgentGatewayHttpToolConfig {
     private static final String REQUEST_CONFIG = "requestConfig";
 
     private static final int MAX_DESCRIPTION_LENGTH = 2048;
+
+    private static final int MAX_ARGUMENT_LENGTH = 2048;
+
+    private static final String INTEGER = "integer";
+
+    private static final String QUERY = "query";
+
+    private static final String BODY = "body";
 
     private static final String IDENTITY_DELEGATION = "identityDelegation";
 
@@ -254,7 +263,7 @@ public final class AgentGatewayHttpToolConfig {
                 JsonObject property = object(entry.getValue(), "property");
                 fields(property, Set.of("type", DESCRIPTION));
                 String type = text(property, "type", 16);
-                if (!Set.of("string", "number", "integer", "boolean").contains(type)) {
+                if (!Set.of("string", "number", INTEGER, "boolean").contains(type)) {
                     throw invalid();
                 }
                 if (property.has(DESCRIPTION)) {
@@ -291,7 +300,7 @@ public final class AgentGatewayHttpToolConfig {
             Map<String, String> parsedPositions = new LinkedHashMap<>();
             mapping.keySet().forEach(key -> {
                 String position = text(mapping, key, 8);
-                if (!Set.of("query", "body").contains(position) || ("GET".equals(method) && "body".equals(position))) {
+                if (!Set.of(QUERY, BODY).contains(position) || ("GET".equals(method) && BODY.equals(position))) {
                     throw invalid();
                 }
                 parsedPositions.put(key, position);
@@ -344,23 +353,32 @@ public final class AgentGatewayHttpToolConfig {
                 }
                 JsonPrimitive value = entry.getValue().getAsJsonPrimitive();
                 String type = types.get(entry.getKey());
-                if (value.toString().length() > 2048 || ("string".equals(type) && !value.isString())
-                        || ("boolean".equals(type) && !value.isBoolean())
-                        || (Set.of("number", "integer").contains(type) && !value.isNumber())) {
+                boolean numeric = "number".equals(type) || INTEGER.equals(type);
+                if (value.toString().length() > MAX_ARGUMENT_LENGTH || numeric && !value.isNumber()) {
                     throw invalid();
                 }
-                if (Set.of("number", "integer").contains(type)) {
+                if ("string".equals(type) && !value.isString() || "boolean".equals(type) && !value.isBoolean()) {
+                    throw invalid();
+                }
+                if (numeric) {
                     try {
-                        if ("integer".equals(type)) {
-                            value.getAsBigDecimal().toBigIntegerExact();
-                        } else {
-                            value.getAsBigDecimal();
+                        BigDecimal number = value.getAsBigDecimal();
+                        if (INTEGER.equals(type)) {
+                            validateInteger(number.stripTrailingZeros(), positions.get(entry.getKey()));
                         }
                     } catch (NumberFormatException | ArithmeticException error) {
                         throw invalid();
                     }
                 }
             });
+        }
+
+        private void validateInteger(final BigDecimal number, final String position) {
+            // Bound the plain query representation before expanding a positive exponent.
+            long length = (long) number.precision() - number.scale() + (number.signum() < 0 ? 1 : 0);
+            if (number.scale() > 0 || QUERY.equals(position) && length > MAX_ARGUMENT_LENGTH) {
+                throw invalid();
+            }
         }
 
         /**
@@ -372,8 +390,10 @@ public final class AgentGatewayHttpToolConfig {
             validate(arguments);
             StringBuilder target = new StringBuilder(path);
             positions.forEach((key, position) -> {
-                if ("query".equals(position) && arguments.has(key)) {
-                    target.append(target.indexOf("?") < 0 ? '?' : '&').append(encode(key)).append('=').append(encode(arguments.get(key).getAsString()));
+                if (QUERY.equals(position) && arguments.has(key)) {
+                    JsonElement value = arguments.get(key);
+                    String text = INTEGER.equals(types.get(key)) ? value.getAsBigDecimal().stripTrailingZeros().toPlainString() : value.getAsString();
+                    target.append(target.indexOf("?") < 0 ? '?' : '&').append(encode(key)).append('=').append(encode(text));
                 }
             });
             return target.toString();
@@ -383,7 +403,7 @@ public final class AgentGatewayHttpToolConfig {
             validate(arguments);
             JsonObject body = new JsonObject();
             positions.forEach((key, position) -> {
-                if ("body".equals(position) && arguments.has(key)) {
+                if (BODY.equals(position) && arguments.has(key)) {
                     body.add(key, arguments.get(key).deepCopy());
                 }
             });

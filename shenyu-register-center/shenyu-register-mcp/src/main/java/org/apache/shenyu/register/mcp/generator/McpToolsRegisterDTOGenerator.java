@@ -39,7 +39,15 @@ public class McpToolsRegisterDTOGenerator {
         JsonObject paths = openApiJsonObject.getAsJsonObject(OpenApiConstants.OPEN_API_PATH_KEY);
         JsonObject path = paths.getAsJsonObject(url);
         JsonObject method = path.getAsJsonObject(shenyuMcpTool.getMethod());
-        JsonArray parameters = method.getAsJsonArray(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_KEY);
+        // Real-world documents very often contain parameter-less operations (e.g. GET list
+        // endpoints): the parameters array is absent rather than empty — and some generators
+        // emit an explicit "parameters": null — so read it tolerantly and treat "no parameters"
+        // as an empty tool parameter list (regression: petstore v3). has() alone is not enough:
+        // getAsJsonArray throws ClassCastException on an explicit null, trading the NPE for a CCE.
+        JsonArray parameters = method.has(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_KEY)
+                && !method.get(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_KEY).isJsonNull()
+                ? method.getAsJsonArray(OpenApiConstants.OPEN_API_PATH_OPERATION_METHOD_PARAMETERS_KEY)
+                : new JsonArray();
 
         JsonObject requestConfig = McpRequestConfigGenerator.generateRequestConfig(url, shenyuMcpTool.getMethod(), method, shenyuMcpTool.getRequestConfig());
         root.addProperty(ShenyuToolConfigConstants.REQUEST_CONFIG_KEY, requestConfig.toString());
@@ -56,6 +64,10 @@ public class McpToolsRegisterDTOGenerator {
     }
 
     public static JsonArray parameterFormatting(final JsonArray parameters) {
+
+        if (Objects.isNull(parameters)) {
+            return new JsonArray();
+        }
 
         JsonArray formattedParameters = parameters.deepCopy();
         formattedParameters.forEach(parameter -> {

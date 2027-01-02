@@ -141,8 +141,9 @@ API-key identity from arbitrary principals.
 The tenant is available to a provider through the request-local Reactor
 `AgentMcpExecutionContext.getTenant()`; no identity header is added to remote
 MCP calls. The bridge neither logs credentials/claims nor owns SDK/key lifecycles.
-Cross-request context/event unification and additional authentication adapters
-remain separate work.
+For scope mappings, opaque tokens or OAuth2 login, use the separate
+[principal adapter](../../docs/agent-gateway-principal-authorization.md)
+and disable `security.jwt`.
 
 ### Explicit resource grants in built-in adapters
 
@@ -335,7 +336,7 @@ uses per-request version metadata rather than an initialization handshake.
 | `tools/call` | One authorized local Provider or remote tool invocation per subscription, without retry |
 | `resources/list`, `resources/templates/list` | Complete permission-filtered local/remote lists; inbound cursors are rejected |
 | `resources/read` | One authorized registered resource; its URI is an identifier, never a caller-selected destination |
-| Successful response | JSON object, or one final `event: message` SSE frame; no progress stream |
+| Successful response | JSON or one final SSE frame by default; explicitly selected native tools can stream numeric progress before the final frame |
 | Inbound lifecycle | No `initialize`, protocol session, GET listener or session DELETE endpoint; outbound sessions are managed separately |
 | `prompts/list`, `prompts/get` | See [authorized prompts](../../docs/agent-gateway-prompts.md) |
 | Other methods | Rejected; no MRTR, Tasks or subscriptions |
@@ -439,6 +440,7 @@ policies have their own budgets.
 | --- | --- | --- |
 | `allowedTools` / `allowedOrigins` | Empty sets | Explicit unique names / exact HTTP(S) origins; no wildcard grant |
 | `responseMode` | `json` | `json` or `sse`; does not relax Accept validation |
+| `progressTools` | Empty set | Explicit subset of `allowedTools`. Requires SSE, a native remote tool and an authorized caller with a progress token. |
 | `timeoutMs` | 30000 | Integer 100–120000 |
 | `maxRequestBytes` | 262144 | Integer 1024–1048576, UTF-8 bytes |
 | `maxResponseBytes` | 1048576 | Integer 1024–4194304, includes SSE framing |
@@ -586,8 +588,19 @@ SHENYU_MCP_SDK_INTEROP=true ./mvnw -pl shenyu-plugin/shenyu-plugin-agent-gateway
   -Dtest=McpSdkInteropTest -Dsurefire.failIfNoSpecifiedTests=false
 ```
 
-The test starts local SDK processes and two independent gateways. The Surefire
-report for `McpSdkInteropTest` should show one executed test and zero skips.
+This opt-in Maven command runs two tests. One invokes
+`node --test src/test/interop/progress.test.mjs` to verify progress ordering
+with the published SDK alone. The other routes SDK calls through two independent
+gateways. The Surefire report for `McpSdkInteropTest` should show two executed
+tests and zero skips.
+Inspect `progress.events` in the module's `target/mcp-interop-8196.json` for
+monotonic timestamps. Both SDK callbacks must precede the upstream return
+and the final client result. A separate call checks upstream termination on
+disconnect. The previously recorded #8196 baseline predates this extension.
+
+Each Server may also carry the optional trusted payload budgets described in
+[Remote payload budgets](#remote-payload-budgets). Omitting both keeps the legacy
+8 KiB transport limit, so existing configurations are unchanged.
 
 Admin validates unknown/duplicate/missing fields, bounds and endpoint syntax
 before saving or importing; the gateway uses the same parser. Existing data-sync
@@ -665,14 +678,82 @@ local tools. The entry returns HTTP 503 / JSON-RPC `-32023` rather than a generi
 gateway-bug error. There is no implicit last-good-generation or local-only fallback.
 An explicit empty remote configuration can restore a complete local-only view.
 
-Both outbound profiles accept JSON or a single final SSE response. They bound tool
+By default both outbound profiles accept JSON or a single final SSE response. They bound tool
 pagination and calls and reject delegation of nonempty request `_meta`. Only the
 legacy profile supports opt-in resource pagination and reads, and prompt pagination and retrieval.
 The limits are 8 servers, 4 pages per server, 16 remote tools, 8 KiB per request
-or response, 64 in-flight requests per client and a 5-second directory update.
+or response by default (per-server configurable within the documented bounds),
+64 in-flight requests per client and a 5-second directory update.
 Legacy sessions have a 5-minute idle threshold and a 2-second DELETE timeout.
 The trusted request deadline bounds the individual HTTP future; cancellation does not promise
 remote business rollback, termination of arbitrary backend code or stopped billing.
+
+For `native-2026-07-28` calls, a rule such as
+`{"allowedTools":["reports.run"],"responseMode":"sse","progressTools":["reports.run"]}`
+allows a client to send `params._meta.progressToken`. Each update carries only
+the caller's token, numeric progress and optional total. The same authorization,
+admission, deadline and terminal audit apply to the whole call. Updates do not
+create extra attempts or expose upstream message text. The filtered final result
+is sent once. Without a token, the existing single-response behavior applies.
+A progress call requires HTTP 200 and `text/event-stream` from the upstream.
+A different status or content type (including JSON) returns HTTP 502 with
+JSON-RPC `-32028`, “Upstream did not return a progress stream”. The tool may
+already have run, so the gateway never retries the call.
+
+The queue holds eight updates per call, plus one item requested by the merge
+stage. If a slow reader fills the queue, the next update aborts the call and
+cancels the upstream exchange. The gateway does not combine or drop updates
+to keep the call running. After streaming starts, a failure closes the stream
+without a second response.
+
+Upgrade gateways before enabling the field in Admin. See the [MCP tool progress contract](../../issue-spec/specs/mcp-tool-progress/spec.md).
+
+### Remote payload budgets
+
+Every remote Server accepts two optional integer fields, `remoteRequestBytes` and
+`remoteResponseBytes`. They are trusted **plugin** configuration: they are parsed
+and validated by the same shared parser in Admin and gateway, captured in the
+immutable `RemoteServerBinding.Config` snapshot when a directory generation is
+created, and never read from a rule handle, Agent request, request `_meta` or
+result metadata.
+
+| Field | Default | Minimum | Hard maximum |
+|---|---|---|---|
+| `remoteRequestBytes` | `8192` | `1024` | `65536` |
+| `remoteResponseBytes` | `8192` | `1024` | `1048576` |
+
+```json
+{"aggregation":{"revision":"orders-v2","servers":[{"name":"orders","endpoint":"https://192.0.2.10:443/mcp","credentialRef":"service/orders","credentialVersion":"v1","remoteRequestBytes":16384,"remoteResponseBytes":32768}]}}
+```
+
+Both outbound profiles count serialized UTF-8 request bodies before sending.
+Response limits count raw body bytes, including the envelope and SSE framing,
+for discovery, handshake, pagination and calls. For a native progress call the
+configured `remoteResponseBytes` bounds the whole raw stream, that is every
+`notifications/progress` update plus the terminal result, SSE framing
+included. The effective cap is therefore the smaller of `remoteResponseBytes`
+and the independent 64 KiB stream limit. The 8 KiB per normalized frame,
+64 KiB total and 128-event limits still apply inside that budget, so a legacy
+configuration that omits `remoteResponseBytes` keeps 8192 bytes for a native
+progress stream until it raises the field. Entry `maxRequestBytes` and
+`maxResponseBytes` remain independent limits.
+
+Rejection happens at the earliest layer that can decide:
+
+- Admin/import rejects out-of-range, non-integer, duplicate or unknown fields
+  before persistence, through the shared configuration contract;
+- the gateway rejects the same configuration while validating a data-sync update
+  and keeps the previous generation;
+- the remote client refuses requests above `remoteRequestBytes` before dispatch;
+- both transports reject oversized `Content-Length` or any non-identity
+  `Content-Encoding` before reading the body. They never inflate compressed
+  data. Chunked and SSE responses are cancelled when observed bytes exceed
+  the limit, without retrying the call.
+
+These are per-exchange limits, not a heap reservation. At 8 servers and 64
+in-flight calls per client, the sum of response budgets is 4 MiB by default
+or 512 MiB at the maximum, before admission limits. Allow for request data,
+buffer copies, decoded objects and draining generations when sizing the heap.
 
 ### Managed refresh timing and recovery
 
@@ -803,6 +884,61 @@ continue to run normally. Per-client method/status summaries are written under
 the module's `target/official-prompts-*.json`; they contain fixture data only.
 This demonstrates the pinned SDK client path, not arbitrary-client compatibility.
 
+#### Connecting with `@modelcontextprotocol/client`
+
+The Agent Gateway MCP entry accepts only the `2026-07-28` request-scoped
+contract and does not accept legacy `initialize` handshakes. Tested with
+`@modelcontextprotocol/client@2.4.0` on Node.js `v24.21.0`:
+
+| `Client` option | First request observed | Result against `2026-07-28` entry |
+| --- | --- | --- |
+| Omitted (default) | `POST initialize` (`protocolVersion: "2025-11-25"`, no `_meta.io.modelcontextprotocol/protocolVersion`, no `MCP-Protocol-Version` or `Mcp-Method` header) | Rejected (HTTP 400 / JSON-RPC `-32602`, `Missing or invalid request metadata`) |
+| `{ versionNegotiation: { mode: 'auto' } }` | `POST server/discover` (`MCP-Protocol-Version: 2026-07-28`) | Succeeds through `server/discover`, `tools/list`, `tools/call` |
+| `{ versionNegotiation: { mode: { pin: '2026-07-28' } } }` | `POST server/discover` (`MCP-Protocol-Version: 2026-07-28`) | Succeeds through `server/discover`, `tools/list`, `tools/call` |
+
+Minimal example (pinning `2026-07-28` explicitly is recommended when you know
+the route targets this entry; replace `{ pin: '2026-07-28' }` with `'auto'` if
+you want negotiation on compatible servers):
+
+```typescript
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+
+const url = new URL('http://127.0.0.1:9195/mcp');
+const transport = new StreamableHTTPClientTransport(url);
+const client = new Client(
+  { name: 'example-client', version: '1.0.0' },
+  { versionNegotiation: { mode: { pin: '2026-07-28' } } },
+);
+
+try {
+  await client.connect(transport);
+  const { tools } = await client.listTools();
+  const result = await client.callTool({ name: 'echo', arguments: { msg: 'hi' } });
+  console.log({ tools: tools.map(tool => tool.name), result });
+} finally {
+  await client.close();
+}
+```
+
+- Both `auto` and `pin: '2026-07-28'` sent `Accept: application/json, text/event-stream`,
+  `Content-Type: application/json`, `MCP-Protocol-Version: 2026-07-28`, `Mcp-Method`,
+  and (for `tools/call`) `Mcp-Name`, and succeeded against both JSON and SSE
+  responses.
+- **Version negotiation vs. response format:** `versionNegotiation` selects the
+  MCP wire contract (`server/discover` vs. `initialize`). The gateway rule's
+  `responseMode` (`"json"` or `"sse"`) controls only the successful response
+  encoding; clients must still advertise both `application/json` and
+  `text/event-stream` in `Accept` regardless of `responseMode`.
+- **Legacy clients:** Initialization-based clients (such as 1.x SDK releases or
+  2.x clients left in default mode) should connect to the legacy MCP Server
+  URL/path configured in ShenYu (for example `/mcp` or another route served by
+  `shenyu-plugin-mcp-server`) rather than this `2026-07-28` Agent Gateway entry.
+- Verified with `@modelcontextprotocol/client@2.4.0` on Node.js `v24.21.0`
+  against a local HTTP stub matching `AgentMcpRequestParser`'s rejection for
+  missing request metadata and the `2026-07-28` JSON/SSE response contract;
+  other SDK versions (such as `2.5.0` or `1.32.2`) and a full gateway process
+  were not re-run in this check.
+
 ### Legacy outbound session recovery
 
 The request-owned adapter remembers the optional `MCP-Session-Id` returned by the older
@@ -928,6 +1064,13 @@ registration, decode the original identifier once, and use that fixed server's
 content identifiers must match the original requested resource and are rewritten
 to the exposed identifier; conflicting or malformed results are refused. Local
 providers cannot occupy the reserved `mcp-resource:` namespace.
+
+Repeated variables must have identical values. Reads fail before calling a
+provider if the variable boundaries are ambiguous. For example, expanding
+`library://books/{category}/{title}` with a title containing `%2F` can produce
+the same namespaced URI as a different category and title. Use a single
+variable for values that can contain the encoded separator. A single variable
+still preserves `%2F` without decoding it into a path separator.
 
 The initial contract supports exact resources and simple named URI-template
 variables, not all RFC6570 operators, subscriptions, list-change notifications or

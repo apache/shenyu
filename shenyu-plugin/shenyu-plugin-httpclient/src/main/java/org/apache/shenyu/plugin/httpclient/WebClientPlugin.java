@@ -25,6 +25,7 @@ import org.apache.shenyu.common.enums.UniqueHeaderEnum;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
 import org.apache.shenyu.plugin.api.utils.HttpRouteResponseHeaders;
 import org.apache.shenyu.plugin.base.utils.DeferredRequestHeader;
+import org.apache.shenyu.plugin.base.utils.GatewayResponseCookies;
 import org.apache.shenyu.plugin.base.utils.MediaTypeUtils;
 import org.apache.shenyu.plugin.httpclient.config.UpstreamPoolGroupRegistry;
 import org.apache.shenyu.plugin.httpclient.exception.ShenyuUpstreamStatusException;
@@ -190,9 +191,10 @@ public class WebClientPlugin extends AbstractHttpClientPlugin<ResponseEntity<Flu
                         exchange.getAttributes().put(Constants.CLIENT_RESPONSE_RESULT_TYPE, ResultEnum.ERROR.getName());
                     }
                     HttpRouteResponseHeaders.apply(exchange, () -> {
-                        HttpHeaders headers = exchange.getResponse().getHeaders();
+                        HttpHeaders headers = new HttpHeaders();
                         headers.putAll(fluxResponseEntity.getHeaders());
                         this.duplicateHeaders(exchange, headers, UniqueHeaderEnum.RESP_UNIQUE_HEADER);
+                        GatewayResponseCookies.copyResponseHeaders(exchange, exchange.getResponse(), headers);
                         exchange.getResponse().setStatusCode(fluxResponseEntity.getStatusCode());
                     });
                     exchange.getAttributes().put(Constants.CLIENT_RESPONSE_ATTR, fluxResponseEntity);

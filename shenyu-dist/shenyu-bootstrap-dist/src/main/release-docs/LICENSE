@@ -246,6 +246,7 @@ The text of each license is the standard Apache 2.0 license.
     commons-logging 1.2: https://github.com/apache/commons-logging, Apache 2.0
     commons-pool2 2.12.1: https://commons.apache.org/proper/commons-pool, Apache 2.0
     commons-validator 1.7: https://github.com/apache/commons-validator, Apache 2.0
+    concurrentlinkedhashmap-lru 1.4.2: https://github.com/ben-manes/concurrentlinkedhashmap, Apache 2.0
     curator-client 5.7.0:  https://github.com/apache/curator, Apache 2.0
     curator-framework 5.7.0:  https://github.com/apache/curator, Apache 2.0
     curator-recipes 5.7.0:  https://github.com/apache/curator, Apache 2.0
@@ -254,6 +255,7 @@ The text of each license is the standard Apache 2.0 license.
     error_prone_annotations 2.41.0: https://github.com/google/error-prone, Apache 2.0
     failsafe 2.4.4: https://github.com/jhalterman/failsafe, Apache 2.0
     failureaccess 1.0.3: https://github.com/google/guava, Apache 2.0
+    fastjson 2.0.66: https://github.com/alibaba/fastjson2, Apache 2.0
     fastjson2 2.0.66: https://github.com/alibaba/fastjson2, Apache 2.0
     grpc-api 1.65.1 https://github.com/grpc/grpc, Apache 2.0
     grpc-util 1.65.1 https://github.com/grpc/grpc, Apache 2.0
@@ -349,9 +351,9 @@ The text of each license is the standard Apache 2.0 license.
     proto-google-common-protos 2.29.0: https://github.com/googleapis/common-protos-java, Apache 2.0
     reactor-core 3.7.19: https://github.com/reactor/reactor-core, Apache 2.0
     reactor-extra 3.5.5: https://github.com/reactor/reactor-addons, Apache 2.0
-    reactor-netty 1.2.18: https://github.com/reactor/reactor-netty, Apache 2.0
-    reactor-netty-core 1.2.18: https://github.com/reactor/reactor-netty, Apache 2.0
-    reactor-netty-http 1.2.18: https://github.com/reactor/reactor-netty, Apache 2.0
+    reactor-netty 1.2.17: https://github.com/reactor/reactor-netty, Apache 2.0
+    reactor-netty-core 1.2.17: https://github.com/reactor/reactor-netty, Apache 2.0
+    reactor-netty-http 1.2.17: https://github.com/reactor/reactor-netty, Apache 2.0
     resilience4j-circuitbreaker 1.7.1: https://resilience4j.readme.io, Apache 2.0
     resilience4j-core 1.7.1: https://resilience4j.readme.io, Apache 2.0
     resilience4j-ratelimiter 1.7.1: https://resilience4j.readme.io, Apache 2.0

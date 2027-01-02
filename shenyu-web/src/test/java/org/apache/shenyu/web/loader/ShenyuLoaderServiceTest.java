@@ -31,7 +31,10 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.context.ApplicationContext;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.BufferedOutputStream;
 import java.io.FileOutputStream;
@@ -40,13 +43,20 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.file.Path;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.jar.JarOutputStream;
 import java.util.zip.ZipEntry;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.when;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Test for ShenyuLoaderServiceTest.
@@ -99,13 +109,61 @@ public class ShenyuLoaderServiceTest {
         ShenyuLoaderService shenyuLoaderService = new ShenyuLoaderService(shenyuWebHandler, commonPluginDataSubscriber, shenyuConfig);
         final Method loaderExtPlugins = ShenyuLoaderService.class.getDeclaredMethod("loadExtOrUploadPlugins", PluginData.class);
         loaderExtPlugins.setAccessible(true);
-        loaderExtPlugins.invoke(shenyuLoaderService, mock(PluginData.class));
+        try {
+            loaderExtPlugins.invoke(shenyuLoaderService, mock(PluginData.class));
 
-        doThrow(ShenyuException.class).when(shenyuWebHandler).putExtPlugins(any());
-        loaderExtPlugins.invoke(shenyuLoaderService, mock(PluginData.class));
+            doThrow(ShenyuException.class).when(shenyuWebHandler).putExtPlugins(any());
+            loaderExtPlugins.invoke(shenyuLoaderService, mock(PluginData.class));
 
-        extPlugin.setPath("test");
-        loaderExtPlugins.invoke(shenyuLoaderService, mock(PluginData.class));
-        ShenyuPluginLoader.getInstance().close();
+            extPlugin.setPath("test");
+            loaderExtPlugins.invoke(shenyuLoaderService, mock(PluginData.class));
+        } finally {
+            shenyuLoaderService.destroy();
+            ShenyuPluginLoader.getInstance().close();
+        }
+    }
+
+    @Test
+    public void enabledLoaderIsDestroyedWithApplicationContext() {
+        ShenyuConfig config = new ShenyuConfig();
+        config.getExtPlugin().setEnabled(true);
+        config.getExtPlugin().setPath(folder.toString());
+        AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext();
+        context.registerBean(ShenyuConfig.class, () -> config);
+        context.registerBean(ShenyuWebHandler.class, () -> mock(ShenyuWebHandler.class));
+        context.registerBean(CommonPluginDataSubscriber.class, () -> mock(CommonPluginDataSubscriber.class));
+        context.registerBean(ShenyuLoaderService.class, () -> new ShenyuLoaderService(
+                context.getBean(ShenyuWebHandler.class), context.getBean(CommonPluginDataSubscriber.class), config));
+        context.refresh();
+
+        ShenyuLoaderService service = context.getBean(ShenyuLoaderService.class);
+        ScheduledThreadPoolExecutor executor = (ScheduledThreadPoolExecutor) ReflectionTestUtils.getField(service, "executor");
+        ScheduledFuture<?> scheduledTask = (ScheduledFuture<?>) ReflectionTestUtils.getField(service, "scheduledTask");
+        assertNotNull(executor);
+        assertNotNull(scheduledTask);
+        assertFalse(executor.isShutdown());
+        try {
+            context.close();
+        } finally {
+            assertTrue(scheduledTask.isCancelled());
+            assertTrue(executor.isShutdown());
+        }
+
+        DisposableBean disposable = (DisposableBean) service;
+        assertDoesNotThrow(disposable::destroy);
+        assertDoesNotThrow(disposable::destroy);
+    }
+
+    @Test
+    public void disabledLoaderDoesNotCreateScheduler() {
+        ShenyuConfig config = new ShenyuConfig();
+        config.getExtPlugin().setEnabled(false);
+        ShenyuLoaderService service = new ShenyuLoaderService(mock(ShenyuWebHandler.class),
+                mock(CommonPluginDataSubscriber.class), config);
+
+        assertNull(ReflectionTestUtils.getField(service, "executor"));
+        assertNull(ReflectionTestUtils.getField(service, "scheduledTask"));
+        DisposableBean disposable = (DisposableBean) service;
+        assertDoesNotThrow(disposable::destroy);
     }
 }

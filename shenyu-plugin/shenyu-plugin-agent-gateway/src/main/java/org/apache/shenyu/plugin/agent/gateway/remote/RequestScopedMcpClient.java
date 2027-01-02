@@ -17,8 +17,7 @@
 
 package org.apache.shenyu.plugin.agent.gateway.remote;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.modelcontextprotocol.common.McpTransportContext;
@@ -26,6 +25,8 @@ import io.modelcontextprotocol.spec.McpSchema;
 import org.apache.http.HttpHost;
 import org.apache.http.HttpRequest;
 import org.apache.shenyu.common.tracing.AgentTraceContext;
+import org.apache.shenyu.plugin.agent.gateway.AgentGatewayConstants;
+import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpProgress;
 import org.apache.shenyu.plugin.agent.gateway.protocol.AgentMcpRemoteCatalog;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.SignalType;
@@ -71,9 +72,7 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
 
     private static final int HTTP_TOO_MANY_REQUESTS = 429;
 
-    private static final ObjectMapper JSON = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION).enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
-
-    private static final int MAX_REQUEST_BYTES = 8192;
+    private static final ObjectMapper JSON = RemoteMcpHttpSupport.JSON;
 
     private static final int MAX_IN_FLIGHT = 64;
 
@@ -90,6 +89,8 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
     private final URI endpoint;
 
     private final String name;
+
+    private final int maxRequestBytes;
 
     private final String authorization;
 
@@ -172,9 +173,11 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
             throw new SecurityException("Route does not match the credential binding");
         }
         this.route = Objects.requireNonNull(route, "route");
-        http = ApacheRemoteMcpTransport.create(route, testContext);
+        http = ApacheRemoteMcpTransport.create(route, testContext, binding.config().responseBytes());
         this.endpoint = binding.config().endpoint();
         this.name = binding.config().name();
+        // Trusted, immutable budget snapshot captured at binding time; request metadata cannot change it.
+        this.maxRequestBytes = binding.config().requestBytes();
         this.authorization = binding.authorization();
         this.observer = observer;
         this.sessionIdleTtl = sessionIdleTtl;
@@ -184,7 +187,7 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
     private Mono<McpSchema.InitializeResult> createHandshake() {
         Mono<McpSchema.InitializeResult> initialized = cacheHandshakeStage(Mono.defer(() -> recoveryAllowed.getAsBoolean()
                 ? request("initialize", Map.of("protocolVersion", VERSION, "capabilities", Map.of(),
-                "clientInfo", Map.of("name", "shenyu-agent-gateway", "version", "2.7.2-SNAPSHOT")), false)
+                "clientInfo", Map.of("name", "shenyu-agent-gateway", "version", AgentGatewayConstants.MCP_SERVER_VERSION)), false)
                 : Mono.error(new AgentMcpRemoteCatalog.CatalogUnavailableException()))
             .map(result -> {
                 if (!VERSION.equals(result.path("protocolVersion").asText())) {
@@ -235,9 +238,16 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
     public Mono<McpSchema.ListToolsResult> listTools(final String cursor) {
         return ready().then(
             Mono.defer(() ->
-                request("tools/list", Objects.isNull(cursor) ? Map.of() : Map.of("cursor", cursor), false).map(result ->
-                    JSON.convertValue(result, McpSchema.ListToolsResult.class)
-                )
+                request("tools/list", Objects.isNull(cursor) ? Map.of() : Map.of("cursor", cursor), false).map(result -> {
+                    JsonNode tools = result.path("tools");
+                    if (!tools.isArray() || result.has("nextCursor") && !result.path("nextCursor").isTextual()) {
+                        throw new IllegalArgumentException("Invalid upstream tool page");
+                    }
+                    for (JsonNode tool : tools) {
+                        RemoteMcpHttpSupport.validateRawToolMetadata(tool);
+                    }
+                    return JSON.convertValue(result, McpSchema.ListToolsResult.class);
+                })
             )
         );
     }
@@ -281,15 +291,16 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
     public Mono<ObjectNode> callRaw(final McpSchema.CallToolRequest request) {
         // Defensive JSON snapshot at assembly; each subscription gets its own outbound id.
         ObjectNode snapshot = JSON.valueToTree(request);
-        return ready().then(
-            Mono.defer(() -> {
-                RemoteTransportPolicy.callMetadata(snapshot);
-                return request("tools/call", snapshot.deepCopy(), false).map(result -> {
-                    RemoteTransportPolicy.resultMetadata(result);
-                    return result;
-                });
-            })
-        );
+        return Mono.deferContextual(context -> {
+            if (context.hasKey(AgentMcpProgress.class)) {
+                return Mono.error(new AgentMcpProgress.UnsupportedProfileException());
+            }
+            RemoteTransportPolicy.callMetadata(snapshot);
+            return ready().then(Mono.defer(() -> request("tools/call", snapshot.deepCopy(), false))).map(result -> {
+                RemoteTransportPolicy.resultMetadata(result);
+                return result;
+            });
+        });
     }
 
     private Mono<Void> ready() {
@@ -384,7 +395,7 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
                 return Mono.error(new TimeoutException("Deadline expired before upstream side effect"));
             }
             byte[] requestBytes = message.toString().getBytes(StandardCharsets.UTF_8);
-            if (requestBytes.length > MAX_REQUEST_BYTES) {
+            if (requestBytes.length > maxRequestBytes) {
                 return Mono.error(new IllegalArgumentException("Request byte limit"));
             }
             // A shared handshake, directory refresh or session cleanup never belongs to an Agent call.
@@ -453,7 +464,8 @@ public final class RequestScopedMcpClient implements RemoteMcpEndpoint {
             }
             return JSON.createObjectNode();
         }
-        String contentType = header(response, CONTENT_TYPE_HEADER).split(";")[0].trim();
+        String contentType = RemoteMcpHttpSupport.parseMediaType(
+                response.headers().getOrDefault(CONTENT_TYPE_HEADER.toLowerCase(Locale.ROOT), List.of()));
         ObjectNode envelope = RemoteMcpHttpSupport.decodeEnvelope(response.body(), contentType, false);
         validateEnvelope(envelope, id);
         synchronized (sessionLock) {

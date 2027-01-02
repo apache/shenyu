@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -387,6 +388,51 @@ class RemoteCatalogLifecycleTest {
         assertFalse(manager.diagnosticsState().cleanupFailures().isEmpty());
     }
 
+    @ParameterizedTest(name = "after shutdown times out, cleanup retry fails = {0}")
+    @ValueSource(booleans = {false, true})
+    void shutdownRetriesLateCleanupAfterTimingOutWithAnActiveCall(final boolean retryFails) {
+        RemoteCatalogLifecycle manager = new RemoteCatalogLifecycle(3);
+        Fake client = new Fake("busy");
+        client.result = Sinks.one();
+        client.failClose = true;
+        manager.refresh(List.of(config(client))).block(WAIT);
+        final var call = manager.callRaw("orders.lookup", TOOLS, TOOLS, Map.of()).toFuture();
+
+        StepVerifier.withVirtualTime(manager::closeGracefully)
+                .expectSubscription()
+                .expectNoEvent(Duration.ofMillis(5999))
+                .thenAwait(Duration.ofMillis(1))
+                .expectError(TimeoutException.class)
+                .verify(WAIT);
+        assertFalse(call.isDone());
+        assertEquals(1, manager.diagnosticsState().references());
+        assertEquals(0, client.closes.get());
+        assertThrows(CatalogUnavailableException.class, () -> manager.withSnapshot(directory -> Mono.just(true)).block(WAIT));
+
+        ObjectNode result = client.json.createObjectNode().put("version", "busy");
+        assertEquals(Sinks.EmitResult.OK, client.result.tryEmitValue(result));
+        assertEquals(result, Mono.fromFuture(call).block(WAIT));
+        assertEquals(0, manager.diagnosticsState().references());
+        assertEquals(2, client.closes.get());
+        assertEquals(1, manager.diagnosticsState().clients());
+
+        // The last lease drained after the first shutdown subscriber had timed out.
+        client.failClose = retryFails;
+        if (retryFails) {
+            StepVerifier.create(manager.closeGracefully())
+                    .expectErrorMatches(error -> error instanceof IllegalStateException && "Client cleanup failed".equals(error.getMessage()))
+                    .verify(WAIT);
+            assertEquals(3, client.closes.get());
+            assertEquals(1, manager.diagnosticsState().clients());
+            client.failClose = false;
+        }
+        StepVerifier.create(manager.closeGracefully()).expectComplete().verify(WAIT);
+        assertEquals(retryFails ? 4 : 3, client.closes.get());
+        assertEquals(0, manager.diagnosticsState().clients());
+        assertFalse(manager.diagnosticsState().cleanupFailures().isEmpty(), "Historical failures survive recovery");
+        assertEquals(1, client.callSubscriptions.get());
+    }
+
     @Test
     void failedCloseRemainsObservableAndSuccessfulRetryAllowsCleanShutdown() {
         Fake client = new Fake("bad");
@@ -575,6 +621,8 @@ class RemoteCatalogLifecycleTest {
 
         private final AtomicInteger closes = new AtomicInteger();
 
+        private final AtomicInteger callSubscriptions = new AtomicInteger();
+
         private Sinks.One<ObjectNode> result;
 
         private Sinks.One<McpSchema.InitializeResult> handshake;
@@ -639,7 +687,9 @@ class RemoteCatalogLifecycleTest {
 
         @Override
         public Mono<ObjectNode> callRaw(final McpSchema.CallToolRequest request) {
-            return Objects.isNull(result) ? Mono.just(json.createObjectNode().put("version", version).put("original", request.name())) : result.asMono();
+            Mono<ObjectNode> response = Objects.isNull(result)
+                    ? Mono.just(json.createObjectNode().put("version", version).put("original", request.name())) : result.asMono();
+            return response.doOnSubscribe(ignored -> callSubscriptions.incrementAndGet());
         }
 
         @Override

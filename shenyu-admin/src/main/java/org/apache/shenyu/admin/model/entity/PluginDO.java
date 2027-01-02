@@ -27,6 +27,7 @@ import java.sql.Timestamp;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * The config field has been added in 2.0
@@ -60,6 +61,10 @@ public final class PluginDO extends BaseDO {
      * plugin sort.
      */
     private Integer sort;
+
+    private Set<String> sortAfter;
+
+    private Set<String> sortBefore;
 
     private byte[] pluginJar;
 
@@ -184,6 +189,42 @@ public final class PluginDO extends BaseDO {
     }
 
     /**
+     * Gets the value of sortAfter.
+     *
+     * @return the value of sortAfter
+     */
+    public Set<String> getSortAfter() {
+        return sortAfter;
+    }
+
+    /**
+     * Sets the sortAfter.
+     *
+     * @param sortAfter sortAfter
+     */
+    public void setSortAfter(final Set<String> sortAfter) {
+        this.sortAfter = sortAfter;
+    }
+
+    /**
+     * Gets the value of sortBefore.
+     *
+     * @return the value of sortBefore
+     */
+    public Set<String> getSortBefore() {
+        return sortBefore;
+    }
+
+    /**
+     * Sets the sortBefore.
+     *
+     * @param sortBefore sortBefore
+     */
+    public void setSortBefore(final Set<String> sortBefore) {
+        this.sortBefore = sortBefore;
+    }
+
+    /**
      * builder method.
      *
      * @return builder object.
@@ -207,6 +248,8 @@ public final class PluginDO extends BaseDO {
                     .enabled(item.getEnabled())
                     .role(item.getRole())
                     .sort(item.getSort())
+                    .sortAfter(item.getSortAfter())
+                    .sortBefore(item.getSortBefore())
                     .dateUpdated(currentTime)
                     .build();
 
@@ -238,6 +281,8 @@ public final class PluginDO extends BaseDO {
                     .enabled(item.getEnabled())
                     .role(item.getRole())
                     .sort(item.getSort())
+                    .sortAfter(item.getSortAfter())
+                    .sortBefore(item.getSortBefore())
                     .dateUpdated(currentTime)
                     .build();
 
@@ -271,12 +316,14 @@ public final class PluginDO extends BaseDO {
                 && Objects.equals(enabled, pluginDO.enabled)
                 && Objects.equals(role, pluginDO.role)
                 && Objects.equals(sort, pluginDO.sort)
+                && Objects.equals(sortAfter, pluginDO.sortAfter)
+                && Objects.equals(sortBefore, pluginDO.sortBefore)
                 && Arrays.equals(pluginJar, pluginDO.pluginJar);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(super.hashCode(), name, config, enabled, role, sort);
+        return Objects.hash(super.hashCode(), name, config, enabled, role, sort, sortAfter, sortBefore);
     }
 
     public static final class PluginDOBuilder {
@@ -296,6 +343,10 @@ public final class PluginDO extends BaseDO {
         private String role;
 
         private Integer sort;
+
+        private Set<String> sortAfter;
+
+        private Set<String> sortBefore;
 
         private byte[] pluginJar;
 
@@ -391,6 +442,28 @@ public final class PluginDO extends BaseDO {
         }
 
         /**
+         * sortAfter.
+         *
+         * @param sortAfter the sortAfter.
+         * @return PluginDOBuilder.
+         */
+        public PluginDOBuilder sortAfter(final Set<String> sortAfter) {
+            this.sortAfter = sortAfter;
+            return this;
+        }
+
+        /**
+         * sortBefore.
+         *
+         * @param sortBefore the sortBefore.
+         * @return PluginDOBuilder.
+         */
+        public PluginDOBuilder sortBefore(final Set<String> sortBefore) {
+            this.sortBefore = sortBefore;
+            return this;
+        }
+
+        /**
          * pluginJar.
          *
          * @param pluginJar  the  pluginJar.
@@ -418,6 +491,8 @@ public final class PluginDO extends BaseDO {
             pluginDO.setEnabled(enabled);
             pluginDO.setRole(role);
             pluginDO.setSort(sort);
+            pluginDO.setSortAfter(sortAfter);
+            pluginDO.setSortBefore(sortBefore);
             pluginDO.setPluginJar(pluginJar);
             return pluginDO;
         }

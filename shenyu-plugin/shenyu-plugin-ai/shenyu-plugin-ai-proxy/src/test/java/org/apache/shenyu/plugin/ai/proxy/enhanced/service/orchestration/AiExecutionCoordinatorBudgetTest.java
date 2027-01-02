@@ -25,11 +25,15 @@ import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.common.metrics.AiTerminalEvent;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.AiProxyTestUtils;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmission;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmissionProperties;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.AiProxyProtocolFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiChat;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.AiProxyProviderFactory;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.provider.OpenAi;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyEngine;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.AiProxyRetryProperties;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiAttemptExecutor;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiExecutionState;
@@ -49,6 +53,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -173,6 +178,40 @@ class AiExecutionCoordinatorBudgetTest {
         assertNotNull(logicalFacts, "the logical request still reports the effective budget it ran under");
         assertNull(logicalFacts.remainingBudgetMillis(),
                 "no admission decision was made, so no remaining budget was observed");
+    }
+
+    @Test
+    void modelRejectionStartsNoAttemptAndCancellationFreesBothPermits() {
+        final AiConcurrencyAdmissionProperties bounds = new AiConcurrencyAdmissionProperties();
+        bounds.setModelMaxInflight(1);
+        bounds.setModelMaxWaiting(0);
+        final AiConcurrencyAdmission admission = new AiConcurrencyAdmission(bounds);
+        final AtomicInteger calls = new AtomicInteger();
+        final AtomicInteger spans = new AtomicInteger();
+        final AiProxyEngine engine = AiProxyEngine.builder(new AiProxyProtocolFactory(List.of(new OpenAiChat())),
+                new AiProxyProviderFactory(List.of(new OpenAi())), AiProxyTestUtils.protocolRouteResolver(), request -> {
+                    calls.incrementAndGet();
+                    return Mono.never();
+                }).admission(admission).tracer((identity, context) -> {
+                    spans.incrementAndGet();
+                    return (outcome, status) -> {
+                    };
+                }).build();
+        final AiCommonConfig config = openAiConfig();
+        config.setModel("configured");
+        final AgentRequestContext tenant = new AgentRequestContext("req", "llm", "sel", "rule").withIdentity("orders", "user");
+        final Mono<Void> call = engine.execute(REQUEST_BODY, config, Optional.empty(), response -> Mono.empty())
+                .contextWrite(context -> context.put(AgentRequestContext.REACTOR_KEY, tenant));
+        StepVerifier.create(call).then(() -> {
+            assertEquals(1, admission.inflightOf("model:configured"));
+            StepVerifier.create(call).expectErrorMatches(error -> error instanceof AiProxyException proxy
+                    && proxy.getKind() == AiProxyException.Kind.ADMISSION).verify(BUDGET);
+            assertEquals(1, admission.inflightOf("tenant:orders"));
+            assertEquals(1, calls.get());
+            assertEquals(1, spans.get());
+        }).thenCancel().verify(BUDGET);
+        assertEquals(0, admission.inflightOf("model:configured"));
+        assertEquals(0, admission.inflightOf("tenant:orders"));
     }
 
     private AiExecutionCoordinator coordinator() {

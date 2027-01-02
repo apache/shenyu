@@ -23,6 +23,7 @@ import org.apache.shenyu.common.utils.DateUtils;
 
 import java.io.Serializable;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Plugin list response containing metadata only, without JAR content.
@@ -55,6 +56,16 @@ public class PluginListVO implements Serializable {
      * plugin sort.
      */
     private Integer sort;
+
+    /**
+     * plugin names to sort after.
+     */
+    private Set<String> sortAfter;
+
+    /**
+     * plugin names to sort before.
+     */
+    private Set<String> sortBefore;
 
     /**
      * whether enabled.
@@ -190,6 +201,42 @@ public class PluginListVO implements Serializable {
     }
 
     /**
+     * Gets the value of sortAfter.
+     *
+     * @return the value of sortAfter
+     */
+    public Set<String> getSortAfter() {
+        return sortAfter;
+    }
+
+    /**
+     * Sets the sortAfter.
+     *
+     * @param sortAfter sortAfter
+     */
+    public void setSortAfter(final Set<String> sortAfter) {
+        this.sortAfter = sortAfter;
+    }
+
+    /**
+     * Gets the value of sortBefore.
+     *
+     * @return the value of sortBefore
+     */
+    public Set<String> getSortBefore() {
+        return sortBefore;
+    }
+
+    /**
+     * Sets the sortBefore.
+     *
+     * @param sortBefore sortBefore
+     */
+    public void setSortBefore(final Set<String> sortBefore) {
+        this.sortBefore = sortBefore;
+    }
+
+    /**
      * Gets the value of enabled.
      *
      * @return the value of enabled
@@ -268,10 +315,13 @@ public class PluginListVO implements Serializable {
      * @return {@linkplain PluginListVO}
      */
     public static PluginListVO buildPluginListVO(final PluginDO pluginDO) {
-        return new PluginListVO(pluginDO.getId(), pluginDO.getRole(), pluginDO.getName(),
+        PluginListVO pluginListVO = new PluginListVO(pluginDO.getId(), pluginDO.getRole(), pluginDO.getName(),
                 pluginDO.getConfig(), pluginDO.getSort(), pluginDO.getEnabled(),
                 DateUtils.localDateTimeToString(pluginDO.getDateCreated().toLocalDateTime()),
                 DateUtils.localDateTimeToString(pluginDO.getDateUpdated().toLocalDateTime()),
                 Lists.newArrayList());
+        pluginListVO.setSortAfter(pluginDO.getSortAfter());
+        pluginListVO.setSortBefore(pluginDO.getSortBefore());
+        return pluginListVO;
     }
 }

@@ -121,6 +121,11 @@ public enum PluginEnum {
     REWRITE(90, 0, "rewrite"),
 
     /**
+     * Internal post-rewrite WAF check plugin enum.
+     */
+    POST_REWRITE_WAF(REWRITE.code + 1, 0, "postRewriteWaf"),
+
+    /**
      * Jwe payload plugin enum.
      */
     JWE_PAYLOAD(99, 0, "jwePayload"),
