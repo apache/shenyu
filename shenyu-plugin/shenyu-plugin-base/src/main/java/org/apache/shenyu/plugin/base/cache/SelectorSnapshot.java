@@ -49,8 +49,12 @@ public final class SelectorSnapshot {
      */
     private volatile SelectorIndex index;
 
-    private SelectorSnapshot(final List<SelectorData> selectors) {
+    // Only a frozen bucket can keep this decision across requests. Legacy DTOs remain mutable.
+    private final Boolean publishedPathOnly;
+
+    private SelectorSnapshot(final List<SelectorData> selectors, final boolean published) {
         this.selectors = selectors;
+        this.publishedPathOnly = published ? MatchCacheEligibility.pathOnlySelectorSet(selectors) : null;
     }
 
     /**
@@ -62,7 +66,19 @@ public final class SelectorSnapshot {
      */
     public static SelectorSnapshot of(final List<SelectorData> selectors) {
         final List<SelectorData> safe = Objects.isNull(selectors) ? List.of() : selectors;
-        return new SelectorSnapshot(safe);
+        return new SelectorSnapshot(safe, false);
+    }
+
+    static SelectorSnapshot of(final List<SelectorData> selectors, final boolean published) {
+        return new SelectorSnapshot(selectors, published);
+    }
+
+    /**
+     * Check the entire selector bucket, even when the index narrows the request candidates.
+     * @return whether selector choice depends on the path alone
+     */
+    public boolean isPathOnly() {
+        return Objects.nonNull(publishedPathOnly) ? publishedPathOnly : MatchCacheEligibility.pathOnlySelectorSet(selectors);
     }
 
     /**

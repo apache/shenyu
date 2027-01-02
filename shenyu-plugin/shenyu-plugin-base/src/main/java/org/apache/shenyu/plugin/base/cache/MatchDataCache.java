@@ -25,9 +25,9 @@ import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.utils.MapUtils;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.ConcurrentMap;
 
 
@@ -38,16 +38,20 @@ public final class MatchDataCache {
 
     private static final MatchDataCache INSTANCE = new MatchDataCache();
 
+    private static final ReadOnly READ_ONLY = new ReadOnly();
+
+    private static volatile PublishedMatches publishedMatches = new PublishedMatches();
+
     /**
      * pluginName -> LRUMap.
      */
-    private static final ConcurrentMap<String, Map<String, SelectorData>> SELECTOR_DATA_MAP = Maps.newConcurrentMap();
+    private final ConcurrentMap<String, Map<String, SelectorData>> selectorDataMap = Maps.newConcurrentMap();
     
     /**
      * plugin name -> LRU Map.
      * LRU Map: path or selector-scoped path -> rule data.
      */
-    private static final ConcurrentMap<String, Map<String, RuleData>> RULE_DATA_MAP = Maps.newConcurrentMap();
+    private final ConcurrentMap<String, Map<String, RuleData>> ruleDataMap = Maps.newConcurrentMap();
 
     private MatchDataCache() {
     }
@@ -62,12 +66,31 @@ public final class MatchDataCache {
     }
 
     /**
+     * Access isolated derived matches for the frozen configuration contract.
+     * @return shared access without exposing the backing maps
+     */
+    public ReadOnly readOnly() {
+        return READ_ONLY;
+    }
+
+    /**
+     * Retire derived matches after publication or explicit invalidation. Late stores
+     * into the retired holder cannot become visible through the current holder.
+     */
+    static void invalidatePublished() {
+        publishedMatches = new PublishedMatches();
+    }
+
+    /**
      * Remove selector data.
      *
      * @param pluginName the pluginName
      */
     public void removeSelectorData(final String pluginName) {
-        SELECTOR_DATA_MAP.remove(pluginName);
+        if (this == INSTANCE) {
+            invalidatePublished();
+        }
+        selectorDataMap.remove(pluginName);
     }
     
     /**
@@ -77,13 +100,16 @@ public final class MatchDataCache {
      * @param selectorId selector id
      */
     public void removeSelectorData(final String pluginName, final String selectorId) {
+        if (this == INSTANCE) {
+            invalidatePublished();
+        }
         if (StringUtils.isBlank(pluginName)) {
             // a dangling selector carries no plugin name, so its entries may live under any plugin bucket
-            SELECTOR_DATA_MAP.values().forEach(pathSelectorCache ->
+            selectorDataMap.values().forEach(pathSelectorCache ->
                     pathSelectorCache.entrySet().removeIf(entry -> selectorId.equals(entry.getValue().getId())));
             return;
         }
-        Map<String, SelectorData> pathSelectorCache = SELECTOR_DATA_MAP.get(pluginName);
+        Map<String, SelectorData> pathSelectorCache = selectorDataMap.get(pluginName);
         if (Objects.isNull(pathSelectorCache) || pathSelectorCache.isEmpty()) {
             return;
         }
@@ -96,10 +122,13 @@ public final class MatchDataCache {
      * @param pluginName plugin name
      */
     public void removeEmptySelectorData(final String pluginName) {
+        if (this == INSTANCE) {
+            invalidatePublished();
+        }
         if (StringUtils.isBlank(pluginName)) {
             return;
         }
-        Map<String, SelectorData> pathSelectorCache = SELECTOR_DATA_MAP.get(pluginName);
+        Map<String, SelectorData> pathSelectorCache = selectorDataMap.get(pluginName);
         if (Objects.isNull(pathSelectorCache) || pathSelectorCache.isEmpty()) {
             return;
         }
@@ -110,7 +139,10 @@ public final class MatchDataCache {
      * Clean selector data.
      */
     public void cleanSelectorData() {
-        SELECTOR_DATA_MAP.clear();
+        if (this == INSTANCE) {
+            invalidatePublished();
+        }
+        selectorDataMap.clear();
     }
 
     /**
@@ -135,7 +167,7 @@ public final class MatchDataCache {
      * @param ttl lifetime in milliseconds
      */
     public void cacheSelectorData(final String path, final SelectorData selectorData, final int initialCapacity, final long maximumSize, final long ttl) {
-        MapUtils.computeIfAbsent(SELECTOR_DATA_MAP, selectorData.getPluginName(), map ->
+        MapUtils.computeIfAbsent(selectorDataMap, selectorData.getPluginName(), map ->
                 new WindowTinyLFUMap<>(initialCapacity, ttl, maximumSize, Boolean.FALSE)).put(path, selectorData);
     }
 
@@ -147,8 +179,8 @@ public final class MatchDataCache {
      * @return the selector data
      */
     public SelectorData obtainSelectorData(final String pluginName, final String path) {
-        final Map<String, SelectorData> lruMap = SELECTOR_DATA_MAP.get(pluginName);
-        return Optional.ofNullable(lruMap).orElse(Maps.newHashMap()).get(path);
+        final Map<String, SelectorData> lruMap = selectorDataMap.get(pluginName);
+        return Objects.isNull(lruMap) ? null : lruMap.get(path);
     }
     
     /**
@@ -173,7 +205,7 @@ public final class MatchDataCache {
      * @param ttl lifetime in milliseconds
      */
     public void cacheRuleData(final String path, final RuleData ruleData, final int initialCapacity, final long maximumSize, final long ttl) {
-        MapUtils.computeIfAbsent(RULE_DATA_MAP, ruleData.getPluginName(), map ->
+        MapUtils.computeIfAbsent(ruleDataMap, ruleData.getPluginName(), map ->
                 new WindowTinyLFUMap<>(initialCapacity, ttl, maximumSize, Boolean.FALSE)).put(path, ruleData);
     }
 
@@ -198,7 +230,10 @@ public final class MatchDataCache {
      * @param pluginName pluginName
      */
     public void removeRuleData(final String pluginName) {
-        RULE_DATA_MAP.remove(pluginName);
+        if (this == INSTANCE) {
+            invalidatePublished();
+        }
+        ruleDataMap.remove(pluginName);
     }
     
     /**
@@ -208,13 +243,16 @@ public final class MatchDataCache {
      * @param ruleId ruleId
      */
     public void removeRuleData(final String pluginName, final String ruleId) {
+        if (this == INSTANCE) {
+            invalidatePublished();
+        }
         if (StringUtils.isBlank(pluginName)) {
             // a rule of a deleted plugin carries no plugin name, so its entries may live under any plugin bucket
-            RULE_DATA_MAP.values().forEach(pathRuleDataCache ->
+            ruleDataMap.values().forEach(pathRuleDataCache ->
                     pathRuleDataCache.entrySet().removeIf(entry -> ruleId.equals(entry.getValue().getId())));
             return;
         }
-        Map<String, RuleData> pathRuleDataCache = RULE_DATA_MAP.get(pluginName);
+        Map<String, RuleData> pathRuleDataCache = ruleDataMap.get(pluginName);
         if (Objects.isNull(pathRuleDataCache) || pathRuleDataCache.isEmpty()) {
             return;
         }
@@ -228,13 +266,16 @@ public final class MatchDataCache {
      * @param selectorId selectorId
      */
     public void removeRuleDataBySelector(final String pluginName, final String selectorId) {
+        if (this == INSTANCE) {
+            invalidatePublished();
+        }
         if (StringUtils.isBlank(pluginName)) {
             // a dangling selector carries no plugin name, so its rule entries may live under any plugin bucket
-            RULE_DATA_MAP.values().forEach(pathRuleDataCache ->
+            ruleDataMap.values().forEach(pathRuleDataCache ->
                     pathRuleDataCache.entrySet().removeIf(entry -> selectorId.equals(entry.getValue().getSelectorId())));
             return;
         }
-        Map<String, RuleData> pathRuleDataCache = RULE_DATA_MAP.get(pluginName);
+        Map<String, RuleData> pathRuleDataCache = ruleDataMap.get(pluginName);
         if (Objects.isNull(pathRuleDataCache) || pathRuleDataCache.isEmpty()) {
             return;
         }
@@ -247,10 +288,13 @@ public final class MatchDataCache {
      * @param pluginName plugin name
      */
     public void removeEmptyRuleData(final String pluginName) {
+        if (this == INSTANCE) {
+            invalidatePublished();
+        }
         if (StringUtils.isBlank(pluginName)) {
             return;
         }
-        Map<String, RuleData> pathRuleDataCache = RULE_DATA_MAP.get(pluginName);
+        Map<String, RuleData> pathRuleDataCache = ruleDataMap.get(pluginName);
         if (Objects.isNull(pathRuleDataCache) || pathRuleDataCache.isEmpty()) {
             return;
         }
@@ -261,7 +305,10 @@ public final class MatchDataCache {
      * clear the cache.
      */
     public void cleanRuleDataData() {
-        RULE_DATA_MAP.clear();
+        if (this == INSTANCE) {
+            invalidatePublished();
+        }
+        ruleDataMap.clear();
     }
     
     /**
@@ -272,8 +319,8 @@ public final class MatchDataCache {
      * @return ruleData
      */
     public RuleData obtainRuleData(final String pluginName, final String path) {
-        final Map<String, RuleData> lruMap = RULE_DATA_MAP.get(pluginName);
-        return Optional.ofNullable(lruMap).orElse(Maps.newHashMap()).get(path);
+        final Map<String, RuleData> lruMap = ruleDataMap.get(pluginName);
+        return Objects.isNull(lruMap) ? null : lruMap.get(path);
     }
 
     /**
@@ -298,7 +345,7 @@ public final class MatchDataCache {
      * @return selector match cache
      */
     public ConcurrentMap<String, Map<String, SelectorData>> getSelectorMatchCache() {
-        return SELECTOR_DATA_MAP;
+        return selectorDataMap;
     }
     
     /**
@@ -307,7 +354,208 @@ public final class MatchDataCache {
      * @return rule match cache
      */
     public ConcurrentMap<String, Map<String, RuleData>> getRuleMatchCache() {
-        return RULE_DATA_MAP;
+        return ruleDataMap;
     }
     
+    /**
+     * Capacity and lifetime for a derived-match cache entry.
+     * @param initialCapacity initial capacity
+     * @param maximumSize maximum size
+     * @param ttl lifetime in milliseconds
+     */
+    public record MatchCacheSettings(int initialCapacity, long maximumSize, long ttl) {
+    }
+
+    /**
+     * Candidate lists captured before rule matching.
+     * @param selectorId selected selector id
+     * @param selectors selector candidates captured before matching
+     * @param rules rule candidates captured before matching
+     */
+    public record RuleMatchCandidates(String selectorId, List<SelectorData> selectors, List<RuleData> rules) {
+    }
+
+    /**
+     * Isolated match cache for already-frozen values. This API never freezes on the request path.
+     */
+    public static final class ReadOnly {
+
+        private ReadOnly() {
+        }
+
+        /**
+         * Capture the derived-match holder before reading configuration candidates.
+         * Reuse this holder for every lookup and store in the same request.
+         * @return current holder, retired by publication or invalidation
+         */
+        public PublishedMatches capture() {
+            return publishedMatches;
+        }
+
+        /**
+         * Get a frozen matched selector from the current holder.
+         * @param pluginName plugin name
+         * @param path request path
+         * @return frozen value or null
+         */
+        public SelectorData obtainSelectorData(final String pluginName, final String path) {
+            return capture().obtainSelectorData(pluginName, path);
+        }
+
+        /**
+         * Get a frozen matched rule from the current holder.
+         * @param pluginName plugin name
+         * @param path request path
+         * @return frozen value or null
+         */
+        public RuleData obtainRuleData(final String pluginName, final String path) {
+            return capture().obtainRuleData(pluginName, path);
+        }
+
+        /**
+         * Cache a frozen selector in the current holder.
+         * @param path request path
+         * @param data frozen selector
+         * @param initialCapacity initial capacity
+         * @param maximumSize maximum size
+         * @param ttl lifetime in milliseconds
+         */
+        public void cacheSelectorData(final String path, final SelectorData data, final int initialCapacity, final long maximumSize, final long ttl) {
+            capture().cacheSelectorData(path, data, initialCapacity, maximumSize, ttl);
+        }
+
+        /**
+         * Cache a frozen selector while its candidates remain published.
+         * @param path request path
+         * @param data frozen result, including a negative sentinel
+         * @param selectors candidate list captured before matching
+         * @param settings capacity and lifetime for the entry
+         */
+        public void cacheSelectorData(final String path, final SelectorData data, final List<SelectorData> selectors,
+                                      final MatchCacheSettings settings) {
+            capture().cacheSelectorData(path, data, selectors, settings);
+        }
+
+        /**
+         * Cache a frozen rule in the current holder.
+         * @param path request path
+         * @param data frozen rule
+         * @param initialCapacity initial capacity
+         * @param maximumSize maximum size
+         * @param ttl lifetime in milliseconds
+         */
+        public void cacheRuleData(final String path, final RuleData data, final int initialCapacity, final long maximumSize, final long ttl) {
+            capture().cacheRuleData(path, data, initialCapacity, maximumSize, ttl);
+        }
+
+        /**
+         * Cache a frozen rule while its candidates remain published.
+         * @param path request path
+         * @param data frozen result, including a negative sentinel
+         * @param candidates candidate lists and selected selector id captured before matching
+         * @param settings capacity and lifetime for the entry
+         */
+        public void cacheRuleData(final String path, final RuleData data, final RuleMatchCandidates candidates,
+                                  final MatchCacheSettings settings) {
+            capture().cacheRuleData(path, data, candidates, settings);
+        }
+    }
+
+    /**
+     * Bounded derived matches belonging to one publication epoch. Publication and
+     * invalidation replace the holder rather than contending with request stores.
+     */
+    public static final class PublishedMatches {
+
+        private final MatchDataCache cache = new MatchDataCache();
+
+        private PublishedMatches() {
+        }
+
+        /**
+         * Get a frozen matched selector.
+         * @param pluginName plugin name
+         * @param path request path
+         * @return frozen value or null
+         */
+        public SelectorData obtainSelectorData(final String pluginName, final String path) {
+            return this == publishedMatches ? cache.obtainSelectorData(pluginName, path) : null;
+        }
+
+        /**
+         * Get a frozen matched rule.
+         * @param pluginName plugin name
+         * @param path request path
+         * @return frozen value or null
+         */
+        public RuleData obtainRuleData(final String pluginName, final String path) {
+            return this == publishedMatches ? cache.obtainRuleData(pluginName, path) : null;
+        }
+
+        /**
+         * Cache a previously published selector without copying it.
+         * @param path request path
+         * @param data frozen selector
+         * @param initialCapacity initial capacity
+         * @param maximumSize maximum size
+         * @param ttl lifetime in milliseconds
+         */
+        public void cacheSelectorData(final String path, final SelectorData data, final int initialCapacity, final long maximumSize, final long ttl) {
+            if (!data.frozen()) {
+                throw new IllegalArgumentException("Read-only matching requires a frozen selector");
+            }
+            if (this == publishedMatches) {
+                cache.cacheSelectorData(path, data, initialCapacity, maximumSize, ttl);
+            }
+        }
+
+        /**
+         * Store a selector result only while its complete candidate list is still published.
+         * A stale in-flight result may still execute, but cannot refill the current holder.
+         * @param path request path
+         * @param data frozen result, including a negative sentinel
+         * @param selectors candidate list captured before matching
+         * @param settings capacity and lifetime for the entry
+         */
+        public void cacheSelectorData(final String path, final SelectorData data, final List<SelectorData> selectors,
+                                      final MatchCacheSettings settings) {
+            if (BaseDataCache.getInstance().readOnly().obtainSelectorData(data.getPluginName()) == selectors) {
+                cacheSelectorData(path, data, settings.initialCapacity(), settings.maximumSize(), settings.ttl());
+            }
+        }
+
+        /**
+         * Cache a previously published rule without copying it.
+         * @param path request path
+         * @param data frozen rule
+         * @param initialCapacity initial capacity
+         * @param maximumSize maximum size
+         * @param ttl lifetime in milliseconds
+         */
+        public void cacheRuleData(final String path, final RuleData data, final int initialCapacity, final long maximumSize, final long ttl) {
+            if (!data.frozen()) {
+                throw new IllegalArgumentException("Read-only matching requires a frozen rule");
+            }
+            if (this == publishedMatches) {
+                cache.cacheRuleData(path, data, initialCapacity, maximumSize, ttl);
+            }
+        }
+
+        /**
+         * Store a rule result only while both complete candidate lists are still published.
+         * The selector id is required even for a negative rule sentinel.
+         * @param path request path
+         * @param data frozen result, including a negative sentinel
+         * @param candidates candidate lists and selected selector id captured before matching
+         * @param settings capacity and lifetime for the entry
+         */
+        public void cacheRuleData(final String path, final RuleData data, final RuleMatchCandidates candidates,
+                                  final MatchCacheSettings settings) {
+            BaseDataCache.ReadOnly base = BaseDataCache.getInstance().readOnly();
+            if (base.obtainSelectorData(data.getPluginName()) == candidates.selectors()
+                    && base.obtainRuleData(candidates.selectorId()) == candidates.rules()) {
+                cacheRuleData(path, data, settings.initialCapacity(), settings.maximumSize(), settings.ttl());
+            }
+        }
+    }
 }

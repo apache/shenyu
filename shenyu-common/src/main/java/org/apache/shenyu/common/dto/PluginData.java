@@ -17,6 +17,8 @@
 
 package org.apache.shenyu.common.dto;
 
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.Objects;
 import java.util.Set;
 
@@ -104,6 +106,24 @@ public class PluginData extends BaseData {
     }
 
     /**
+     * Copy the values without changing the source.
+     *
+     * @param source source data
+     */
+    PluginData(final PluginData source) {
+        super(source);
+        this.config = source.config;
+        this.role = source.role;
+        this.pluginJar = source.pluginJar;
+        this.sortAfter = freezeNames(source.sortAfter);
+        this.sortBefore = freezeNames(source.sortBefore);
+    }
+
+    private static Set<String> freezeNames(final Set<String> names) {
+        return Objects.isNull(names) ? null : Collections.unmodifiableSet(new LinkedHashSet<>(names));
+    }
+
+    /**
      * class builder.
      *
      * @return Builder
@@ -127,6 +147,7 @@ public class PluginData extends BaseData {
      * @param config config
      */
     public void setConfig(final String config) {
+        checkMutable();
         this.config = config;
     }
 
@@ -145,6 +166,7 @@ public class PluginData extends BaseData {
      * @param role role
      */
     public void setRole(final String role) {
+        checkMutable();
         this.role = role;
     }
 
@@ -163,6 +185,7 @@ public class PluginData extends BaseData {
      * @param pluginJar pluginJar
      */
     public void setPluginJar(final String pluginJar) {
+        checkMutable();
         this.pluginJar = pluginJar;
     }
 
@@ -181,6 +204,7 @@ public class PluginData extends BaseData {
      * @param sortAfter target plugin names this plugin should be ordered after
      */
     public void setSortAfter(final Set<String> sortAfter) {
+        checkMutable();
         this.sortAfter = sortAfter;
     }
 
@@ -199,6 +223,7 @@ public class PluginData extends BaseData {
      * @param sortBefore target plugin names this plugin should be ordered before
      */
     public void setSortBefore(final Set<String> sortBefore) {
+        checkMutable();
         this.sortBefore = sortBefore;
     }
 

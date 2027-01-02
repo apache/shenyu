@@ -139,6 +139,7 @@ public final class SelectorCacheState {
                                       final ConcurrentMap<String, List<SelectorData>> nextSelectors) {
         final Map<String, SelectorSnapshot> nextSnapshots = new HashMap<>(snapshots);
         nextSnapshots.putAll(replacements);
+        nextSnapshots.keySet().retainAll(nextSelectors.keySet());
         return new SelectorCacheState(nextSelectors, Map.copyOf(nextSnapshots));
     }
 }
