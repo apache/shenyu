@@ -18,7 +18,7 @@
 import sys
 from pathlib import Path
 
-PROVIDERS = ("zookeeper", "etcd", "nacos", "eureka", "kubernetes")
+PROVIDERS = ("zookeeper", "nacos", "eureka", "kubernetes")
 COMPATIBILITY_PROVIDERS = set(PROVIDERS)
 LEAN_MODULES = (
     "shenyu-registry/shenyu-registry-api",
