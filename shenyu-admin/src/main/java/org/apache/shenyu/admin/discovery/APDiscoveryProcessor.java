@@ -20,19 +20,15 @@ package org.apache.shenyu.admin.discovery;
 import org.apache.shenyu.admin.discovery.listener.DataChangedEventListener;
 import org.apache.shenyu.admin.discovery.listener.DiscoveryDataChangedEvent;
 import org.apache.shenyu.admin.exception.ShenyuAdminException;
-import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.mapper.DiscoveryUpstreamMapper;
 import org.apache.shenyu.admin.model.dto.DiscoveryHandlerDTO;
 import org.apache.shenyu.admin.model.dto.ProxySelectorDTO;
 import org.apache.shenyu.admin.model.entity.DiscoveryDO;
 import org.apache.shenyu.admin.service.fencing.RegistrationFencingGuard;
-import org.apache.shenyu.admin.transfer.DiscoveryTransfer;
-import org.apache.shenyu.common.enums.ConfigGroupEnum;
-import org.apache.shenyu.common.enums.DataEventTypeEnum;
 import org.apache.shenyu.registry.api.ShenyuInstanceRegisterRepository;
 import org.apache.shenyu.registry.api.event.ChangedEventListener;
+import org.springframework.transaction.PlatformTransactionManager;
 
-import java.util.Collections;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.locks.ReadWriteLock;
@@ -50,7 +46,7 @@ public class APDiscoveryProcessor extends AbstractDiscoveryProcessor {
      * @param discoveryUpstreamMapper discoveryUpstreamMapper
      */
     public APDiscoveryProcessor(final DiscoveryUpstreamMapper discoveryUpstreamMapper) {
-        this(discoveryUpstreamMapper, null);
+        this(discoveryUpstreamMapper, null, null, true);
     }
 
     /**
@@ -58,15 +54,13 @@ public class APDiscoveryProcessor extends AbstractDiscoveryProcessor {
      *
      * @param discoveryUpstreamMapper discoveryUpstreamMapper
      * @param registrationFencingGuard selector write guard
+     * @param transactionManager transaction manager
+     * @param active whether this processor may register watches before {@link #start()}
      */
     public APDiscoveryProcessor(final DiscoveryUpstreamMapper discoveryUpstreamMapper,
-                                final RegistrationFencingGuard registrationFencingGuard) {
-        this(discoveryUpstreamMapper, registrationFencingGuard, true);
-    }
-
-    public APDiscoveryProcessor(final DiscoveryUpstreamMapper discoveryUpstreamMapper,
-                                final RegistrationFencingGuard registrationFencingGuard, final boolean active) {
-        super(discoveryUpstreamMapper, registrationFencingGuard);
+                                final RegistrationFencingGuard registrationFencingGuard,
+                                final PlatformTransactionManager transactionManager, final boolean active) {
+        super(discoveryUpstreamMapper, registrationFencingGuard, transactionManager);
         this.active = active;
     }
 
@@ -113,13 +107,17 @@ public class APDiscoveryProcessor extends AbstractDiscoveryProcessor {
 
     @Override
     public synchronized void removeProxySelector(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {
-        removeChangedEventListener(discoveryHandlerDTO.getDiscoveryId(), buildProxySelectorKey(discoveryHandlerDTO.getListenerNode()));
         super.removeProxySelector(discoveryHandlerDTO, proxySelectorDTO);
     }
 
     @Override
     protected void refreshUpstreams(final DiscoveryHandlerDTO discoveryHandlerDTO, final ProxySelectorDTO proxySelectorDTO) {
         whileActive(() -> super.refreshUpstreams(discoveryHandlerDTO, proxySelectorDTO));
+    }
+
+    @Override
+    protected void reconcileUpstreams(final Runnable action) {
+        whileActive(action);
     }
 
     @Override
@@ -151,9 +149,7 @@ public class APDiscoveryProcessor extends AbstractDiscoveryProcessor {
             throw ex;
         }
         cacheKey.add(key);
-        DataChangedEvent dataChangedEvent = new DataChangedEvent(ConfigGroupEnum.PROXY_SELECTOR, DataEventTypeEnum.CREATE,
-                Collections.singletonList(DiscoveryTransfer.INSTANCE.mapToData(proxySelectorDTO)));
-        publishEvent(dataChangedEvent);
+        publishProxySelectorCreated(proxySelectorDTO);
     }
 
     private void onEvent(final String discoveryId, final String key, final DataChangedEventListener listener, final DiscoveryDataChangedEvent event) {

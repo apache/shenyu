@@ -22,11 +22,15 @@ import com.sun.net.httpserver.HttpServer;
 import jakarta.annotation.Resource;
 import org.apache.curator.test.TestingServer;
 import org.apache.shenyu.admin.AbstractSpringIntegrationTest;
+import org.apache.shenyu.admin.mapper.DiscoveryHandlerMapper;
 import org.apache.shenyu.admin.mapper.DiscoveryMapper;
+import org.apache.shenyu.admin.model.dto.DiscoveryHandlerDTO;
+import org.apache.shenyu.admin.model.dto.ProxySelectorDTO;
 import org.apache.shenyu.admin.listener.DataChangedEvent;
 import org.apache.shenyu.admin.service.DiscoveryService;
 import org.apache.shenyu.admin.model.entity.DiscoveryDO;
 import org.apache.shenyu.admin.service.register.ShenyuClientRegisterDivideServiceImpl;
+import org.apache.shenyu.admin.transfer.DiscoveryTransfer;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 import org.apache.shenyu.common.dto.DiscoveryUpstreamData;
@@ -102,6 +106,9 @@ public class ZookeeperClientDiscoveryIntegrationTest extends AbstractSpringInteg
 
     @Resource
     private DiscoveryMapper discoveryMapper;
+
+    @Resource
+    private DiscoveryHandlerMapper discoveryHandlerMapper;
 
     @Resource
     private ShenyuClientRegisterDivideServiceImpl divideRegistration;
@@ -324,6 +331,47 @@ public class ZookeeperClientDiscoveryIntegrationTest extends AbstractSpringInteg
                     .map(DiscoverySyncData.class::cast).anyMatch(data -> "zk-6525-a".equals(data.getSelectorId())
                             && (Objects.isNull(data.getUpstreamDataList()) || data.getUpstreamDataList().isEmpty())));
         }
+    }
+
+    @Test
+    public void testInstanceRemovedBeforeTheCommitOfAJoiningSelectorIsNotKept() throws Exception {
+        createSelector("a");
+        createSelector("join");
+        try (TestingServer server = new TestingServer()) {
+            final ShenyuInstanceRegisterRepository instance = startInstance(server, "a", 19195);
+            awaitUpstreams("a", List.of("127.0.0.1:19195"));
+            jdbcTemplate.update("INSERT INTO discovery_handler (id, discovery_id, handler, listener_node, props) "
+                    + "SELECT 'zk-6525-join', discovery_id, handler, listener_node, props FROM discovery_handler WHERE listener_node = ?", listenerNode("a"));
+            jdbcTemplate.update("INSERT INTO discovery_rel (id, plugin_name, discovery_handler_id, selector_id, proxy_selector_id) "
+                    + "VALUES ('zk-6525-join', 'divide', 'zk-6525-join', 'zk-6525-join', '')");
+            final DiscoveryHandlerDTO handler = DiscoveryTransfer.INSTANCE.mapToDTO(discoveryHandlerMapper.selectById("zk-6525-join"));
+            final ProxySelectorDTO selector = new ProxySelectorDTO();
+            selector.setId("zk-6525-join");
+            selector.setName("/zk-6525-join");
+            selector.setPluginName("divide");
+            selector.setNamespaceId(Constants.SYS_DEFAULT_NAMESPACE_ID);
+            applicationEvents.clear();
+            new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+                processorHolder.chooseProcessor("zookeeper").createProxySelector(handler, selector);
+                assertEquals(1, countJoinedUpstreams());
+                stopInstance(instance);
+                // the watch thread has handled the removal, but does not see the row of this transaction
+                awaitUpstreams("a", List.of());
+                assertEquals(1, countJoinedUpstreams());
+            });
+            assertEquals(0, countJoinedUpstreams());
+            final List<DiscoverySyncData> published = applicationEvents.stream(DataChangedEvent.class)
+                    .filter(event -> event.getGroupKey() == ConfigGroupEnum.DISCOVER_UPSTREAM)
+                    .flatMap(event -> event.getSource().stream()).filter(DiscoverySyncData.class::isInstance).map(DiscoverySyncData.class::cast)
+                    .filter(data -> "zk-6525-join".equals(data.getSelectorId())).toList();
+            assertEquals(1, published.get(0).getUpstreamDataList().size());
+            assertEquals(0, published.get(published.size() - 1).getUpstreamDataList().size());
+            registeredDiscoveries().forEach(discovery -> processorHolder.chooseProcessor(discovery.getDiscoveryType()).removeDiscovery(discovery));
+        }
+    }
+
+    private Integer countJoinedUpstreams() {
+        return jdbcTemplate.queryForObject("SELECT COUNT(*) FROM discovery_upstream WHERE discovery_handler_id = 'zk-6525-join'", Integer.class);
     }
 
     private void registerUri(final int port) {

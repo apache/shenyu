@@ -39,6 +39,9 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEvent;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionSynchronizationUtils;
 
 import java.util.Collections;
 import java.util.List;
@@ -52,11 +55,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -84,14 +90,9 @@ public final class APDiscoveryProcessorTest {
         processor = new APDiscoveryProcessor(discoveryUpstreamMapper);
         processor.setApplicationEventPublisher(eventPublisher);
 
-        DiscoveryDO discoveryDO = new DiscoveryDO();
-        discoveryDO.setId("disc-1");
-        discoveryDO.setDiscoveryType("zookeeper");
-        discoveryDO.setProps("{}");
-        discoveryDO.setServerList("127.0.0.1:2181");
         repositoryLoader.stubRepositories("zookeeper", discoveryRepository);
         doNothing().when(discoveryRepository).init(any(RegisterConfig.class));
-        processor.createDiscovery(discoveryDO);
+        processor.createDiscovery(discovery());
     }
 
     @Test
@@ -219,7 +220,8 @@ public final class APDiscoveryProcessorTest {
         watcherCaptor.getValue().onEvent("/k", "{\"url\":\"127.0.0.1:8081\",\"status\":0}", ChangedEventListener.Event.ADDED);
 
         ArgumentCaptor<ApplicationEvent> eventCaptor = ArgumentCaptor.forClass(ApplicationEvent.class);
-        verify(eventPublisher, times(5)).publishEvent(eventCaptor.capture());
+        // two created selectors, the snapshot of the second and its health refresh, and two events per selector for the added instance
+        verify(eventPublisher, times(8)).publishEvent(eventCaptor.capture());
         Set<String> updatedSelectors = eventCaptor.getAllValues().stream()
                 .filter(DataChangedEvent.class::isInstance)
                 .map(DataChangedEvent.class::cast)
@@ -229,5 +231,82 @@ public final class APDiscoveryProcessorTest {
                 .collect(Collectors.toSet());
         assertEquals(Set.of("sel-1", "sel-2"), updatedSelectors);
         verify(discoveryUpstreamMapper, never()).deleteByUrl(any(), any());
+    }
+
+    @Test
+    public void testRemovingOneSelectorKeepsTheSharedWatchForTheOther() {
+        processor.createProxySelector(sharedHandler("handler-1"), sharedSelector("sel-1"));
+        processor.createProxySelector(sharedHandler("handler-2"), sharedSelector("sel-2"));
+        final ChangedEventListener watch = sharedWatch();
+
+        processor.removeProxySelector(sharedHandler("handler-1"), sharedSelector("sel-1"));
+        watch.onEvent("wallet", "{\"url\":\"127.0.0.1:8080\",\"status\":0}", ChangedEventListener.Event.ADDED);
+
+        ArgumentCaptor<DiscoveryUpstreamDO> stored = ArgumentCaptor.forClass(DiscoveryUpstreamDO.class);
+        verify(discoveryUpstreamMapper).insert(stored.capture());
+        assertEquals("handler-2", stored.getValue().getDiscoveryHandlerId());
+        verify(discoveryRepository, never()).unWatchInstances(any());
+
+        processor.removeProxySelector(sharedHandler("handler-2"), sharedSelector("sel-2"));
+        watch.onEvent("wallet", "{\"url\":\"127.0.0.1:8081\",\"status\":0}", ChangedEventListener.Event.ADDED);
+
+        verify(discoveryRepository).unWatchInstances("wallet");
+        verify(discoveryUpstreamMapper, times(1)).insert(any());
+        assertEquals(0, processor.watchCount());
+    }
+
+    @Test
+    public void testStoppedProcessorDoesNotReconcileAJoinedSelector() {
+        processor = new APDiscoveryProcessor(discoveryUpstreamMapper, null, mock(PlatformTransactionManager.class), true);
+        processor.setApplicationEventPublisher(eventPublisher);
+        processor.createDiscovery(discovery());
+        processor.createProxySelector(sharedHandler("handler-1"), sharedSelector("sel-1"));
+        final ChangedEventListener watch = sharedWatch();
+        watch.onEvent("wallet", "{\"url\":\"127.0.0.1:8080\",\"status\":0}", ChangedEventListener.Event.ADDED);
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            processor.createProxySelector(sharedHandler("handler-2"), sharedSelector("sel-2"));
+            watch.onEvent("wallet", "{\"url\":\"127.0.0.1:8080\",\"status\":0}", ChangedEventListener.Event.DELETED);
+            processor.stop();
+            clearInvocations(discoveryUpstreamMapper, eventPublisher);
+            TransactionSynchronizationUtils.triggerAfterCommit();
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+
+        verifyNoInteractions(discoveryUpstreamMapper, eventPublisher);
+    }
+
+    private ChangedEventListener sharedWatch() {
+        ArgumentCaptor<ChangedEventListener> listener = ArgumentCaptor.forClass(ChangedEventListener.class);
+        verify(discoveryRepository).watchInstances(eq("wallet"), listener.capture());
+        return listener.getValue();
+    }
+
+    private DiscoveryHandlerDTO sharedHandler(final String id) {
+        DiscoveryHandlerDTO handler = new DiscoveryHandlerDTO();
+        handler.setId(id);
+        handler.setHandler("{}");
+        handler.setDiscoveryId("disc-1");
+        handler.setListenerNode("wallet");
+        return handler;
+    }
+
+    private ProxySelectorDTO sharedSelector(final String id) {
+        ProxySelectorDTO selector = new ProxySelectorDTO();
+        selector.setId(id);
+        selector.setName(id);
+        selector.setPluginName("divide");
+        selector.setNamespaceId("payments");
+        return selector;
+    }
+
+    private DiscoveryDO discovery() {
+        DiscoveryDO discoveryDO = new DiscoveryDO();
+        discoveryDO.setId("disc-1");
+        discoveryDO.setDiscoveryType("zookeeper");
+        discoveryDO.setProps("{}");
+        discoveryDO.setServerList("127.0.0.1:2181");
+        return discoveryDO;
     }
 }

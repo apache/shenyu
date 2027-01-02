@@ -19,6 +19,8 @@ package org.apache.shenyu.admin.discovery.listener;
 
 import org.apache.shenyu.common.dto.DiscoverySyncData;
 
+import java.util.Map;
+
 /**
  * Data changed listener.
  */
@@ -35,6 +37,33 @@ public interface DataChangedEventListener {
      * addListener.
      *
      * @param discoverySyncData discoverySyncData
+     * @return whether the selector is new to this listener
      */
-    void addListener(DiscoverySyncData discoverySyncData);
+    boolean addListener(DiscoverySyncData discoverySyncData);
+
+    /**
+     * Give a selector that joined this listener the instances that were reported before it joined.
+     *
+     * @param joined the selector that joined
+     * @return the values of these instances by url
+     */
+    Map<String, String> syncJoinedSelector(DiscoverySyncData joined);
+
+    /**
+     * Apply the changes that the watch reported while the selector joined and its upstreams were not committed yet.
+     * Call it without a transaction: the watch waits until it returns.
+     *
+     * @param joined the selector that joined
+     * @param replayed the result of {@link #syncJoinedSelector(DiscoverySyncData)}
+     */
+    void reconcileJoinedSelector(DiscoverySyncData joined, Map<String, String> replayed);
+
+    /**
+     * Stop serving a selector.
+     *
+     * @param selectorId the selector id
+     * @param discoveryHandlerId the discovery handler id
+     * @return whether other selectors are still served
+     */
+    boolean removeListener(String selectorId, String discoveryHandlerId);
 }
