@@ -28,6 +28,7 @@ import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiContentCompliance;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiProxyException;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.ShenyuAiRequest;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.protocol.OpenAiChat;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.event.AiProxyAttemptEvent;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiAttemptExecutor;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.service.execution.AiExecutionState;
@@ -120,46 +121,48 @@ public final class AiAttemptOrchestrator {
                 return statusOutcomeResolver.resolve(response, plan, currentAttempt);
             }
             AiUpstreamResponse adapted = plan.prepared().clientResponseAdapter().adapt(response);
-            return handleSuccessfulResponse(adapted, plan, currentAttempt)
-                    .doOnSuccess(ignored -> emitCompletion(plan, currentAttempt, observation))
-                    .thenReturn(new AiAttemptOutcome.Completed());
+            return handleSuccessfulResponse(adapted, plan, currentAttempt, observation);
         });
     }
 
-    private Mono<Void> handleSuccessfulResponse(final AiUpstreamResponse response,
-                                                final AiAttemptPlan plan,
-                                                final int currentAttempt) {
+    private Mono<AiAttemptOutcome> handleSuccessfulResponse(final AiUpstreamResponse response,
+                                                            final AiAttemptPlan plan,
+                                                            final int currentAttempt,
+                                                            final AiRequestObservation.Attempt observation) {
         AiExecutionState execution = plan.execution();
         if (!structuredOutputEnforced(plan)) {
-            return consume(response, execution);
+            return completeResponse(response, plan, currentAttempt, observation);
         }
         AiStructuredOutputAttempt.Phase phase = plan.phase() == AiProxyAttemptEvent.Phase.REPAIR
                 ? AiStructuredOutputAttempt.Phase.REPAIR : AiStructuredOutputAttempt.Phase.INITIAL;
         AiStructuredOutputAttempt attempt = new AiStructuredOutputAttempt(
                 execution.request().structuredOutput(), execution.request().payload().body(), phase);
         return structuredOutputEvaluator.evaluate(response, attempt)
-                .flatMap(decision -> applyStructuredOutputDecision(decision, plan, currentAttempt));
+                .flatMap(decision -> applyStructuredOutputDecision(decision, plan, currentAttempt, observation));
     }
 
     private boolean structuredOutputEnforced(final AiAttemptPlan plan) {
-        return plan.execution().request().structuredOutput().policy().isActive()
-                && !plan.prepared().stream()
+        if (!plan.execution().request().structuredOutput().policy().isActive() || plan.prepared().stream()) {
+            return false;
+        }
+        return OpenAiChat.NAME.equals(plan.prepared().clientProtocol())
                 && plan.prepared().operation() == ShenyuAiRequest.Operation.CHAT_COMPLETION;
     }
 
-    private Mono<Void> applyStructuredOutputDecision(final AiStructuredOutputDecision decision,
-                                                     final AiAttemptPlan plan,
-                                                     final int currentAttempt) {
+    private Mono<AiAttemptOutcome> applyStructuredOutputDecision(final AiStructuredOutputDecision decision,
+                                                                 final AiAttemptPlan plan,
+                                                                 final int currentAttempt,
+                                                                 final AiRequestObservation.Attempt observation) {
         if (decision instanceof AiStructuredOutputDecision.Accepted accepted) {
             if (accepted.compliance() == AiContentCompliance.VALID
                     && plan.phase() != AiProxyAttemptEvent.Phase.REPAIR) {
                 eventEmitter.emit(plan.execution().lifecycle().invocationId(), currentAttempt, plan.phase(),
                         AiProxyAttemptEvent.Reason.CONTENT_VALIDATED, null);
             }
-            return consume(accepted.response(), plan.execution());
+            return completeResponse(accepted.response(), plan, currentAttempt, observation);
         }
         if (decision instanceof AiStructuredOutputDecision.RepairRequired repair) {
-            return startRepair(plan, repair.requestBody(), currentAttempt);
+            return Mono.just(new AiAttemptOutcome.Repair(repair.requestBody()));
         }
         AiStructuredOutputDecision.Rejected rejected = (AiStructuredOutputDecision.Rejected) decision;
         AiProxyAttemptEvent.Reason reason = plan.phase() == AiProxyAttemptEvent.Phase.REPAIR
@@ -169,22 +172,33 @@ public final class AiAttemptOrchestrator {
         return Mono.error(rejected.failure());
     }
 
+    private Mono<AiAttemptOutcome> completeResponse(final AiUpstreamResponse response,
+                                                    final AiAttemptPlan plan,
+                                                    final int currentAttempt,
+                                                    final AiRequestObservation.Attempt observation) {
+        return consume(response, plan.execution())
+                .doOnSuccess(ignored -> emitCompletion(plan, currentAttempt, observation))
+                .thenReturn(new AiAttemptOutcome.Completed());
+    }
+
     private Mono<Void> startRepair(final AiAttemptPlan plan, final String repairBody, final int currentAttempt) {
-        AiExecutionState execution = plan.execution();
-        if (execution.lifecycle().requestDeadline().expired()) {
+        return Mono.defer(() -> {
+            AiExecutionState execution = plan.execution();
+            if (execution.lifecycle().requestDeadline().expired()) {
+                eventEmitter.emit(execution.lifecycle().invocationId(), currentAttempt, plan.phase(),
+                        AiProxyAttemptEvent.Reason.REQUEST_DEADLINE_EXCEEDED, null);
+                return Mono.error(new AiProxyException(AiProxyException.Kind.TRANSPORT,
+                        "AI proxy request deadline exceeded before repair", null));
+            }
+            AiPreparedExchange repairPrepared = exchangePlanner.prepare(
+                    repairBody, execution.request().activeUpstream().current());
             eventEmitter.emit(execution.lifecycle().invocationId(), currentAttempt, plan.phase(),
-                    AiProxyAttemptEvent.Reason.REQUEST_DEADLINE_EXCEEDED, null);
-            return Mono.error(new AiProxyException(AiProxyException.Kind.TRANSPORT,
-                    "AI proxy request deadline exceeded before repair", null));
-        }
-        AiPreparedExchange repairPrepared = exchangePlanner.prepare(
-                repairBody, execution.request().activeUpstream().current());
-        eventEmitter.emit(execution.lifecycle().invocationId(), currentAttempt, plan.phase(),
-                AiProxyAttemptEvent.Reason.CONTENT_REPAIR, null);
-        return attempt(plan.forRepair(repairPrepared), new AttemptPosition(currentAttempt, plan.phase()))
-                .onErrorMap(error -> error instanceof AiTransportException || error instanceof AiUpstreamStatusException
-                        ? new AiProxyException(AiProxyException.Kind.TRANSPORT, "AI repair generation failed", error)
-                        : error);
+                    AiProxyAttemptEvent.Reason.CONTENT_REPAIR, null);
+            return attempt(plan.forRepair(repairPrepared), new AttemptPosition(currentAttempt, plan.phase()))
+                    .onErrorMap(error -> error instanceof AiTransportException || error instanceof AiUpstreamStatusException
+                            ? new AiProxyException(AiProxyException.Kind.TRANSPORT, "AI repair generation failed", error)
+                            : error);
+        });
     }
 
     private Mono<Void> consume(final AiUpstreamResponse response, final AiExecutionState execution) {
@@ -241,6 +255,9 @@ public final class AiAttemptOrchestrator {
                                     final int currentAttempt) {
         if (outcome instanceof AiAttemptOutcome.Completed) {
             return Mono.empty();
+        }
+        if (outcome instanceof AiAttemptOutcome.Repair repair) {
+            return startRepair(plan, repair.requestBody(), currentAttempt);
         }
         AiAttemptOutcome.Transition transition = (AiAttemptOutcome.Transition) outcome;
         if (transition.decision() == Decision.RETRY) {

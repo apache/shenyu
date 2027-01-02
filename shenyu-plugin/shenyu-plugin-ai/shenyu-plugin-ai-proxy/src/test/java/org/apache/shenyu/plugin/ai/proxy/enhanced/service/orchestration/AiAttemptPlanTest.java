@@ -115,6 +115,11 @@ class AiAttemptPlanTest {
                 () -> new AiAttemptOutcome.Transition(AiAttemptOutcome.Decision.RETRY, failure, null));
         assertThrows(IllegalArgumentException.class,
                 () -> new AiAttemptOutcome.Transition(AiAttemptOutcome.Decision.FORWARD_RESPONSE, failure, headers));
+
+        AiAttemptOutcome.Repair repair = new AiAttemptOutcome.Repair("{\"messages\":[]}");
+        assertEquals("{\"messages\":[]}", repair.requestBody());
+        assertEquals(new AiAttemptOutcome.Repair("{\"messages\":[]}"), repair);
+        assertThrows(NullPointerException.class, () -> new AiAttemptOutcome.Repair(null));
     }
 
     @Test
