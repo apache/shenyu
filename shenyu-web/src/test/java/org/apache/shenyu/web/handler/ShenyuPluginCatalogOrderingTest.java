@@ -18,6 +18,7 @@
 package org.apache.shenyu.web.handler;
 
 import org.apache.shenyu.common.dto.PluginData;
+import org.apache.shenyu.common.enums.PluginEnum;
 import org.apache.shenyu.plugin.api.ShenyuPlugin;
 import org.apache.shenyu.plugin.api.ShenyuPluginChain;
 import org.apache.shenyu.plugin.base.cache.BaseDataCache;
@@ -31,7 +32,6 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -39,7 +39,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 class ShenyuPluginCatalogOrderingTest {
 
-    private static final List<String> CACHE_NAMES = List.of("global", "a", "b", "x", "y");
+    private static final List<String> CACHE_NAMES = List.of("global", "a", "b", "x", "y", "rewrite", "redirect",
+            "request", "divide");
 
     @AfterEach
     void tearDown() {
@@ -56,11 +57,11 @@ class ShenyuPluginCatalogOrderingTest {
         ShenyuPluginCatalog catalog = new ShenyuPluginCatalog(List.of(x, a, global), (key, message) -> { });
         assertEquals(List.of("global", "a", "x"), names(catalog.getEnabledPlugins()));
         PluginData cached = BaseDataCache.getInstance().obtainPluginData("x");
-        assertTrue(cached.getSort() > 20);
+        assertEquals(20, cached.getSort());
         assertEquals("Authentication", BaseDataCache.getInstance().obtainPluginData("a").getRole());
         assertEquals(Set.of("a", "global"), cached.getSortAfter());
         assertEquals("ns-1", cached.getNamespaceId());
-        assertTrue(x.getOrder() > 20);
+        assertEquals(20, x.getOrder());
     }
 
     @Test
@@ -97,7 +98,7 @@ class ShenyuPluginCatalogOrderingTest {
         TestPlugin a = new TestPlugin("a", 20);
         ShenyuPluginCatalog catalog = new ShenyuPluginCatalog(List.of(global, a), (key, message) -> { });
         assertEquals(List.of("a", "global"), names(catalog.getEnabledPlugins()));
-        assertTrue(global.getOrder() > 20);
+        assertEquals(20, global.getOrder());
     }
 
     @Test
@@ -137,7 +138,7 @@ class ShenyuPluginCatalogOrderingTest {
         TestPlugin b = new TestPlugin("b", 10, Set.of("a"), Set.of());
         ShenyuPluginCatalog catalog = new ShenyuPluginCatalog(List.of(b, a), (key, message) -> { });
         assertEquals(List.of("a", "b"), names(catalog.getEnabledPlugins()));
-        assertTrue(b.getOrder() > 20);
+        assertEquals(20, b.getOrder());
     }
 
     @Test
@@ -146,6 +147,86 @@ class ShenyuPluginCatalogOrderingTest {
         TestPlugin second = new TestPlugin("", 10);
         ShenyuPluginCatalog catalog = new ShenyuPluginCatalog(List.of(first, second), (key, message) -> { });
         assertEquals(List.of("", ""), names(catalog.getEnabledPlugins()));
+    }
+
+    @Test
+    void testPostRewriteWafFollowsCustomRewriteSort() {
+        cache("rewrite", 200, null, null, "HttpProcess");
+        TestPlugin rewrite = new TestPlugin("rewrite", 90);
+        TestPlugin postRewriteWaf = new TestPlugin("postRewriteWaf", 91, Set.of("rewrite"), Set.of());
+        ShenyuPluginCatalog catalog = new ShenyuPluginCatalog(List.of(postRewriteWaf, rewrite), (key, message) -> { });
+
+        assertEquals(List.of("rewrite", "postRewriteWaf"), names(catalog.getEnabledPlugins()));
+        assertEquals(200, postRewriteWaf.getOrder());
+    }
+
+    @Test
+    void testRedirectDispatcherFollowsCustomRedirectSort() {
+        cache("redirect", 200, null, null, "HttpProcess");
+        TestPlugin redirect = new TestPlugin("redirect", 110);
+        TestPlugin dispatcher = new TestPlugin("redirectDispatcher", PluginEnum.REDIRECT_DISPATCHER.getCode(),
+                Set.of("redirect"), Set.of());
+        ShenyuPluginCatalog catalog = new ShenyuPluginCatalog(List.of(dispatcher, redirect), (key, message) -> { });
+
+        assertEquals(List.of("redirect", "redirectDispatcher"), names(catalog.getEnabledPlugins()));
+        assertEquals(200, dispatcher.getOrder());
+    }
+
+    @Test
+    void testRedirectDispatcherPrecedesPluginWithSameRedirectSort() {
+        cache("redirect", 200, null, null, "HttpProcess");
+        cache("divide", 200, null, null, "Proxy");
+        TestPlugin redirect = new TestPlugin("redirect", PluginEnum.REDIRECT.getCode());
+        TestPlugin divide = new TestPlugin("divide", PluginEnum.DIVIDE.getCode());
+        TestPlugin dispatcher = new TestPlugin("redirectDispatcher", PluginEnum.REDIRECT_DISPATCHER.getCode(),
+                Set.of(PluginEnum.REDIRECT.getName()),
+                Set.of(PluginEnum.REQUEST.getName(), PluginEnum.HYSTRIX.getName(), PluginEnum.SENTINEL.getName(),
+                        PluginEnum.GENERAL_CONTEXT.getName(), PluginEnum.DIVIDE.getName(),
+                        PluginEnum.SPRING_CLOUD.getName()));
+        ShenyuPluginCatalog catalog = new ShenyuPluginCatalog(List.of(dispatcher, divide, redirect),
+                (key, message) -> { });
+
+        assertEquals(List.of("redirect", "redirectDispatcher", "divide"), names(catalog.getEnabledPlugins()));
+        assertEquals(200, dispatcher.getOrder());
+        assertEquals(List.of("redirect", "redirectDispatcher", "divide"),
+                names(catalog.sortEnabledPlugins("redirect")));
+        assertEquals(List.of("redirect", "redirectDispatcher", "divide"), names(catalog.getEnabledPlugins()));
+    }
+
+    @Test
+    void testRedirectDispatcherContradictorySortBeforeFailsClosed() {
+        cache("redirect", 200, null, null, "HttpProcess");
+        cache("request", 120, null, null, "HttpProcess");
+        TestPlugin redirect = new TestPlugin("redirect", PluginEnum.REDIRECT.getCode());
+        TestPlugin request = new TestPlugin("request", PluginEnum.REQUEST.getCode());
+        TestPlugin dispatcher = new TestPlugin("redirectDispatcher", PluginEnum.REDIRECT_DISPATCHER.getCode(),
+                Set.of(PluginEnum.REDIRECT.getName()), Set.of(PluginEnum.REQUEST.getName()));
+        assertThrows(IllegalStateException.class,
+                () -> new ShenyuPluginCatalog(List.of(dispatcher, request, redirect), (key, message) -> { }));
+    }
+
+    @Test
+    void testFixedAnchoredPluginsWithEqualSortKeepConstraintOrder() {
+        cache("a", 100, null, Set.of("b"), "Proxy");
+        cache("b", 100, Set.of("a"), null, "Proxy");
+        TestPlugin a = new TestPlugin("a", 90);
+        TestPlugin b = new TestPlugin("b", 80);
+        ShenyuPluginCatalog catalog = new ShenyuPluginCatalog(List.of(b, a), (key, message) -> { });
+        assertEquals(List.of("a", "b"), names(catalog.getEnabledPlugins()));
+    }
+
+    @Test
+    void testPluginBetweenRedirectAndDispatcherRetainsAnchorOrder() {
+        cache("redirect", 110, null, null, "HttpProcess");
+        TestPlugin redirect = new TestPlugin("redirect", 110);
+        TestPlugin middle = new TestPlugin("middle", 111, Set.of("redirect"), Set.of("redirectDispatcher"));
+        TestPlugin dispatcher = new TestPlugin("redirectDispatcher", PluginEnum.REDIRECT_DISPATCHER.getCode(),
+                Set.of("redirect", "middle"), Set.of());
+        ShenyuPluginCatalog catalog = new ShenyuPluginCatalog(List.of(middle, dispatcher, redirect), (key, message) -> { });
+
+        assertEquals(List.of("redirect", "middle", "redirectDispatcher"), names(catalog.getEnabledPlugins()));
+        assertEquals(110, middle.getOrder());
+        assertEquals(110, dispatcher.getOrder());
     }
 
     private void cache(final String name, final int sort, final Set<String> after, final Set<String> before, final String role) {

@@ -121,9 +121,16 @@ public enum PluginEnum {
     REWRITE(90, 0, "rewrite"),
 
     /**
-     * Internal post-rewrite WAF check plugin enum.
+     * Post rewrite WAF plugin enum.
+     * Re-checks the rewritten URI against the WAF rules after {@link #REWRITE}, and reuses the WAF
+     * plugin's data, selectors and rules.
+     * It is not configured or persisted separately and only executes when a rewritten raw path is
+     * available.
+     * The code is only the default order; at runtime it follows the current sort of
+     * {@link #REWRITE} through {@code ShenyuPlugin#sortAfter()}, and runs before
+     * {@link #REQUEST} through {@code ShenyuPlugin#sortBefore()}.
      */
-    POST_REWRITE_WAF(REWRITE.code + 1, 0, "postRewriteWaf"),
+    POST_REWRITE_WAF(REWRITE.code, 0, "postRewriteWaf"),
 
     /**
      * Jwe payload plugin enum.
@@ -139,7 +146,16 @@ public enum PluginEnum {
      * Redirect plugin enum.
      */
     REDIRECT(110, 0, "redirect"),
-    
+
+    /**
+     * Redirect dispatcher plugin enum.
+     * Handles redirect URIs starting with {@code /} after {@link #REDIRECT}, consuming the
+     * matched redirect handle that redirect stored temporarily in the exchange.
+     * It is not configured or persisted separately and only runs after redirect through
+     * {@code ShenyuPlugin#sortAfter()}; the code is only its default order.
+     */
+    REDIRECT_DISPATCHER(REDIRECT.code, 0, "redirectDispatcher"),
+
     /**
      * Request plugin enum.
      */

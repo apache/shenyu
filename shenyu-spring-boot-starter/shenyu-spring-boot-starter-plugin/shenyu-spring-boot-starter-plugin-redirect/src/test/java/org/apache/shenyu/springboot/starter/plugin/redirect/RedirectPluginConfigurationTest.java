@@ -27,7 +27,9 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.reactive.DispatcherHandler;
 
-import static org.assertj.core.api.AssertionsForClassTypes.assertThat;
+import java.util.Set;
+
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
@@ -48,6 +50,21 @@ public class RedirectPluginConfigurationTest {
                 ShenyuPlugin shenyuPlugin = context.getBean("redirectPlugin", ShenyuPlugin.class);
                 assertNotNull(shenyuPlugin);
                 assertThat(shenyuPlugin.named()).isEqualTo(PluginEnum.REDIRECT.getName());
+            });
+    }
+
+    @Test
+    public void testRedirectDispatchPlugin() {
+        new ApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(RedirectPluginConfiguration.class))
+            .withBean(RedirectPluginConfigurationTest.class)
+            .withBean(DispatcherHandler.class)
+            .withPropertyValues("debug=true")
+            .run(context -> {
+                ShenyuPlugin shenyuPlugin = context.getBean("redirectDispatchPlugin", ShenyuPlugin.class);
+                assertNotNull(shenyuPlugin);
+                assertThat(shenyuPlugin.named()).isEqualTo(PluginEnum.REDIRECT_DISPATCHER.getName());
+                assertThat(shenyuPlugin.sortAfter()).isEqualTo(Set.of(PluginEnum.REDIRECT.getName()));
             });
     }
 

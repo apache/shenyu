@@ -57,7 +57,7 @@ class PluginAnchorOrderUtilsTest {
                 PluginAnchorOrderUtils.row("y", 0, Set.of("a", "global"), null),
                 PluginAnchorOrderUtils.row("z", 0, Set.of("a", "b"), null));
         Map<String, Integer> sorts = PluginAnchorOrderUtils.resolveEffectiveSorts(rows);
-        assertTrue(sorts.get("z") > 20);
+        assertTrue(sorts.get("z") >= 20);
         assertFalse(sorts.containsKey("x"));
         assertFalse(sorts.containsKey("y"));
         PluginAnchorOrderUtils.validateNoCycle(rows);
@@ -97,8 +97,8 @@ class PluginAnchorOrderUtilsTest {
                 PluginAnchorOrderUtils.row("b", 0, Set.of("a"), null),
                 PluginAnchorOrderUtils.row("c", 0, null, Set.of("b")));
         Map<String, Integer> sorts = PluginAnchorOrderUtils.resolveEffectiveSorts(rows);
-        assertTrue(sorts.get("c") < sorts.get("b"));
-        assertTrue(sorts.get("b") > 10);
+        assertTrue(sorts.get("c") <= sorts.get("b"));
+        assertTrue(sorts.get("b") >= 10);
         PluginAnchorOrderUtils.validateNoCycle(rows);
     }
 }

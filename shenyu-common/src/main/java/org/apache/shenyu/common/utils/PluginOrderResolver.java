@@ -32,7 +32,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.PriorityQueue;
 import java.util.Set;
+import java.util.TreeMap;
 
 /**
  * Resolves plugin execution order from sortAfter and sortBefore constraints.
@@ -89,14 +91,21 @@ public final class PluginOrderResolver {
                 unknownTargets.add(node.getName());
             }
         }
-        ConstraintGraph graph = new ConstraintGraph(byName, after, before);
-        List<String> topological = topologicalOrder(byName.keySet(), after, before);
+        Map<String, Set<String>> successors = successorGraph(byName.keySet(), after, before);
+        Map<String, Set<String>> predecessors = predecessorGraph(byName.keySet(), successors);
+        Map<String, Integer> indices = new HashMap<>();
+        int index = 0;
+        for (String name : byName.keySet()) {
+            indices.put(name, index++);
+        }
+        ConstraintGraph graph = new ConstraintGraph(byName, successors, predecessors, indices);
+        List<String> topological = topologicalOrder(byName.keySet(), successors);
         if (topological.size() != byName.size()) {
             Set<String> remaining = new LinkedHashSet<>(byName.keySet());
             remaining.removeAll(topological);
             return Result.failed(remaining, Collections.emptySet());
         }
-        return assignOrders(graph, unknownTargets, topological);
+        return assignOrders(graph, unknownTargets, topological, deferOnUnknownTarget);
     }
 
     private static Set<String> normalize(final Collection<String> targets, final Set<String> present) {
@@ -128,45 +137,49 @@ public final class PluginOrderResolver {
         return false;
     }
 
-    private static List<String> topologicalOrder(final Set<String> names,
-                                                 final Map<String, Set<String>> after,
-                                                 final Map<String, Set<String>> before) {
-        Map<String, Integer> indegree = new HashMap<>();
-        Map<String, Set<String>> outgoing = new HashMap<>();
+    private static Map<String, Set<String>> successorGraph(final Set<String> names,
+                                                           final Map<String, Set<String>> after,
+                                                           final Map<String, Set<String>> before) {
+        Map<String, Set<String>> successors = new LinkedHashMap<>();
         for (String name : names) {
-            indegree.put(name, 0);
-            outgoing.put(name, new LinkedHashSet<>());
+            successors.put(name, new LinkedHashSet<>());
         }
-        addAnchorEdges(names, after, before, outgoing, indegree);
-        return drainReadyNodes(names, outgoing, indegree);
-    }
-
-    private static void addAnchorEdges(final Set<String> names,
-                                       final Map<String, Set<String>> after,
-                                       final Map<String, Set<String>> before,
-                                       final Map<String, Set<String>> outgoing,
-                                       final Map<String, Integer> indegree) {
         for (String name : names) {
             for (String target : after.get(name)) {
-                addEdge(target, name, outgoing, indegree);
+                successors.get(target).add(name);
             }
             for (String target : before.get(name)) {
-                addEdge(name, target, outgoing, indegree);
+                successors.get(name).add(target);
             }
         }
+        return successors;
     }
 
-    private static void addEdge(final String source, final String target,
-                                final Map<String, Set<String>> outgoing,
-                                final Map<String, Integer> indegree) {
-        if (outgoing.get(source).add(target)) {
-            indegree.compute(target, (key, value) -> value + 1);
+    private static Map<String, Set<String>> predecessorGraph(final Set<String> names,
+                                                             final Map<String, Set<String>> successors) {
+        Map<String, Set<String>> predecessors = new LinkedHashMap<>();
+        for (String name : names) {
+            predecessors.put(name, new LinkedHashSet<>());
         }
+        for (String source : names) {
+            for (String target : successors.get(source)) {
+                predecessors.get(target).add(source);
+            }
+        }
+        return predecessors;
     }
 
-    private static List<String> drainReadyNodes(final Set<String> names,
-                                                final Map<String, Set<String>> outgoing,
-                                                final Map<String, Integer> indegree) {
+    private static List<String> topologicalOrder(final Set<String> names,
+                                                 final Map<String, Set<String>> successors) {
+        Map<String, Integer> indegree = new HashMap<>();
+        for (String name : names) {
+            indegree.put(name, 0);
+        }
+        for (String source : names) {
+            for (String target : successors.get(source)) {
+                indegree.compute(target, (key, value) -> value + 1);
+            }
+        }
         Deque<String> queue = new ArrayDeque<>();
         for (String name : names) {
             if (indegree.get(name) == 0) {
@@ -177,41 +190,47 @@ public final class PluginOrderResolver {
         while (!queue.isEmpty()) {
             String current = queue.removeFirst();
             result.add(current);
-            enqueueNewlyReady(current, outgoing, indegree, queue);
+            for (String dependent : successors.get(current)) {
+                int remaining = indegree.get(dependent) - 1;
+                indegree.put(dependent, remaining);
+                if (remaining == 0) {
+                    queue.addLast(dependent);
+                }
+            }
         }
         return result;
     }
 
-    private static void enqueueNewlyReady(final String current,
-                                          final Map<String, Set<String>> outgoing,
-                                          final Map<String, Integer> indegree,
-                                          final Deque<String> queue) {
-        for (String dependent : outgoing.get(current)) {
-            int remaining = indegree.get(dependent) - 1;
-            indegree.put(dependent, remaining);
-            if (remaining == 0) {
-                queue.addLast(dependent);
-            }
-        }
-    }
-
     private static Result assignOrders(final ConstraintGraph graph,
                                        final Set<String> unknownTargets,
-                                       final List<String> topological) {
+                                       final List<String> topological,
+                                       final boolean deferOnUnknownTarget) {
         Map<String, Integer> effective = new LinkedHashMap<>();
         Set<String> deferred = new LinkedHashSet<>(unknownTargets);
         assignFixedOrders(graph.byName(), topological, effective);
-        relaxUnassignedOrders(graph, topological, effective, deferred);
+        Set<String> failed = assignDeferredOrders(graph, topological, effective, deferred);
         for (String name : topological) {
             if (!effective.containsKey(name)) {
-                deferred.add(name);
+                if (deferOnUnknownTarget) {
+                    deferred.add(name);
+                } else {
+                    failed.add(name);
+                }
             }
         }
-        Set<String> violated = violatedConstraints(graph, effective);
+        if (!failed.isEmpty()) {
+            return Result.failed(failed, Collections.emptySet());
+        }
+        Set<String> violated = violatedOrders(graph, effective);
         if (!violated.isEmpty()) {
             return Result.failed(violated, Collections.emptySet());
         }
-        return Result.solved(effective, deferred);
+        List<String> ordered = orderedPlugins(graph, effective);
+        Set<String> sequenceViolated = violatedSequence(graph, effective, ordered);
+        if (!sequenceViolated.isEmpty()) {
+            return Result.failed(sequenceViolated, Collections.emptySet());
+        }
+        return Result.solved(effective, deferred, ordered);
     }
 
     private static void assignFixedOrders(final Map<String, Node> byName,
@@ -225,151 +244,154 @@ public final class PluginOrderResolver {
         }
     }
 
-    private static void relaxUnassignedOrders(final ConstraintGraph graph,
-                                              final List<String> topological,
-                                              final Map<String, Integer> effective,
-                                              final Set<String> deferred) {
-        List<String> passes = new ArrayList<>(topological);
-        List<String> reverse = new ArrayList<>(topological);
-        Collections.reverse(reverse);
-        passes.addAll(reverse);
-        for (int pass = 0; pass < topological.size(); pass++) {
-            boolean changed = propagateOrders(passes, graph, effective, deferred);
-            if (!changed && !seedUnassigned(topological, graph, effective, deferred)) {
-                break;
-            }
-        }
-    }
-
-    private static boolean propagateOrders(final List<String> passes,
-                                           final ConstraintGraph graph,
-                                           final Map<String, Integer> effective,
-                                           final Set<String> deferred) {
-        boolean changed = false;
-        for (String name : passes) {
-            if (effective.containsKey(name) || deferred.contains(name)) {
-                continue;
-            }
-            Integer computed = computeOrder(name, graph.after().get(name), graph.before().get(name), graph, effective);
-            if (Objects.nonNull(computed)) {
-                effective.put(name, computed);
-                changed = true;
-            }
-        }
-        return changed;
-    }
-
-    private static boolean seedUnassigned(final List<String> topological,
-                                          final ConstraintGraph graph,
-                                          final Map<String, Integer> effective,
-                                          final Set<String> deferred) {
+    private static Set<String> assignDeferredOrders(final ConstraintGraph graph,
+                                                     final List<String> topological,
+                                                     final Map<String, Integer> effective,
+                                                     final Set<String> deferred) {
+        Set<String> failed = new LinkedHashSet<>();
         for (String name : topological) {
             if (effective.containsKey(name) || deferred.contains(name)) {
                 continue;
             }
-            if (graph.after().get(name).stream().allMatch(effective::containsKey)) {
-                Integer maxAfter = maxTarget(graph.after().get(name), effective);
-                Integer minBefore = minTarget(graph.before().get(name), effective);
-                effective.put(name, candidates(maxAfter, minBefore)[0]);
+            if (hasUnassignedPredecessor(graph.predecessors().get(name), effective)) {
+                continue;
+            }
+            Integer minAfter = maxAssignedOrder(graph.predecessors().get(name), effective);
+            Integer maxBefore = minAssignedOrder(graph.successors().get(name), effective);
+            if (Objects.nonNull(minAfter) && Objects.nonNull(maxBefore) && minAfter > maxBefore) {
+                failed.add(name);
+                continue;
+            }
+            int chosen = Objects.nonNull(minAfter) ? minAfter
+                    : Objects.nonNull(maxBefore) ? maxBefore : DEFERRED_ORDER;
+            effective.put(name, chosen);
+        }
+        return failed;
+    }
+
+    private static boolean hasUnassignedPredecessor(final Set<String> predecessors,
+                                                    final Map<String, Integer> effective) {
+        for (String predecessor : predecessors) {
+            if (!effective.containsKey(predecessor)) {
                 return true;
             }
         }
         return false;
     }
 
-    private static Integer computeOrder(final String name,
-                                        final Set<String> afterTargets,
-                                        final Set<String> beforeTargets,
-                                        final ConstraintGraph graph,
-                                        final Map<String, Integer> effective) {
-        Integer maxAfter = maxTarget(afterTargets, effective);
-        Integer minBefore = minTarget(beforeTargets, effective);
-        if (Objects.equals(maxAfter, Integer.MIN_VALUE) || Objects.equals(minBefore, Integer.MAX_VALUE)) {
-            return null;
-        }
-        for (int candidate : candidates(maxAfter, minBefore)) {
-            effective.put(name, candidate);
-            if (violatedConstraints(graph, effective).isEmpty()) {
-                return candidate;
-            }
-        }
-        effective.remove(name);
-        return null;
-    }
-
-    private static int[] candidates(final Integer maxAfter, final Integer minBefore) {
-        if (Objects.isNull(maxAfter) && Objects.isNull(minBefore)) {
-            return new int[]{DEFERRED_ORDER};
-        }
-        if (Objects.isNull(minBefore)) {
-            return maxAfter == Integer.MAX_VALUE ? new int[]{maxAfter} : new int[]{maxAfter + 1, maxAfter};
-        }
-        if (Objects.isNull(maxAfter)) {
-            return minBefore == Integer.MIN_VALUE ? new int[]{minBefore} : new int[]{minBefore - 1, minBefore};
-        }
-        Set<Integer> values = new LinkedHashSet<>();
-        if (maxAfter < Integer.MAX_VALUE) {
-            values.add(maxAfter + 1);
-        }
-        values.add(maxAfter + (minBefore - maxAfter) / 2);
-        if (minBefore > Integer.MIN_VALUE) {
-            values.add(minBefore - 1);
-        }
-        values.add(maxAfter);
-        values.add(minBefore);
-        return values.stream().mapToInt(Integer::intValue).toArray();
-    }
-
-    private static Integer maxTarget(final Set<String> targets, final Map<String, Integer> effective) {
-        if (targets.isEmpty()) {
-            return null;
-        }
+    private static Integer maxAssignedOrder(final Set<String> names,
+                                            final Map<String, Integer> effective) {
         Integer max = null;
-        for (String target : targets) {
-            Integer order = effective.get(target);
-            if (Objects.isNull(order)) {
-                return Integer.MIN_VALUE;
+        for (String name : names) {
+            Integer order = effective.get(name);
+            if (Objects.nonNull(order)) {
+                max = Objects.isNull(max) ? order : Math.max(max, order);
             }
-            max = Objects.isNull(max) ? order : Math.max(max, order);
         }
         return max;
     }
 
-    private static Integer minTarget(final Set<String> targets, final Map<String, Integer> effective) {
-        if (targets.isEmpty()) {
-            return null;
-        }
+    private static Integer minAssignedOrder(final Set<String> names,
+                                            final Map<String, Integer> effective) {
         Integer min = null;
-        for (String target : targets) {
-            Integer order = effective.get(target);
-            if (Objects.isNull(order)) {
-                return Integer.MAX_VALUE;
+        for (String name : names) {
+            Integer order = effective.get(name);
+            if (Objects.nonNull(order)) {
+                min = Objects.isNull(min) ? order : Math.min(min, order);
             }
-            min = Objects.isNull(min) ? order : Math.min(min, order);
         }
         return min;
     }
 
-    private static Set<String> violatedConstraints(final ConstraintGraph graph,
-                                                   final Map<String, Integer> effective) {
-        List<String> sorted = new ArrayList<>(effective.keySet());
-        sorted.sort(Comparator.<String>comparingInt(effective::get)
-                .thenComparingInt(name -> graph.byName().get(name).getTieBreakOrder()));
-        Map<String, Integer> positions = new HashMap<>();
-        for (int i = 0; i < sorted.size(); i++) {
-            positions.put(sorted.get(i), i);
-        }
+    private static Set<String> violatedOrders(final ConstraintGraph graph,
+                                              final Map<String, Integer> effective) {
         Set<String> violated = new LinkedHashSet<>();
-        for (String name : effective.keySet()) {
-            int position = positions.get(name);
-            for (String target : graph.after().get(name)) {
-                if (effective.containsKey(target) && positions.get(target) >= position) {
-                    violated.add(name);
+        for (Map.Entry<String, Integer> entry : effective.entrySet()) {
+            for (String target : graph.successors().get(entry.getKey())) {
+                Integer targetOrder = effective.get(target);
+                if (Objects.nonNull(targetOrder) && entry.getValue() > targetOrder) {
+                    violated.add(entry.getKey());
                 }
             }
-            for (String target : graph.before().get(name)) {
-                if (effective.containsKey(target) && position >= positions.get(target)) {
-                    violated.add(name);
+        }
+        return violated;
+    }
+
+    private static List<String> orderedPlugins(final ConstraintGraph graph,
+                                               final Map<String, Integer> effective) {
+        Map<Integer, List<String>> groups = new TreeMap<>();
+        for (String name : effective.keySet()) {
+            groups.computeIfAbsent(effective.get(name), key -> new ArrayList<>()).add(name);
+        }
+        List<String> ordered = new ArrayList<>(effective.size());
+        for (List<String> group : groups.values()) {
+            ordered.addAll(orderEqualGroup(graph, group));
+        }
+        return ordered;
+    }
+
+    private static List<String> orderEqualGroup(final ConstraintGraph graph, final List<String> group) {
+        if (group.size() == 1) {
+            return new ArrayList<>(group);
+        }
+        Set<String> members = new LinkedHashSet<>(group);
+        Map<String, Integer> indegree = new HashMap<>();
+        for (String name : group) {
+            int count = 0;
+            for (String predecessor : graph.predecessors().get(name)) {
+                if (members.contains(predecessor)) {
+                    count++;
+                }
+            }
+            indegree.put(name, count);
+        }
+        PriorityQueue<String> ready = new PriorityQueue<>(Comparator
+                .comparingInt((String name) -> graph.byName().get(name).getTieBreakOrder())
+                .thenComparingInt(name -> graph.nodeIndices().get(name)));
+        for (String name : group) {
+            if (indegree.get(name) == 0) {
+                ready.add(name);
+            }
+        }
+        List<String> ordered = new ArrayList<>(group.size());
+        while (!ready.isEmpty()) {
+            String current = ready.poll();
+            ordered.add(current);
+            for (String successor : graph.successors().get(current)) {
+                if (!members.contains(successor)) {
+                    continue;
+                }
+                int remaining = indegree.get(successor) - 1;
+                indegree.put(successor, remaining);
+                if (remaining == 0) {
+                    ready.add(successor);
+                }
+            }
+        }
+        return ordered;
+    }
+
+    private static Set<String> violatedSequence(final ConstraintGraph graph,
+                                                final Map<String, Integer> effective,
+                                                final List<String> ordered) {
+        Map<String, Integer> positions = new HashMap<>();
+        for (int i = 0; i < ordered.size(); i++) {
+            positions.put(ordered.get(i), i);
+        }
+        Set<String> violated = new LinkedHashSet<>();
+        for (String source : effective.keySet()) {
+            Integer position = positions.get(source);
+            if (Objects.isNull(position)) {
+                violated.add(source);
+                continue;
+            }
+            for (String target : graph.successors().get(source)) {
+                if (Objects.isNull(effective.get(target))) {
+                    continue;
+                }
+                Integer targetPosition = positions.get(target);
+                if (Objects.isNull(targetPosition) || position >= targetPosition) {
+                    violated.add(source);
                 }
             }
         }
@@ -377,8 +399,9 @@ public final class PluginOrderResolver {
     }
 
     private record ConstraintGraph(Map<String, Node> byName,
-                                   Map<String, Set<String>> after,
-                                   Map<String, Set<String>> before) {
+                                   Map<String, Set<String>> successors,
+                                   Map<String, Set<String>> predecessors,
+                                   Map<String, Integer> nodeIndices) {
     }
 
     /**
@@ -462,18 +485,23 @@ public final class PluginOrderResolver {
 
         private final Set<String> cyclePlugins;
 
-        private Result(final Map<String, Integer> effectiveOrders, final Set<String> deferredPlugins, final Set<String> cyclePlugins) {
+        private final List<String> orderedPlugins;
+
+        private Result(final Map<String, Integer> effectiveOrders, final Set<String> deferredPlugins,
+                       final Set<String> cyclePlugins, final List<String> orderedPlugins) {
             this.effectiveOrders = Collections.unmodifiableMap(new LinkedHashMap<>(effectiveOrders));
             this.deferredPlugins = Collections.unmodifiableSet(new LinkedHashSet<>(deferredPlugins));
             this.cyclePlugins = Collections.unmodifiableSet(new LinkedHashSet<>(cyclePlugins));
+            this.orderedPlugins = Collections.unmodifiableList(new ArrayList<>(orderedPlugins));
         }
 
-        private static Result solved(final Map<String, Integer> effectiveOrders, final Set<String> deferredPlugins) {
-            return new Result(effectiveOrders, deferredPlugins, Collections.emptySet());
+        private static Result solved(final Map<String, Integer> effectiveOrders, final Set<String> deferredPlugins,
+                                     final List<String> orderedPlugins) {
+            return new Result(effectiveOrders, deferredPlugins, Collections.emptySet(), orderedPlugins);
         }
 
         private static Result failed(final Set<String> cyclePlugins, final Set<String> deferredPlugins) {
-            return new Result(Collections.emptyMap(), deferredPlugins, cyclePlugins);
+            return new Result(Collections.emptyMap(), deferredPlugins, cyclePlugins, Collections.emptyList());
         }
 
         /**
@@ -492,6 +520,15 @@ public final class PluginOrderResolver {
          */
         public Map<String, Integer> getEffectiveOrders() {
             return effectiveOrders;
+        }
+
+        /**
+         * Gets resolver plugins in deterministic execution order.
+         *
+         * @return ordered plugin names
+         */
+        public List<String> getOrderedPlugins() {
+            return orderedPlugins;
         }
 
         /**

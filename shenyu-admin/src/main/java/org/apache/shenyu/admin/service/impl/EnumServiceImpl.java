@@ -46,7 +46,8 @@ import java.util.stream.Collectors;
 @Service
 public class EnumServiceImpl implements EnumService {
 
-    private static final Set<PluginEnum> HIDDEN_PLUGINS = Set.of(PluginEnum.HYSTRIX, PluginEnum.CASDOOR, PluginEnum.POST_REWRITE_WAF);
+    private static final Set<PluginEnum> HIDDEN_PLUGINS = Set.of(PluginEnum.HYSTRIX, PluginEnum.CASDOOR,
+            PluginEnum.POST_REWRITE_WAF, PluginEnum.REDIRECT_DISPATCHER);
 
     /**
      * find list of enum.
