@@ -230,7 +230,6 @@ The text of each license is the standard Apache 2.0 license.
     client-java-api 19.0.3: https://mvnrepository.com/artifact/io.kubernetes/client-java-api, Apache 2.0
     client-java 19.0.3: https://mvnrepository.com/artifact/io.kubernetes/client-java, Apache 2.0
     client-java-proto 19.0.3: https://mvnrepository.com/artifact/io.kubernetes/client-java-proto, Apache 2.0
-    eureka-client-jersey3 2.0.6: https://github.com/Netflix/eureka, Apache 2.0
     annotations 13.0: http://source.android.com, Apache 2.0
     annotations 4.1.1.4: http://source.android.com, Apache 2.0
     attoparser 2.0.7.RELEASE: http://www.attoparser.org, Apache 2.0
@@ -428,19 +427,12 @@ The text of each license is the standard Apache 2.0 license.
     reactor-core 3.7.19 https://github.com/reactor/reactor-core/blob/main/LICENSE, Apache 2.0
     simpleclient_common 0.16.0 https://github.com/micrometer-metrics/micrometer/blob/main/LICENSE, Apache 2.0
     commons-math 2.2: https://github.com/apache/commons-math, Apache 2.0
-    compactmap 2.0: https://mvnrepository.com/artifact/com.github.vlsi.compactmap/compactmap, Apache 2.0
-    archaius-core 0.7.6: https://github.com/Netflix/archaius, Apache 2.0
     commons-configuration 1.10: https://github.com/apache/commons-configuration, Apache 2.0
     commons-jxpath 1.3: https://github.com/apache/commons-jxpath, Apache 2.0
     commons-lang 2.6: https://github.com/apache/commons-lang, Apache 2.0
     commons-logging 1.2: https://github.com/apache/commons-logging, Apache 2.0
-    eureka-client 2.0.2 https://github.com/Netflix/eureka, Apache 2.0
     j2objc-annotations 3.1 https://github.com/google/j2objc, Apache 2.0
-    jettison 1.5.4: https://github.com/jettison-json/jettison, Apache 2.0
-    joda-time 2.3 https://www.joda.org/joda-time/, Apache 2.0
-    netflix-eventbus 0.3.0: https://github.com/Netflix/netflix-commons, Apache 2.0
-    netflix-infix 0.3.0: https://github.com/Netflix/netflix-commons, Apache 2.0
-    servo-core 0.12.21: https://github.com/Netflix/servo, Apache 2.0
+    joda-time 2.10.5 https://www.joda.org/joda-time/, Apache 2.0
     guava 33.7.2-jre: https://github.com/google/guava, Apache 2.0
     jspecify 1.0.0: https://jspecify.dev/, Apache 2.0
     kotlin-stdlib-jdk7 1.9.25: https://kotlinlang.org, Apache 2.0
@@ -475,7 +467,6 @@ The text of each license is also included at licenses/LICENSE-[project].txt.
     antlr 2.7.7: http://www.antlr.org/, BSD-3-Clause
     antlr-runtime 3.4: http://www.antlr.org/, BSD-3-Clause
     stringtemplate 3.2.1: http://www.stringtemplate.org, BSD
-    xstream 1.4.21: https://mvnrepository.com/artifact/com.thoughtworks.xstream/xstream, BSD
     encoder 1.4.0: https://github.com/OWASP/owasp-java-encoder, BSD 3-Clause
     re2j 1.8: https://github.com/google/re2j, BSD 3-Clause
 
