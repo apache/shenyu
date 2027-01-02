@@ -130,7 +130,7 @@ public enum PluginEnum {
      * {@link #REWRITE} through {@code ShenyuPlugin#sortAfter()}, and runs before
      * {@link #REQUEST} through {@code ShenyuPlugin#sortBefore()}.
      */
-    POST_REWRITE_WAF(REWRITE.code + 1, 0, "postRewriteWaf"),
+    POST_REWRITE_WAF(REWRITE.code, 0, "postRewriteWaf"),
 
     /**
      * Jwe payload plugin enum.
@@ -154,7 +154,7 @@ public enum PluginEnum {
      * It is not configured or persisted separately and only runs after redirect through
      * {@code ShenyuPlugin#sortAfter()}; the code is only its default order.
      */
-    REDIRECT_DISPATCHER(REDIRECT.code + 1, 0, "redirectDispatcher"),
+    REDIRECT_DISPATCHER(REDIRECT.code, 0, "redirectDispatcher"),
 
     /**
      * Request plugin enum.

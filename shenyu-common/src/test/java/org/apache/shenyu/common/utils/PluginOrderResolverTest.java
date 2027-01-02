@@ -46,8 +46,8 @@ public final class PluginOrderResolverTest {
                 anchored("x", Set.of("a", "b", "d", "f"), Set.of()));
         PluginOrderResolver.Result result = PluginOrderResolver.resolve(nodes, false);
         assertTrue(result.isSolved());
-        assertEquals(21, result.getEffectiveOrders().get("x"));
-        assertEquals(List.of("a", "b", "x", "c"), orderedNames(result.getEffectiveOrders(), nodes));
+        assertEquals(20, result.getEffectiveOrders().get("x"));
+        assertEquals(List.of("a", "b", "x", "c"), result.getOrderedPlugins());
     }
 
     @Test
@@ -58,8 +58,9 @@ public final class PluginOrderResolverTest {
                 anchored("y", Set.of("a"), Set.of("b", "f")));
         PluginOrderResolver.Result result = PluginOrderResolver.resolve(nodes, false);
         assertTrue(result.isSolved());
+        assertEquals(10, result.getEffectiveOrders().get("x"));
         assertEquals(result.getEffectiveOrders().get("x"), result.getEffectiveOrders().get("y"));
-        assertEquals(List.of("a", "x", "y", "b", "c"), orderedNames(result.getEffectiveOrders(), nodes));
+        assertEquals(List.of("a", "x", "y", "b", "c"), result.getOrderedPlugins());
     }
 
     @Test
@@ -69,7 +70,53 @@ public final class PluginOrderResolverTest {
                 anchored("c", Set.of("b"), Set.of()), anchored("d", Set.of(), Set.of("c")));
         PluginOrderResolver.Result result = PluginOrderResolver.resolve(nodes, false);
         assertTrue(result.isSolved());
-        assertEquals(List.of("a", "b", "d", "c"), orderedNames(result.getEffectiveOrders(), nodes));
+        assertEquals(List.of("d", "a", "b", "c"), result.getOrderedPlugins());
+    }
+
+    @Test
+    public void testEqualOrderChainUsesAnchorConstraintsBeforeTieBreak() {
+        List<PluginOrderResolver.Node> nodes = List.of(
+                PluginOrderResolver.node("redirect", 200, 110, Set.of(), Set.of()),
+                PluginOrderResolver.node("redirectDispatcher", null, 110, Set.of("redirect"), Set.of("divide")),
+                PluginOrderResolver.node("divide", 200, 200, Set.of(), Set.of()));
+        PluginOrderResolver.Result result = PluginOrderResolver.resolve(nodes, false);
+        assertTrue(result.isSolved());
+        assertEquals(200, result.getEffectiveOrders().get("redirectDispatcher"));
+        assertEquals(List.of("redirect", "redirectDispatcher", "divide"), result.getOrderedPlugins());
+    }
+
+    @Test
+    public void testEqualOrderSequenceIsIndependentOfInputOrder() {
+        List<PluginOrderResolver.Node> first = List.of(
+                PluginOrderResolver.node("redirectDispatcher", null, 110, Set.of("redirect"), Set.of()),
+                PluginOrderResolver.node("divide", 200, 200, Set.of(), Set.of()),
+                PluginOrderResolver.node("redirect", 200, 110, Set.of(), Set.of()));
+        List<PluginOrderResolver.Node> second = List.of(
+                PluginOrderResolver.node("divide", 200, 200, Set.of(), Set.of()),
+                PluginOrderResolver.node("redirect", 200, 110, Set.of(), Set.of()),
+                PluginOrderResolver.node("redirectDispatcher", null, 110, Set.of("redirect"), Set.of()));
+        assertEquals(List.of("redirect", "redirectDispatcher", "divide"),
+                PluginOrderResolver.resolve(first, false).getOrderedPlugins());
+        assertEquals(List.of("redirect", "redirectDispatcher", "divide"),
+                PluginOrderResolver.resolve(second, false).getOrderedPlugins());
+    }
+
+    @Test
+    public void testLowerBoundGreaterThanUpperBoundFails() {
+        List<PluginOrderResolver.Node> nodes = List.of(
+                fixed("after", 200), fixed("before", 120),
+                anchored("x", Set.of("after"), Set.of("before")));
+        PluginOrderResolver.Result result = PluginOrderResolver.resolve(nodes, false);
+        assertFalse(result.isSolved());
+        assertTrue(result.getCyclePlugins().contains("x"));
+    }
+
+    @Test
+    public void testFixedOrderOutsideAnchorIntervalFails() {
+        List<PluginOrderResolver.Node> nodes = List.of(
+                fixed("after", 200),
+                PluginOrderResolver.node("x", 100, 0, Set.of("after"), Set.of()));
+        assertFalse(PluginOrderResolver.resolve(nodes, false).isSolved());
     }
 
     @ParameterizedTest(name = "{0}")
@@ -138,7 +185,7 @@ public final class PluginOrderResolverTest {
                 PluginOrderResolver.node("b", null, 10, Set.of("a"), Set.of()));
         PluginOrderResolver.Result result = PluginOrderResolver.resolve(nodes, false);
         assertTrue(result.isSolved());
-        assertEquals(List.of("a", "b"), orderedNames(result.getEffectiveOrders(), nodes));
+        assertEquals(List.of("a", "b"), result.getOrderedPlugins());
     }
 
     @Test
@@ -148,7 +195,7 @@ public final class PluginOrderResolverTest {
                 PluginOrderResolver.node("b", null, 20, Set.of(), Set.of("a")));
         PluginOrderResolver.Result result = PluginOrderResolver.resolve(nodes, false);
         assertTrue(result.isSolved());
-        assertEquals(List.of("b", "a"), orderedNames(result.getEffectiveOrders(), nodes));
+        assertEquals(List.of("b", "a"), result.getOrderedPlugins());
     }
 
     @Test
@@ -158,7 +205,7 @@ public final class PluginOrderResolverTest {
                 anchored("c", Set.of("b"), Set.of()));
         PluginOrderResolver.Result result = PluginOrderResolver.resolve(nodes, false);
         assertTrue(result.isSolved());
-        assertEquals(List.of("a", "b", "c"), orderedNames(result.getEffectiveOrders(), nodes));
+        assertEquals(List.of("a", "b", "c"), result.getOrderedPlugins());
     }
 
     @Test
@@ -173,6 +220,7 @@ public final class PluginOrderResolverTest {
         PluginOrderResolver.Result fixedResult = PluginOrderResolver.resolve(allFixed, false);
         assertTrue(fixedResult.isSolved());
         assertEquals(Map.of("a", 10, "b", 20), fixedResult.getEffectiveOrders());
+        assertEquals(List.of("a", "b"), fixedResult.getOrderedPlugins());
     }
 
     @Test
@@ -182,36 +230,43 @@ public final class PluginOrderResolverTest {
                 anchored("b", Set.of("a", " "), null));
         PluginOrderResolver.Result result = PluginOrderResolver.resolve(nodes, false);
         assertTrue(result.isSolved());
-        assertEquals(List.of("a", "b"), orderedNames(result.getEffectiveOrders(), nodes));
+        assertEquals(List.of("a", "b"), result.getOrderedPlugins());
     }
 
     @Test
-    public void testIntegerBoundariesDoNotOverflow() {
+    public void testIntegerBoundariesAllowEqualOrder() {
         List<PluginOrderResolver.Node> maxNodes = List.of(
                 fixed("a", Integer.MAX_VALUE), anchored("x", Set.of("a"), Set.of()));
-        assertFalse(PluginOrderResolver.resolve(maxNodes, false).isSolved());
+        PluginOrderResolver.Result maxResult = PluginOrderResolver.resolve(maxNodes, false);
+        assertTrue(maxResult.isSolved());
+        assertEquals(Integer.MAX_VALUE, maxResult.getEffectiveOrders().get("x"));
+        assertEquals(List.of("a", "x"), maxResult.getOrderedPlugins());
         List<PluginOrderResolver.Node> minNodes = List.of(
                 fixed("b", Integer.MIN_VALUE), anchored("y", Set.of(), Set.of("b")));
-        assertFalse(PluginOrderResolver.resolve(minNodes, false).isSolved());
+        PluginOrderResolver.Result minResult = PluginOrderResolver.resolve(minNodes, false);
+        assertTrue(minResult.isSolved());
+        assertEquals(Integer.MIN_VALUE, minResult.getEffectiveOrders().get("y"));
+        assertEquals(List.of("y", "b"), minResult.getOrderedPlugins());
     }
 
     @Test
-    public void testIntervalSolvedByDuplicateOrderAndTieBreak() {
+    public void testInclusiveIntervalUsesLowerBound() {
         List<PluginOrderResolver.Node> nodes = List.of(
                 fixed("a", 10), fixed("b", 11), anchored("x", Set.of("a"), Set.of("b")));
         PluginOrderResolver.Result result = PluginOrderResolver.resolve(nodes, false);
         assertTrue(result.isSolved());
-        assertEquals(11, result.getEffectiveOrders().get("x"));
-        assertEquals(List.of("a", "x", "b"), orderedNames(result.getEffectiveOrders(), nodes));
+        assertEquals(10, result.getEffectiveOrders().get("x"));
+        assertEquals(List.of("a", "x", "b"), result.getOrderedPlugins());
     }
 
     @Test
-    public void testUnsatisfiableIntervalFails() {
+    public void testUpperBoundOnlyUsesUpperOrder() {
         List<PluginOrderResolver.Node> nodes = List.of(
-                fixed("a", 10),
-                PluginOrderResolver.node("b", 11, -1, Set.of(), Set.of()),
-                anchored("x", Set.of("a"), Set.of("b")));
-        assertFalse(PluginOrderResolver.resolve(nodes, false).isSolved());
+                fixed("b", 11), anchored("x", Set.of(), Set.of("b")));
+        PluginOrderResolver.Result result = PluginOrderResolver.resolve(nodes, false);
+        assertTrue(result.isSolved());
+        assertEquals(11, result.getEffectiveOrders().get("x"));
+        assertEquals(List.of("x", "b"), result.getOrderedPlugins());
     }
 
     @Test
@@ -229,8 +284,9 @@ public final class PluginOrderResolverTest {
                 anchored("y", Set.of("a", "global"), Set.of()),
                 anchored("x", Set.of("y"), Set.of())), false);
         assertTrue(gateway.isSolved());
-        assertTrue(gateway.getEffectiveOrders().get("y") > 10);
-        assertTrue(gateway.getEffectiveOrders().get("x") > gateway.getEffectiveOrders().get("y"));
+        assertTrue(gateway.getEffectiveOrders().get("y") >= 10);
+        assertTrue(gateway.getEffectiveOrders().get("x") >= gateway.getEffectiveOrders().get("y"));
+        assertEquals(List.of("global", "a", "y", "x"), gateway.getOrderedPlugins());
     }
 
     @Test
@@ -249,22 +305,5 @@ public final class PluginOrderResolverTest {
 
     private static PluginOrderResolver.Node anchored(final String name, final Set<String> after, final Set<String> before) {
         return PluginOrderResolver.node(name, null, 0, after, before);
-    }
-
-    private static List<String> orderedNames(final Map<String, Integer> orders, final List<PluginOrderResolver.Node> nodes) {
-        return nodes.stream()
-                .map(PluginOrderResolver.Node::getName)
-                .sorted((left, right) -> {
-                    int compare = Integer.compare(orders.get(left), orders.get(right));
-                    if (compare != 0) {
-                        return compare;
-                    }
-                    int leftTie = nodes.stream().filter(node -> node.getName().equals(left)).findFirst()
-                            .map(PluginOrderResolver.Node::getTieBreakOrder).orElse(0);
-                    int rightTie = nodes.stream().filter(node -> node.getName().equals(right)).findFirst()
-                            .map(PluginOrderResolver.Node::getTieBreakOrder).orElse(0);
-                    return Integer.compare(leftTie, rightTie);
-                })
-                .toList();
     }
 }

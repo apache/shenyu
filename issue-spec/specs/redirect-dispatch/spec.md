@@ -55,21 +55,33 @@ from Admin plugin enum listings. The redirect starter MUST register `redirectDis
 
 ### Requirement: Dynamic ordering places the dispatcher after redirect
 
-`RedirectDispatcherPlugin#sortAfter()` MUST return the set containing `redirect` and its
-`sortBefore()` MUST remain empty. `PluginEnum.REDIRECT_DISPATCHER`'s default code MUST remain
-`PluginEnum.REDIRECT.code + 1` and is used as the dispatcher's default `getOrder()`.
+`RedirectDispatcherPlugin#sortAfter()` MUST return the set containing `redirect`; its
+`sortBefore()` MUST return the set containing `request`, `hystrix`, `sentinel`,
+`generalContext`, `divide` and `springCloud`. `PluginEnum.REDIRECT_DISPATCHER`'s default code MUST
+remain `PluginEnum.REDIRECT.code` and is used as the dispatcher's default `getOrder()`.
 
 Because the dispatcher has no Admin `PluginData`, the gateway resolves its anchor declarations
 through `ShenyuPluginCatalog` and `PluginOrderResolver` and applies the effective order through
 `ShenyuPlugin#setOrder(int)` without persisting the plugin. `RedirectDispatcherPlugin` MUST
 override `setOrder(int)` and store the supplied order in a volatile field returned by `getOrder()`,
-because without `PluginData` no `BaseDataCache` copy is written. Missing or disabled anchor targets
-MUST NOT cause sorting to fail; unsatisfiable constraints among enabled plugins MUST fail closed.
+because without `PluginData` no `BaseDataCache` copy is written. Inclusive interval bounds,
+equal-order constraint ordering, missing-target handling and fail-closed resolution follow the
+shared `plugin-dynamic-sort` contract.
 
 #### Scenario: Redirect order changes at runtime
 
 - **WHEN** redirect's configured sort changes and the catalog re-sorts enabled plugins
 - **THEN** `redirectDispatcher` follows the resolved effective order of `redirect`
+
+#### Scenario: Plugin shares redirect's configured sort
+
+- **WHEN** `redirect` and another enabled plugin such as `divide` share the same configured sort
+- **THEN** constraints place `redirectDispatcher` after `redirect` and before its `sortBefore` targets, independent of input order and after a subsequent re-sort
+
+#### Scenario: Redirect conflicts with a sortBefore target
+
+- **WHEN** redirect's configured sort is greater than an enabled `sortBefore` target's sort
+- **THEN** the empty order interval fails closed under the shared resolver instead of silently violating the constraint
 
 ## Out of scope
 

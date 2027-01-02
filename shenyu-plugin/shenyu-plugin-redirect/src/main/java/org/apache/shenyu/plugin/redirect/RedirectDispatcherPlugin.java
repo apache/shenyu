@@ -74,6 +74,12 @@ public class RedirectDispatcherPlugin implements ShenyuPlugin {
     }
 
     @Override
+    public Set<String> sortBefore() {
+        return Set.of(PluginEnum.REQUEST.getName(), PluginEnum.HYSTRIX.getName(), PluginEnum.SENTINEL.getName(),
+                PluginEnum.GENERAL_CONTEXT.getName(), PluginEnum.DIVIDE.getName(), PluginEnum.SPRING_CLOUD.getName());
+    }
+
+    @Override
     public String named() {
         return PluginEnum.REDIRECT_DISPATCHER.getName();
     }

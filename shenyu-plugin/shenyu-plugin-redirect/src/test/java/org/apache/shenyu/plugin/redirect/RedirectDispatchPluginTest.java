@@ -156,7 +156,9 @@ public final class RedirectDispatchPluginTest {
         assertEquals(PluginEnum.REDIRECT_DISPATCHER.getName(), redirectDispatcherPlugin.named());
         assertEquals(PluginEnum.REDIRECT_DISPATCHER.getCode(), redirectDispatcherPlugin.getOrder());
         assertEquals(Set.of(PluginEnum.REDIRECT.getName()), redirectDispatcherPlugin.sortAfter());
-        assertEquals(Set.of(), redirectDispatcherPlugin.sortBefore());
+        assertEquals(Set.of(PluginEnum.REQUEST.getName(), PluginEnum.HYSTRIX.getName(), PluginEnum.SENTINEL.getName(),
+                PluginEnum.GENERAL_CONTEXT.getName(), PluginEnum.DIVIDE.getName(), PluginEnum.SPRING_CLOUD.getName()),
+                redirectDispatcherPlugin.sortBefore());
     }
 
     @Test

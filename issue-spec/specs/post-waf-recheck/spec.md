@@ -72,14 +72,14 @@ identity. The post-rewrite plugin's identity (`named()` / `getOrder()`) remains
 `PostRewriteWafPlugin#sortAfter()` MUST return the set containing `rewrite`;
 `PostRewriteWafPlugin#sortBefore()` MUST return the set containing `request`, `hystrix`,
 `sentinel`, `generalContext`, `divide` and `springCloud`. `PluginEnum.POST_REWRITE_WAF`'s
-default code MUST remain `PluginEnum.REWRITE.code + 1` and is used as `postRewriteWaf`'s
+default code MUST remain `PluginEnum.REWRITE.code` and is used as `postRewriteWaf`'s
 `getOrder()`.
 
-Because `postRewriteWaf` has no Admin `PluginData`, master's dynamic sort contract resolves
-its SPI anchor declarations through `ShenyuPluginCatalog` and `PluginOrderResolver`, assigning
-an effective order via `ShenyuPlugin#setOrder(int)` without persisting the plugin. Missing or
-disabled anchor targets MUST NOT cause sorting to fail; unsatisfiable constraints among
-enabled plugins MUST fail closed.
+Because `postRewriteWaf` has no Admin `PluginData`, the gateway resolves its SPI anchor
+declarations through `ShenyuPluginCatalog` and `PluginOrderResolver`, assigning an effective
+order via `ShenyuPlugin#setOrder(int)` without persisting the plugin. Inclusive interval bounds,
+equal-order constraint ordering, missing-target handling and fail-closed resolution follow the
+shared `plugin-dynamic-sort` contract.
 
 #### Scenario: Rewrite order changes at runtime
 

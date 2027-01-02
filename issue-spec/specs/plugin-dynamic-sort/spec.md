@@ -40,21 +40,51 @@ use `0` as their order.
 
 `shenyu-common` MUST provide a single resolver used by both admin and gateway.
 `X.sortAfter = {T}` creates edge `T -> X`; `X.sortBefore = {T}` creates edge
-`X -> T`. Blank, null and absent targets are ignored. Effective orders may be
-equal when no ordering constraint is violated, and the final sorted sequence
-MUST satisfy all present anchor constraints. A cycle in `sortAfter`,
-`sortBefore`, or a mix of both MUST be reported as unsatisfiable with the
-involved plugin names.
+`X -> T`. Blank, null and absent targets are ignored.
+
+For every plugin, `minAfter` is the maximum effective order among all its
+predecessors (incoming constraint edges, including both its own `sortAfter`
+targets and other plugins that declare it in `sortBefore`), and `maxBefore` is
+the minimum effective order among all its successors. A computed order MUST lie
+in the inclusive interval `[minAfter, maxBefore]`: the lower bound is preferred
+when multiple values are valid, `maxBefore` is used when only an upper bound
+exists, and the deferred fallback order is used when neither bound exists.
+There MUST NOT be arithmetic `+1`/`-1` candidate assumptions. A fixed order
+outside its interval, an empty interval (`minAfter > maxBefore`), a numeric
+edge violation, or a cycle in `sortAfter`, `sortBefore`, or a mix of both MUST
+be reported as unsatisfiable with the involved plugin names.
+
+Effective orders may be equal. All present anchor constraints MUST still hold
+in the final deterministic sequence: within an equal-order group, induced
+constraint edges determine a topological sequence before declared/default
+order and stable input order are used as a fallback for incomparable plugins.
+The final sequence MUST be validated against every anchor edge and fail closed
+if any edge is violated.
 
 #### Scenario: Multiple present and multiple absent targets
 
 - **WHEN** `enabledPlugins` contains `a(10), b(20), c(30)` and `x` declares `sortAfter = {a, b, d, f}` with `d, f` absent
-- **THEN** `x` is ordered after `a` and `b`, yielding `a, b, x, c`
+- **THEN** `x` receives the inclusive lower bound `20` and the chain is ordered `a, b, x, c`
 
 #### Scenario: Duplicate orders are allowed
 
 - **WHEN** `x` and `y` declare compatible anchors with no constraint between them
 - **THEN** they may receive the same effective order and the final chain still satisfies every anchor
+
+#### Scenario: Equal orders still satisfy anchor constraints
+
+- **WHEN** all involved plugins have the same effective order and declare `a -> p -> b` constraints
+- **THEN** the deterministic sequence places `a` before `p` before `b` regardless of input order and default tie-break codes
+
+#### Scenario: Empty interval fails closed
+
+- **WHEN** a plugin must run after a predecessor with order `200` and before a successor with order `120`
+- **THEN** resolution fails with the plugin named instead of violating either constraint
+
+#### Scenario: Fixed order outside interval fails closed
+
+- **WHEN** a fixed-order plugin's order is outside the inclusive interval created by its anchor constraints
+- **THEN** resolution fails with the conflicting plugins named
 
 #### Scenario: Anchors form a cycle
 
@@ -73,7 +103,7 @@ so transitive dependents receive updated orders.
 #### Scenario: Admin resolves a visible anchor chain
 
 - **WHEN** `a(sort=10)`, `b(sort=20)` and `x(sort=0, sortAfter={a, b})` are saved in a namespace
-- **THEN** the synced `PluginData` for `x` has `sort > 20` and retains its anchor sets
+- **THEN** the synced `PluginData` for `x` has `sort = 20` (the inclusive lower bound) and retains its anchor sets
 
 #### Scenario: Plugin data sync carries anchors
 
@@ -88,12 +118,18 @@ plugins. Such a plugin MAY declare `sortAfter()` / `sortBefore()` on its
 `ShenyuPlugin` implementation; when admin `PluginData` exists for a plugin, its
 anchor fields are authoritative and the interface declarations are ignored.
 When an anchored plugin references a target invisible to admin, admin publishes
-it with `sort = 0` and its anchors. The gateway MUST resolve those deferred
-plugins with the shared resolver over its complete `enabledPlugins` chain and
-apply the resulting order via `ShenyuPlugin.setOrder(int)` and, when
-`PluginData` exists, a full-field `BaseDataCache` `PluginData` copy (preserving
-`enabled`, `role`, `config`, `pluginJar` and `namespaceId`).
-`ShenyuPluginCatalog.sortPlugins` and `orderResponseCache` remain unchanged.
+it with `sort = 0` and its anchors. The gateway MUST resolve anchor declarations
+whenever any enabled plugin has a non-empty anchor set, including fixed-order
+plugins that share an order, using the shared resolver over its complete
+`enabledPlugins` chain. The catalog MUST order enabled plugins according to the
+resolver's deterministic final sequence and apply resulting deferred orders via
+`ShenyuPlugin.setOrder(int)` and, when `PluginData` exists, a full-field
+`BaseDataCache` `PluginData` copy (preserving `enabled`, `role`, `config`,
+`pluginJar` and `namespaceId`). Original declared plugin order used as a
+fallback tie-break MUST be preserved across re-sorts. `orderResponseCache`
+behavior remains unchanged. In gateway mode an unresolved deferred plugin MUST
+fail closed; in admin pre-computation mode a plugin referencing a target not
+yet present may remain deferred.
 
 #### Scenario: Admin-invisible plugin declares its own anchors
 
@@ -107,7 +143,7 @@ apply the resulting order via `ShenyuPlugin.setOrder(int)` and, when
 
 #### Scenario: Unsatisfiable deferred anchors fail closed
 
-- **WHEN** deferred anchors form a cycle in the gateway chain
+- **WHEN** deferred anchors form a cycle, an empty order interval, a fixed-order conflict, or an unsatisfied final sequence in the gateway chain
 - **THEN** the gateway logs an ERROR naming the plugins and fails the recomputation without publishing a new snapshot or partially mutating cached plugin data
 
 ### Requirement: Order event handling

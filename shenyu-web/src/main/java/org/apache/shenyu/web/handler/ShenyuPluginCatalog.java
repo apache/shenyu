@@ -76,6 +76,8 @@ public final class ShenyuPluginCatalog {
 
     private final Map<String, AnchorKey> deferredAnchors = new HashMap<>();
 
+    private final Map<String, Integer> declaredOrders = new HashMap<>();
+
     /**
      * Instantiates a new shared plugin catalog.
      *
@@ -296,6 +298,7 @@ public final class ShenyuPluginCatalog {
                     .filter(Objects::nonNull)
                     .collect(Collectors.toSet());
             sourcePlugins.removeIf(plugin -> plugin.getClass().getClassLoader() == classLoader);
+            declaredOrders.keySet().removeAll(affected);
             List<ShenyuPlugin> remaining = enabledPlugins.stream()
                     .filter(plugin -> plugin.getClass().getClassLoader() != classLoader)
                     .collect(Collectors.toList());
@@ -320,6 +323,7 @@ public final class ShenyuPluginCatalog {
         synchronized (this) {
             pluginNames.forEach(pluginName -> LOG.info("shenyu auto remove extends plugin:{}", pluginName));
             sourcePlugins.removeIf(plugin -> pluginNames.contains(plugin.named()));
+            declaredOrders.keySet().removeAll(pluginNames);
             List<ShenyuPlugin> remaining = enabledPlugins.stream()
                     .filter(plugin -> !pluginNames.contains(plugin.named()))
                     .collect(Collectors.toList());
@@ -430,6 +434,7 @@ public final class ShenyuPluginCatalog {
         }
         for (ShenyuPlugin plugin : updated) {
             LOG.info("shenyu auto update extends plugins:{}", plugin.named());
+            declaredOrders.remove(plugin.named());
             replaceByName(nextEnabled, plugin);
             upsertByName(nextSource, plugin);
         }
@@ -498,10 +503,11 @@ public final class ShenyuPluginCatalog {
         }
     }
 
-    private void resolveDeferredOrders(final List<ShenyuPlugin> list) {
+    private Map<String, Integer> resolveDeferredOrders(final List<ShenyuPlugin> list) {
         Map<String, PluginData> dataByName = new HashMap<>();
         Map<String, AnchorKey> anchors = new HashMap<>();
         Map<String, AnchorKey> deferred = new HashMap<>();
+        boolean hasAnchors = false;
         for (ShenyuPlugin plugin : list) {
             String name = plugin.named();
             PluginData data = BaseDataCache.getInstance().obtainPluginData(name);
@@ -510,15 +516,18 @@ public final class ShenyuPluginCatalog {
             }
             AnchorKey key = anchorKey(plugin, data);
             anchors.put(name, key);
+            if (!key.isEmpty()) {
+                hasAnchors = true;
+            }
             if (isDeferred(name, key, data)) {
                 deferred.put(name, key);
             }
         }
-        if (deferred.isEmpty()) {
+        if (!hasAnchors) {
             deferredAnchors.clear();
-            return;
+            return Collections.emptyMap();
         }
-        commitDeferredOrders(list, dataByName, anchors, deferred);
+        return commitDeferredOrders(list, dataByName, anchors, deferred);
     }
 
     private boolean isDeferred(final String name, final AnchorKey key, final PluginData data) {
@@ -530,16 +539,19 @@ public final class ShenyuPluginCatalog {
         return marked || Objects.equals(deferredAnchors.get(name), key);
     }
 
-    private void commitDeferredOrders(final List<ShenyuPlugin> list,
-                                      final Map<String, PluginData> dataByName,
-                                      final Map<String, AnchorKey> anchors,
-                                      final Map<String, AnchorKey> deferred) {
+    private Map<String, Integer> commitDeferredOrders(final List<ShenyuPlugin> list,
+                                                       final Map<String, PluginData> dataByName,
+                                                       final Map<String, AnchorKey> anchors,
+                                                       final Map<String, AnchorKey> deferred) {
         List<PluginOrderResolver.Node> nodes = new ArrayList<>(list.size());
         for (ShenyuPlugin plugin : list) {
             String name = plugin.named();
+            if (deferred.containsKey(name)) {
+                rememberDeclaredOrder(plugin);
+            }
             Integer fixed = deferred.containsKey(name) ? null : effectiveSort(plugin, dataByName.get(name));
             AnchorKey key = anchors.get(name);
-            nodes.add(PluginOrderResolver.node(name, fixed, plugin.getOrder(), key.after(), key.before()));
+            nodes.add(PluginOrderResolver.node(name, fixed, declaredOrder(plugin), key.after(), key.before()));
         }
         PluginOrderResolver.Result result = PluginOrderResolver.resolve(nodes, false);
         if (!result.isSolved()) {
@@ -554,6 +566,12 @@ public final class ShenyuPluginCatalog {
                 commitDeferredOrder(plugin, dataByName.get(name), result.getEffectiveOrders().get(name));
             }
         }
+        Map<String, Integer> ranks = new HashMap<>();
+        List<String> ordered = result.getOrderedPlugins();
+        for (int i = 0; i < ordered.size(); i++) {
+            ranks.put(ordered.get(i), i);
+        }
+        return ranks;
     }
 
     private AnchorKey anchorKey(final ShenyuPlugin plugin, final PluginData data) {
@@ -587,15 +605,42 @@ public final class ShenyuPluginCatalog {
     }
 
     private List<ShenyuPlugin> sortPlugins(final List<ShenyuPlugin> list) {
-        resolveDeferredOrders(list);
+        Map<String, Integer> ranks = resolveDeferredOrders(list);
         Map<ShenyuPlugin, Integer> pluginSortMap = new IdentityHashMap<>(list.size());
         for (ShenyuPlugin plugin : list) {
             PluginData pluginData = BaseDataCache.getInstance().obtainPluginData(plugin.named());
             pluginSortMap.put(plugin, Optional.ofNullable(pluginData).map(PluginData::getSort).orElse(plugin.getOrder()));
         }
-        list.sort(Comparator.comparingLong((ShenyuPlugin plugin) -> pluginSortMap.get(plugin))
-                .thenComparingInt(ShenyuPlugin::getOrder));
+        if (!ranks.isEmpty()) {
+            list.sort(Comparator.comparingInt((ShenyuPlugin plugin) -> ranks.getOrDefault(plugin.named(), Integer.MAX_VALUE))
+                    .thenComparingLong(plugin -> pluginSortMap.get(plugin))
+                    .thenComparingInt(ShenyuPlugin::getOrder));
+        } else {
+            list.sort(Comparator.comparingLong((ShenyuPlugin plugin) -> pluginSortMap.get(plugin))
+                    .thenComparingInt(ShenyuPlugin::getOrder));
+        }
         return orderResponseCache(list);
+    }
+
+    private void rememberDeclaredOrder(final ShenyuPlugin plugin) {
+        if (Objects.isNull(plugin)) {
+            return;
+        }
+        String name = plugin.named();
+        if (Objects.nonNull(name) && !name.isEmpty()) {
+            declaredOrders.putIfAbsent(name, plugin.getOrder());
+        }
+    }
+
+    private int declaredOrder(final ShenyuPlugin plugin) {
+        String name = plugin.named();
+        if (Objects.nonNull(name)) {
+            Integer declared = declaredOrders.get(name);
+            if (Objects.nonNull(declared)) {
+                return declared;
+            }
+        }
+        return plugin.getOrder();
     }
 
     private List<ShenyuPlugin> orderResponseCache(final List<ShenyuPlugin> list) {
