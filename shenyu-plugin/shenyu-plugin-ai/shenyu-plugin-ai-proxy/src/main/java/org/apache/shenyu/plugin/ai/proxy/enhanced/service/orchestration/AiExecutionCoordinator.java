@@ -20,6 +20,7 @@ package org.apache.shenyu.plugin.ai.proxy.enhanced.service.orchestration;
 
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmission;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiExactResponseCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamResponse;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.routing.AiRoutedCall;
@@ -32,6 +33,7 @@ import reactor.core.publisher.Mono;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * Coordinates execution state and response caching for one logical AI request.
@@ -44,9 +46,19 @@ public final class AiExecutionCoordinator {
 
     private final AiExactResponseCache responseCache;
 
+    private final AiConcurrencyAdmission admission;
+
     public AiExecutionCoordinator(final AiAttemptOrchestrator attemptOrchestrator,
                            final AiProxyRetryProperties retryProperties,
                            final AiExactResponseCache responseCache) {
+        this(attemptOrchestrator, retryProperties, responseCache, null);
+    }
+
+    public AiExecutionCoordinator(final AiAttemptOrchestrator attemptOrchestrator,
+                                  final AiProxyRetryProperties retryProperties,
+                                  final AiExactResponseCache responseCache,
+                                  final AiConcurrencyAdmission admission) {
+        this.admission = admission;
         this.attemptOrchestrator = Objects.requireNonNull(attemptOrchestrator, "attemptOrchestrator must not be null");
         this.retryProperties = Objects.requireNonNull(retryProperties, "retryProperties must not be null");
         this.responseCache = responseCache;
@@ -86,23 +98,27 @@ public final class AiExecutionCoordinator {
                 return attemptOrchestrator.execute(execution, request.primary(), fallback);
             };
 
-            if (Objects.nonNull(responseCache) && Objects.isNull(routedCall)) {
-                return responseCache.execute(
-                                new AiExactResponseCache.CacheRequest(
-                                        new AiExactResponseCache.CacheKeySource(
-                                                request.payload().body(), request.primary().request()),
-                                        new AiExactResponseCache.CacheIdentity(
-                                                request.primary().providerName(), request.primary().clientProtocol(),
-                                                request.primary().targetProtocol()),
-                                        !request.primary().stream() && fallback.isEmpty()
-                                                && request.primary().cacheCompatible()),
-                                responseConsumer,
-                                upstream)
-                        .timeout(requestDeadline.remainingTimeout(),
-                                Mono.error(requestDeadline.timeoutException()));
-            }
+            Supplier<Mono<Void>> invocation = () -> {
+                if (Objects.nonNull(responseCache) && Objects.isNull(routedCall)) {
+                    return responseCache.execute(
+                                    new AiExactResponseCache.CacheRequest(
+                                            new AiExactResponseCache.CacheKeySource(
+                                                    request.payload().body(), request.primary().request()),
+                                            new AiExactResponseCache.CacheIdentity(
+                                                    request.primary().providerName(), request.primary().clientProtocol(),
+                                                    request.primary().targetProtocol()),
+                                            !request.primary().stream() && fallback.isEmpty()
+                                                    && request.primary().cacheCompatible()),
+                                    responseConsumer,
+                                    upstream)
+                            .timeout(requestDeadline.remainingTimeout(),
+                                    Mono.error(requestDeadline.timeoutException()));
+                }
 
-            return upstream.apply(responseConsumer);
+                return upstream.apply(responseConsumer);
+            };
+            return Objects.isNull(admission) ? invocation.get() : admission.withPermit(
+                    admission.acquireTenant(observation.getContext().getTenant(), requestDeadline.deadlineNanos()), Mono.defer(invocation));
         });
     }
 }

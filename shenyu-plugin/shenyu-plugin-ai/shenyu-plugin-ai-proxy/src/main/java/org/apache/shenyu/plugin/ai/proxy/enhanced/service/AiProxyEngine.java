@@ -25,6 +25,7 @@ import org.apache.shenyu.common.dto.AgentRequestContext;
 import org.apache.shenyu.common.metrics.AiCallObserver;
 import org.apache.shenyu.common.metrics.AiRequestObservation;
 import org.apache.shenyu.plugin.ai.common.config.AiCommonConfig;
+import org.apache.shenyu.plugin.ai.proxy.enhanced.admission.AiConcurrencyAdmission;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.cache.AiExactResponseCache;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.handler.AiModelTargetCredentials;
 import org.apache.shenyu.plugin.ai.proxy.enhanced.model.AiUpstreamRequest;
@@ -82,7 +83,7 @@ public final class AiProxyEngine {
     private AiProxyEngine(final Builder builder) {
         this.exchangePlanner = new AiExchangePlanner(
                 builder.protocols, builder.providers, builder.routeResolver);
-        AiAttemptExecutor attemptExecutor = new AiAttemptExecutor(builder.transport, builder.tracer);
+        AiAttemptExecutor attemptExecutor = new AiAttemptExecutor(builder.transport, builder.tracer, builder.admission);
         AiRetrySettings retrySettings = new AiRetrySettings(builder.retryProperties);
         this.passthroughExecutor = new AiPassthroughExecutor(builder.transport, builder.retryProperties, retrySettings, builder.tracer);
         AiAttemptEventEmitter eventEmitter = new AiAttemptEventEmitter(builder.attemptListener);
@@ -93,7 +94,7 @@ public final class AiProxyEngine {
         AiAttemptOrchestrator attemptOrchestrator = new AiAttemptOrchestrator(
                 exchangePlanner, attemptExecutor, retrySettings, eventEmitter, statusOutcomeResolver);
         this.executionCoordinator = new AiExecutionCoordinator(
-                attemptOrchestrator, builder.retryProperties, builder.responseCache);
+                attemptOrchestrator, builder.retryProperties, builder.responseCache, builder.admission);
         this.observationScope = new AiCallObservationScope(builder.observer);
     }
 
@@ -215,6 +216,8 @@ public final class AiProxyEngine {
 
         private AiExactResponseCache responseCache;
 
+        private AiConcurrencyAdmission admission;
+
         private AiAttemptTracer tracer = AiAttemptTracer.noop();
 
         private Builder(final AiProxyProtocolFactory protocols, final AiProxyProviderFactory providers,
@@ -266,6 +269,17 @@ public final class AiProxyEngine {
          */
         public Builder responseCache(final AiExactResponseCache responseCache) {
             this.responseCache = responseCache;
+            return this;
+        }
+
+        /**
+         * Attach the opt-in concurrency admission (#8254).
+         *
+         * @param admission the admission component, or null to disable
+         * @return builder
+         */
+        public Builder admission(final AiConcurrencyAdmission admission) {
+            this.admission = admission;
             return this;
         }
 

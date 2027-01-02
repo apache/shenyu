@@ -59,7 +59,30 @@ public class AiProxyConfigService {
      * @return the primary AiCommonConfig
      */
     public AiCommonConfig resolvePrimaryConfig(final AiProxyHandle handle) {
-        final AiCommonConfig globalConfig = pluginHandler.getGlobalConfig();
+        return mergePrimaryConfig(pluginHandler.getGlobalConfig(), handle);
+    }
+
+    /**
+     * Apply selector settings over the defaults in the selector's namespace.
+     * @param namespaceId matched namespace
+     * @param handle selector handle
+     * @return request-local primary configuration
+     */
+    public AiCommonConfig resolvePrimaryConfig(final String namespaceId, final AiProxyHandle handle) {
+        return mergePrimaryConfig(pluginHandler.getGlobalConfig(namespaceId), handle);
+    }
+
+    /**
+     * Preserve custom resolution of Plugin/Selector defaults before applying Rule fields.
+     * @param handle Selector defaults
+     * @param rule published Rule generation values
+     * @return effective configuration
+     */
+    public AiCommonConfig resolvePrimaryConfig(final AiProxyHandle handle, final AiProxyRuleOverrides rule) {
+        return applyRuleOverrides(resolvePrimaryConfig(handle), rule);
+    }
+
+    private AiCommonConfig mergePrimaryConfig(final AiCommonConfig globalConfig, final AiProxyHandle handle) {
         final AiCommonConfig primaryConfig = new AiCommonConfig();
 
         if (Objects.nonNull(globalConfig)) {
@@ -81,16 +104,6 @@ public class AiProxyConfigService {
             primaryConfig.mergeWith(handleConfig);
         }
         return primaryConfig;
-    }
-
-    /**
-     * Preserve custom resolution of Plugin/Selector defaults before applying Rule fields.
-     * @param handle Selector defaults
-     * @param rule published Rule generation values
-     * @return effective configuration
-     */
-    public AiCommonConfig resolvePrimaryConfig(final AiProxyHandle handle, final AiProxyRuleOverrides rule) {
-        return applyRuleOverrides(resolvePrimaryConfig(handle), rule);
     }
 
     /**

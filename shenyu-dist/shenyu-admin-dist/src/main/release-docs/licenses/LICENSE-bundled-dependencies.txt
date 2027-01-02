@@ -1316,8 +1316,8 @@ Bundled resources:
   springdoc-openapi-starter-webmvc-api-2.8.17.jar / META-INF/LICENSE
   springdoc-openapi-starter-webmvc-ui-2.8.17.jar / META-INF/LICENSE
   thymeleaf-spring6-3.1.5.RELEASE.jar / META-INF/LICENSE.txt
-  tomcat-embed-el-10.1.61.jar / META-INF/LICENSE
-  tomcat-embed-websocket-10.1.61.jar / META-INF/LICENSE
+  tomcat-embed-el-10.1.62.jar / META-INF/LICENSE
+  tomcat-embed-websocket-10.1.62.jar / META-INF/LICENSE
   unbescape-1.1.6.RELEASE.jar / META-INF/LICENSE.txt
   xercesImpl-2.12.2.jar / META-INF/LICENSE
   xml-apis-1.4.01.jar / license/LICENSE
@@ -7616,7 +7616,7 @@ Apache License
 
 ========================================================================
 Bundled resources:
-  tomcat-embed-core-10.1.61.jar / META-INF/LICENSE
+  tomcat-embed-core-10.1.62.jar / META-INF/LICENSE
 ========================================================================
 
 Apache License
