@@ -66,9 +66,10 @@ public final class SseEventFormatter {
             sseData.append("id: ").append(event.id()).append('\n');
         }
 
-        // Add retry interval if present
-        if (Objects.nonNull(event.retry())) {
-            sseData.append("retry: ").append(event.retry().toMillis()).append('\n');
+        // Check the sign before conversion because negative sub-millisecond intervals truncate to zero.
+        var retry = event.retry();
+        if (Objects.nonNull(retry) && !retry.isNegative()) {
+            sseData.append("retry: ").append(retry.toMillis()).append('\n');
         }
 
         // End of event
