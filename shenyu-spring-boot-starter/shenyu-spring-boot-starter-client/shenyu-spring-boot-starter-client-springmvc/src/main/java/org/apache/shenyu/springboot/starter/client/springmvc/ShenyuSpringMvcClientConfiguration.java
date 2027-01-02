@@ -83,7 +83,7 @@ public class ShenyuSpringMvcClientConfiguration {
             }
             String contextPath = props.getProperty(ShenyuClientConstants.CONTEXT_PATH);
             if (StringUtils.isBlank(contextPath)) {
-                props.setProperty(ShenyuClientConstants.CONTEXT_PATH, String.format("/%s", applicationName));
+                props.setProperty(ShenyuClientConstants.CONTEXT_PATH, String.format("/%s", StringUtils.defaultIfBlank(applicationName, appName)));
             }
             props.setProperty(ShenyuClientConstants.DISCOVERY_LOCAL_MODE_KEY, Boolean.valueOf(ShenyuClientConstants.DISCOVERY_LOCAL_MODE.equals(discoveryMode)).toString());
         }
