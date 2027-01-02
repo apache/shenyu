@@ -18,6 +18,7 @@
 package org.apache.shenyu.plugin.base.cache;
 
 import org.apache.shenyu.common.dto.MetaData;
+import org.apache.shenyu.plugin.base.utils.PathMatchUtils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -47,6 +48,57 @@ class MetaDataCacheTest {
         cache.cache(specific);
 
         assertSame(specific, cache.obtain("/api/users/42"));
+    }
+
+    @Test
+    void shouldInvalidateCachedMatchWhenAddingVariablePattern() {
+        assertNewPatternReplacesCachedMatch("/api/{id}/x");
+    }
+
+    @Test
+    void shouldInvalidateCachedMatchWhenAddingQuestionMarkPattern() {
+        assertNewPatternReplacesCachedMatch("/api/admi?/x");
+    }
+
+    @Test
+    void shouldReplaceCachedMatchWhenAddingExactPath() {
+        assertNewPatternReplacesCachedMatch("/api/admin/x");
+    }
+
+    private void assertNewPatternReplacesCachedMatch(final String pattern) {
+        String path = "/api/admin/x";
+        MetaData broad = createMetaData("broad", "/api/**");
+        assertTrue(PathMatchUtils.match(pattern, path));
+        assertTrue(PathMatchUtils.compare(pattern, broad.getPath(), path) < 0);
+        cache.cache(broad);
+        assertSame(broad, cache.obtain(path));
+        assertSame(broad, cache.getMetaDataCache().get(path));
+        assertSame(broad, cache.obtain("/api/other/y"));
+
+        MetaData specific = createMetaData("specific", pattern);
+        cache.cache(specific);
+
+        assertSame(broad, cache.getMetaDataCache().get("/api/other/y"));
+        assertSame(specific, cache.obtain(path));
+    }
+
+    @Test
+    void shouldRestoreBroadMatchAfterRemovingVariableOrQuestionMarkPattern() {
+        assertBroadMatchRestoredAfterRemovingPattern("/api/{id}/x");
+        cache.removeAll();
+        assertBroadMatchRestoredAfterRemovingPattern("/api/admi?/x");
+    }
+
+    private void assertBroadMatchRestoredAfterRemovingPattern(final String pattern) {
+        MetaData broad = createMetaData("broad", "/api/**");
+        MetaData specific = createMetaData("specific", pattern);
+        cache.cache(broad);
+        cache.cache(specific);
+        assertSame(specific, cache.obtain("/api/admin/x"));
+
+        cache.remove(specific);
+
+        assertSame(broad, cache.obtain("/api/admin/x"));
     }
 
     @Test
