@@ -182,7 +182,7 @@ public final class MetaDataCache {
 
     private MetaData matchCandidates(final List<MetaData> candidates, final String path) {
         return candidates.stream()
-                .filter(data -> data.getEnabled() && PathMatchUtils.match(data.getPath(), path))
+                .filter(data -> Boolean.TRUE.equals(data.getEnabled()) && PathMatchUtils.match(data.getPath(), path))
                 .min((left, right) -> PathMatchUtils.compare(left.getPath(), right.getPath(), path))
                 .orElse(null);
     }

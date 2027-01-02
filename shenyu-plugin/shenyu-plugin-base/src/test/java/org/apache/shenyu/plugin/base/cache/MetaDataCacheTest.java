@@ -33,8 +33,7 @@ class MetaDataCacheTest {
 
     @AfterEach
     void tearDown() {
-        cache.getMetaDataMap().clear();
-        cache.getMetaDataCache().clear();
+        cache.removeAll();
     }
 
     @Test
@@ -118,6 +117,25 @@ class MetaDataCacheTest {
         disabled.setEnabled(false);
         cache.cache(disabled);
         assertNull(cache.obtain("/api/admin"));
+    }
+
+    @Test
+    void nullEnabledExactPathIsNotReturned() {
+        MetaData metadata = createMetaData("null-enabled", "/api/admin");
+        metadata.setEnabled(null);
+        cache.cache(metadata);
+        assertNull(cache.obtain("/api/admin"));
+    }
+
+    @Test
+    void disabledExactPathDoesNotOverrideCachedMiss() {
+        cache.cache(createMetaData("wildcard", "/x/*/z"));
+        assertNull(cache.obtain("/x/y"));
+        assertTrue(cache.getMetaDataCache().containsKey("/x/y"));
+        MetaData disabled = createMetaData("disabled", "/x/y");
+        disabled.setEnabled(false);
+        cache.cache(disabled);
+        assertNull(cache.obtain("/x/y"));
     }
 
     @Test
