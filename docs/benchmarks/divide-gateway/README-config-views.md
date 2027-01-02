@@ -18,7 +18,9 @@ limitations under the License.
 # Config-view comparison (issue #8223)
 
 This mode of the Divide HTTP harness compares the gateway before and after
-Divide adopts frozen BaseDataCache views. The [selector eligibility retest](config-views-eligibility.md)
+Divide adopts frozen BaseDataCache views. The [CPU-pinned comparison](config-views-pinned.md)
+measures forwarding, update-worker allocation and fixed-key retention on the
+optimized snapshot. The [selector eligibility retest](config-views-eligibility.md)
 compares the optimized snapshot with both the previous PR version and upstream.
 The [retired-holder measurements](config-views-refill.md) cover the preceding
 version's forwarding rate sweep, update bursts, cache churn and fixed-key retention.
@@ -66,6 +68,14 @@ The configuration manifest records the production and harness source hashes;
 keep it with the raw results so a measurement can be tied to its exact sources.
 The December 31 report predates the retired match-cache holder and cannot
 validate that implementation.
+
+On Linux, optionally pin the three JVM roles with `taskset` from util-linux.
+For example, on a host allowing CPUs 0–3, add `-GatewayCpuSet 0 -ClientCpuSet '1-2' -UpstreamCpuSet 3`.
+Use canonical Linux CPU lists (as in `Cpus_allowed_list` in `/proc/self/status`).
+Each JVM checks its actual list at startup and fails on a mismatch. The manifest
+records the requested lists; omitted roles inherit the runner's affinity. Choose
+disjoint sets yourself. Pinning does not reserve CPUs or adjust `-ActiveProcessors`.
+Without these options the runner does not require `taskset`.
 
 `-Sizes`, `-States` and `-UpdateCounts` select subsets without changing the default
 72-sample matrix per offered rate. They support inexpensive load exploration;
@@ -156,7 +166,10 @@ construction and cache publication; heap endpoints are not setup peak/retained
 heap. The sampled peak covers the load/update window only.
 
 `updateNs` sums only publication + invalidation; `maxUpdateNs` is the maximum
-single update and `burstNs` includes DTO construction. `firstVisibleNs` is
+single update and `burstNs` includes DTO construction. `burstWorkerBytes`
+(`burst_worker_bytes` in `results.csv`) measures bytes allocated on the control
+worker across that same loop, including DTO construction but not the response
+or work on other threads. It is not retained heap. `firstVisibleNs` is
 measured on the **gateway clock**, from final publication completion to the
 first post-ack probe's Divide observation; it includes control round-trip and
 probe scheduling. It is an upper bound from one verified probe, not the earliest

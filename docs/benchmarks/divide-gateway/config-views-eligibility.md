@@ -56,8 +56,8 @@ scheduled p99 includes waiting to send. [All 52 samples, selected columns](confi
   updates do not rebuild selector snapshots. Load-window metrics include probes
   and update work. Compared separately with upstream, median churn allocation
   fell 15.9%, but setup allocation was 55.09 → 100.94 MiB and post-GC heap
-  after load was 30.18 → 33.62 MiB. The previous retention experiment was not
-  rerun on the optimized snapshot.
+  after load was 30.18 → 33.62 MiB. The [January 2 comparison](config-views-pinned.md)
+  subsequently reran the retention experiment on the optimized snapshot.
 - **Tails remain inconclusive.** Small misses disable both match caches. The
   first burst had higher candidate p95 in two of three pairs. The four-pair
   control ran steady then burst, alternating variant order within each group.

@@ -160,10 +160,22 @@ or global read lock. The extra index and publication allocation are **not free**
 measurement must report update allocations/convergence and peak/retained memory
 as well as steady-state forwarding.
 
-The [selector snapshot retest](benchmarks/divide-gateway/config-views-eligibility.md)
+The [CPU-pinned comparison](benchmarks/divide-gateway/config-views-pinned.md)
+separated the gateway, client and upstream on four virtual CPUs. At 2,500
+requests/s, median observed rates were 2,499.38 → 2,498.43/s, but scheduled p99
+rose from 278.75 to 513.36 ms. Small warm-hit bursts had higher body p99 in all
+four pairs with the default JVM processor count, but only two of four in a
+longer-warmup control. The measurements do not establish tail parity, so the
+performance gate remains open.
+
+For 16,384 rules, the optimized gateway retained 31.894–32.945 MiB across the
+fixed-key GC checkpoints through 12,800 replacements per run, versus
+28.497–28.823 MiB upstream. In the 1,000/s matrix, median allocation on the update
+worker rose from 117.25 to 232.75 KiB per 32 large-profile replacements. These
+are observed costs, not bounds for arbitrary configuration sizes. The earlier
+[selector snapshot retest](benchmarks/divide-gateway/config-views-eligibility.md)
 measured 26.6% lower allocation per request under cache churn than the previous
-PR version. Miss and warm-hit tails still varied, and the shared-host sweep does
-not establish isolated gateway capacity. The performance gate remains open.
+PR version, not than upstream.
 
 The historical [Divide HTTP comparison](benchmarks/divide-gateway/config-views-results.md)
 and [raw samples](benchmarks/divide-gateway/config-views-results.csv) cover

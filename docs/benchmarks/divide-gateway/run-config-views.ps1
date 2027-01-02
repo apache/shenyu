@@ -27,6 +27,9 @@ param(
     [ValidateRange(60, 3600)][int]$TimeoutSeconds = 180,
     [ValidateRange(100, 1000000)][int]$Warmup = 2000,
     [ValidateRange(1, 1024)][int]$ActiveProcessors = 4,
+    [ValidatePattern('^$|^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$')][string]$GatewayCpuSet = '',
+    [ValidatePattern('^$|^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$')][string]$ClientCpuSet = '',
+    [ValidatePattern('^$|^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$')][string]$UpstreamCpuSet = '',
     [switch]$Profile,
     [switch]$CompileOnly
 )
@@ -36,11 +39,15 @@ $module = Join-Path $workspace 'shenyu-plugin/shenyu-plugin-proxy/shenyu-plugin-
 $baseline = 'befaa1b92d09962125e179063a5478af4196e8ee'
 $separator = [IO.Path]::PathSeparator
 $processOptions = @{}
+$taskset = $null
+$affinityRequested = $GatewayCpuSet -or $ClientCpuSet -or $UpstreamCpuSet
 $suffix = ''
 if ($env:OS -eq 'Windows_NT') {
+    if ($affinityRequested) { throw 'CPU set options require Linux taskset.' }
     $suffix = '.exe'
     $processOptions.WindowStyle = 'Hidden'
 }
+if ($affinityRequested) { $taskset = (Get-Command taskset -ErrorAction Stop).Source }
 $java = Join-Path $env:JAVA_HOME "bin/java$suffix"
 $javac = Join-Path $env:JAVA_HOME "bin/javac$suffix"
 $dependenciesFile = Join-Path $module 'target/gateway-classpath.txt'
@@ -106,11 +113,13 @@ function Stop-OwnedProcess([Diagnostics.Process]$Process) {
         if (!$Process.WaitForExit(5000)) { throw "Could not stop owned process $($Process.Id)" }
     }
 }
-function Start-Tool([string]$Executable, [string]$Name, [string[]]$ToolArgs) {
+function Start-Tool([string]$Executable, [string]$Name, [string[]]$ToolArgs, [string]$CpuSet = '') {
     $argumentFile = Join-Path $argumentsDirectory ($Name + '.args')
     $lines = @($ToolArgs | ForEach-Object { '"' + $_.Replace('\', '/').Replace('"', '\"') + '"' })
     [IO.File]::WriteAllLines($argumentFile, $lines, $utf8)
-    $process = Start-Process -FilePath $Executable -ArgumentList "@`"$argumentFile`"" @processOptions -PassThru `
+    $launchExecutable = if ($CpuSet) { $taskset } else { $Executable }
+    $launchArguments = if ($CpuSet) { "--cpu-list $CpuSet `"$Executable`" @`"$argumentFile`"" } else { "@`"$argumentFile`"" }
+    $process = Start-Process -FilePath $launchExecutable -ArgumentList $launchArguments @processOptions -PassThru `
         -RedirectStandardOutput (Join-Path $run ($Name + '.stdout.log')) -RedirectStandardError (Join-Path $run ($Name + '.stderr.log'))
     $processes.Add($process)
     return $process
@@ -128,7 +137,9 @@ function Wait-Tool([Diagnostics.Process]$Process, [string]$Name) {
 function Start-Java([string]$Name, [string]$ClassPath, [string[]]$ModeArgs, [bool]$Record = $false) {
     $options = @('-Xms512m', '-Xmx512m', "-XX:ActiveProcessorCount=$ActiveProcessors", "-Dlogback.configurationFile=$logback")
     if ($Record) { $options += "-XX:StartFlightRecording=filename=$argumentsDirectory/$Name.jfr,settings=profile,dumponexit=true" }
-    return Start-Tool $java $Name ($options + @('-cp', $ClassPath, 'org.apache.shenyu.benchmark.DivideGatewayBenchmark') + $ModeArgs)
+    $cpuSet = if ($ModeArgs[0] -eq 'upstream') { $UpstreamCpuSet } elseif ($ModeArgs[0] -eq 'gateway') { $GatewayCpuSet } else { $ClientCpuSet }
+    if ($cpuSet) { $options += "-Dbenchmark.cpuSet=$cpuSet" }
+    return Start-Tool $java $Name ($options + @('-cp', $ClassPath, 'org.apache.shenyu.benchmark.DivideGatewayBenchmark') + $ModeArgs) $cpuSet
 }
 function Wait-Ready([string]$Path, [Diagnostics.Process]$Process) {
     $deadline = [DateTime]::UtcNow.AddSeconds([Math]::Min(60, $TimeoutSeconds))
@@ -185,6 +196,7 @@ try {
         baseline=$baseline; requests=$Requests; offeredRates=$Rates; repeats=$Repeats; conditionsPerEntry=$Conditions;
         burst=$Burst; profile=$Profile.IsPresent; heapMiB=512; activeProcessors=$ActiveProcessors; warmup=$Warmup;
         sizes=$Sizes; states=$States; updateCounts=$UpdateCounts; retentionRounds=$RetentionRounds; retentionBurst=$RetentionBurst;
+        cpuSets=@{gateway=$GatewayCpuSet; client=$ClientCpuSet; upstream=$UpstreamCpuSet}
         dependencyClasspathSHA256=(Get-FileHash $dependenciesFile -Algorithm SHA256).Hash
         sourceSHA256=$sourceHashes
     } | ConvertTo-Json -Depth 5), $utf8)
@@ -234,6 +246,7 @@ try {
                                     retained_before_bytes=$data.retained_before.heap_bytes; retained_after_bytes=$data.retained_after.heap_bytes
                                     update_ns=$data.update.updateNs; max_update_ns=$data.update.maxUpdateNs; first_visible_ns=$data.update.firstVisibleNs
                                     burst_ns=$data.update.burstNs; first_request_visible=$data.update.firstRequestVisible
+                                    burst_worker_bytes=$data.update.burstWorkerBytes
                                     setup_ns=$setup.setup.elapsed_ns; setup_allocated_bytes=$setup.setup.allocated_bytes; setup_cpu_ns=$setup.setup.cpu_ns
                                     setup_gc_count=$setup.setup.gc_count; setup_gc_ms=$setup.setup.gc_ms
                                     setup_heap_before_bytes=$setup.setup.heap_before_bytes; setup_heap_after_bytes=$setup.setup.heap_after_bytes

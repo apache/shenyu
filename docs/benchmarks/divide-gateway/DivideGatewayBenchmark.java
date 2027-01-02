@@ -110,6 +110,15 @@ public final class DivideGatewayBenchmark {
     public static void main(final String[] args) throws Exception {
         // The HTTP client pool can keep a failed probe alive until the runner times out.
         try {
+            String requested = System.getProperty("benchmark.cpuSet");
+            if (requested != null) {
+                // Linux can silently intersect a requested mask with the available CPUs.
+                String actual = Files.readAllLines(Path.of("/proc/self/status")).stream()
+                        .filter(line -> line.startsWith("Cpus_allowed_list:"))
+                        .map(line -> line.substring(line.indexOf(':') + 1).trim()).findFirst().orElseThrow();
+                check(requested.equals(actual), "expected canonical CPU list " + requested + ", got " + actual, null);
+                System.out.println("Verified CPU list: " + actual);
+            }
             run(args);
         } catch (Exception error) {
             error.printStackTrace();
@@ -472,6 +481,7 @@ public final class DivideGatewayBenchmark {
                 long total = 0;
                 long max = 0;
                 long published = 0;
+                long allocatedBefore = THREADS.getCurrentThreadAllocatedBytes();
                 long started = System.nanoTime();
                 for (int index = 0; index < updates; index++) {
                     RuleData rule = configRule(size - 1, size - 1, conditionCount, ++version);
@@ -484,8 +494,12 @@ public final class DivideGatewayBenchmark {
                     total += elapsed;
                     max = Math.max(max, elapsed);
                 }
+                long burstNs = System.nanoTime() - started;
+                long allocatedAfter = THREADS.getCurrentThreadAllocatedBytes();
+                check(allocatedBefore >= 0 && allocatedAfter >= allocatedBefore, "control worker allocation unavailable", null);
                 return Map.of("updates", updates, "updateNs", total, "maxUpdateNs", max,
-                        "burstNs", System.nanoTime() - started, "publishedAtNs", Long.toString(published), "version", "v" + version);
+                        "burstNs", burstNs, "burstWorkerBytes", allocatedAfter - allocatedBefore,
+                        "publishedAtNs", Long.toString(published), "version", "v" + version);
             }
             if (action.equals("/_bench/start")) {
                 // The last untimed request is the matching version probe. Detach before timing.
