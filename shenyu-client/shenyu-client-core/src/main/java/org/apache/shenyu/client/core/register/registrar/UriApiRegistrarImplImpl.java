@@ -20,6 +20,7 @@ package org.apache.shenyu.client.core.register.registrar;
 import org.apache.shenyu.client.core.disruptor.ShenyuClientRegisterEventPublisher;
 import org.apache.shenyu.client.core.register.ApiBean;
 import org.apache.shenyu.client.core.register.ClientRegisterConfig;
+import org.apache.shenyu.client.core.register.UriIdentity;
 import org.apache.shenyu.client.core.utils.ApiBeanUtil;
 import org.apache.shenyu.common.enums.RpcTypeEnum;
 import org.apache.shenyu.register.common.dto.URIRegisterDTO;
@@ -130,7 +131,7 @@ public class UriApiRegistrarImplImpl extends BaseApiRegistrarImpl {
 
     private void publish(final URIRegisterDTO uri) {
         // The enqueue key is a snapshot since the subscriber can mutate the DTO.
-        UriIdentity identity = new UriIdentity(uri.getNamespaceId(), uri.getRpcType(), uri.getAppName(), uri.getContextPath(), uri.getHost(), uri.getPort());
+        UriIdentity identity = UriIdentity.from(uri);
         if (publishedIdentities.contains(identity)) {
             return;
         }
@@ -140,8 +141,5 @@ public class UriApiRegistrarImplImpl extends BaseApiRegistrarImpl {
         } catch (RuntimeException ex) {
             LOG.warn("Could not enqueue local URI registration; it can be retried on rediscovery");
         }
-    }
-
-    private record UriIdentity(String namespaceId, String rpcType, String appName, String contextPath, String host, int port) {
     }
 }

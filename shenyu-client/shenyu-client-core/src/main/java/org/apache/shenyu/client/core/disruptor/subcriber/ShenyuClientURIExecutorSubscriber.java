@@ -18,6 +18,7 @@
 package org.apache.shenyu.client.core.disruptor.subcriber;
 
 import com.google.common.base.Stopwatch;
+import org.apache.shenyu.client.core.register.UriIdentity;
 import org.apache.shenyu.client.core.shutdown.ShenyuClientShutdownHook;
 import org.apache.shenyu.client.core.shutdown.ShutdownHookManager;
 import org.apache.shenyu.common.concurrent.ShenyuThreadFactory;
@@ -182,10 +183,9 @@ public class ShenyuClientURIExecutorSubscriber implements ExecutorTypeSubscriber
 
     private void addUriIfAbsent(final URIRegisterDTO uriRegisterDTO) {
         boolean alreadyRegistered = uris.stream().anyMatch(registered ->
-                Objects.equals(registered.getNamespaceId(), uriRegisterDTO.getNamespaceId())
-                        && Objects.equals(registered.getContextPath(), uriRegisterDTO.getContextPath())
-                        && Objects.equals(registered.getHost(), uriRegisterDTO.getHost())
-                        && Objects.equals(registered.getPort(), uriRegisterDTO.getPort()));
+                // Multiple configurations can share this subscriber. The HTTP repository distinguishes their schemes.
+                Objects.equals(registered.getProtocol(), uriRegisterDTO.getProtocol())
+                        && UriIdentity.from(registered).equals(UriIdentity.from(uriRegisterDTO)));
         if (!alreadyRegistered) {
             uris.add(uriRegisterDTO);
         }

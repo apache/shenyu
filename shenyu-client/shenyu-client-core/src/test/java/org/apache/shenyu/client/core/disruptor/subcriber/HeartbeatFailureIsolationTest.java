@@ -26,7 +26,6 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.List;
 import java.util.concurrent.RunnableScheduledFuture;
-import java.util.concurrent.ScheduledThreadPoolExecutor;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.mockito.Mockito.doThrow;
@@ -46,7 +45,6 @@ public final class HeartbeatFailureIsolationTest {
         ShenyuClientRegisterRepository repository = mock(ShenyuClientRegisterRepository.class);
         ShenyuClientURIExecutorSubscriber subscriber = new ShenyuClientURIExecutorSubscriber(repository);
         subscriber.start();
-        ScheduledThreadPoolExecutor executor = (ScheduledThreadPoolExecutor) ReflectionTestUtils.getField(subscriber, "executor");
         List<URIRegisterDTO> uris = (List<URIRegisterDTO>) ReflectionTestUtils.getField(subscriber, "uris");
         URIRegisterDTO failing = URIRegisterDTO.builder().host("localhost").port(18080).build();
         URIRegisterDTO healthy = URIRegisterDTO.builder().host("localhost").port(18081).build();
@@ -56,16 +54,14 @@ public final class HeartbeatFailureIsolationTest {
             uris.add(failing);
             uris.add(healthy);
             subscriber.start();
-            RunnableScheduledFuture<?> task = (RunnableScheduledFuture<?>) executor.getQueue().iterator().next();
             for (int tick = 0; tick < 2; tick++) {
-                executor.getQueue().remove(task);
-                task.run();
+                RunnableScheduledFuture<?> task = HeartbeatTestSupport.runHeartbeat(subscriber);
                 assertFalse(task.isDone(), "Periodic task must remain schedulable after a failed heartbeat");
             }
             verify(repository, times(2)).sendHeartbeat(failing);
             verify(repository, times(2)).sendHeartbeat(healthy);
         } finally {
-            executor.shutdownNow();
+            HeartbeatTestSupport.executor(subscriber).shutdownNow();
             uris.clear();
         }
     }
