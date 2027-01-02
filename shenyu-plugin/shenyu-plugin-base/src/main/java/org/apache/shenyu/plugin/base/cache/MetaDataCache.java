@@ -89,7 +89,7 @@ public final class MetaDataCache {
         negativeCacheDirty = true;
         final String path = data.getPath();
         clean(path);
-        if (!path.contains("*")) {
+        if (!path.contains("*") && Boolean.TRUE.equals(data.getEnabled())) {
             // only in this condition, we need to init cache
             initCache(path, data, path);
         }

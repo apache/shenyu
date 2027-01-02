@@ -112,6 +112,59 @@ class MetaDataCacheTest {
         assertNull(cache.obtain("/api/users/42"), "the path index must not keep metadata that removeAll dropped");
     }
 
+    @Test
+    void disabledExactPathIsNotReturned() {
+        MetaData disabled = createMetaData("disabled", "/api/admin");
+        disabled.setEnabled(false);
+        cache.cache(disabled);
+        assertNull(cache.obtain("/api/admin"));
+    }
+
+    @Test
+    void disablingExactPathInvalidatesItsCachedResult() {
+        MetaData enabled = createMetaData("exact", "/api/admin");
+        cache.cache(enabled);
+        assertSame(enabled, cache.obtain("/api/admin"));
+        MetaData disabled = createMetaData("exact", "/api/admin");
+        disabled.setEnabled(false);
+        cache.cache(disabled);
+        assertNull(cache.obtain("/api/admin"));
+    }
+
+    @Test
+    void disabledExactPathFallsBackToEnabledPattern() {
+        MetaData broad = createMetaData("broad", "/api/**");
+        cache.cache(broad);
+        MetaData disabled = createMetaData("exact", "/api/admin");
+        disabled.setEnabled(false);
+        cache.cache(disabled);
+        assertSame(broad, cache.obtain("/api/admin"));
+    }
+
+    @Test
+    void disabledWildcardIsNotReturned() {
+        MetaData disabled = createMetaData("disabled", "/api/**");
+        disabled.setEnabled(false);
+        cache.cache(disabled);
+        assertNull(cache.obtain("/api/admin"));
+    }
+
+    @Test
+    void disablingAndReenablingExactPathUpdatesFallback() {
+        MetaData broad = createMetaData("broad", "/api/**");
+        MetaData exact = createMetaData("exact", "/api/admin");
+        cache.cache(broad);
+        cache.cache(exact);
+        assertSame(exact, cache.obtain("/api/admin"));
+        MetaData disabled = createMetaData("exact", "/api/admin");
+        disabled.setEnabled(false);
+        cache.cache(disabled);
+        assertSame(broad, cache.obtain("/api/admin"));
+        MetaData reenabled = createMetaData("exact", "/api/admin");
+        cache.cache(reenabled);
+        assertSame(reenabled, cache.obtain("/api/admin"));
+    }
+
     private MetaData createMetaData(final String id, final String path) {
         MetaData metaData = new MetaData();
         metaData.setId(id);
