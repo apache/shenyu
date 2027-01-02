@@ -31,12 +31,15 @@ import org.apache.shenyu.plugin.divide.canary.DefaultCanaryDecisionService;
 import org.apache.shenyu.plugin.divide.context.DivideShenyuContextDecorator;
 import org.apache.shenyu.plugin.divide.handler.DividePluginDataHandler;
 import org.apache.shenyu.plugin.divide.handler.DivideMetaDataHandler;
+import org.apache.shenyu.plugin.divide.handler.DivideStreamRetirement;
 import org.apache.shenyu.plugin.divide.handler.DivideUpstreamDataHandler;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.convert.DurationStyle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
@@ -51,17 +54,37 @@ import org.springframework.util.StringUtils;
 public class DividePluginConfiguration {
 
     /**
+     * Track in-flight Divide HTTP and SSE streams across configuration reloads for this gateway.
+     *
+     * @param grace maximum time for a replaced stream to finish
+     * @param maxSessions maximum number of tracked requests
+     * @return the gateway's Divide stream retirement registry
+     */
+    @Bean(destroyMethod = "close")
+    @ConditionalOnProperty(name = "shenyu.plugins.divide.stream-retirement.enabled", havingValue = "true")
+    public DivideStreamRetirement divideStreamRetirement(
+            @Value("${shenyu.plugins.divide.stream-retirement.grace:30s}") final String grace,
+            @Value("${shenyu.plugins.divide.stream-retirement.max-sessions:1024}") final int maxSessions) {
+        if (!StringUtils.hasText(grace)) {
+            throw new IllegalArgumentException("shenyu.plugins.divide.stream-retirement.grace must be a duration");
+        }
+        return new DivideStreamRetirement(DurationStyle.detectAndParse(grace.trim()), maxSessions);
+    }
+
+    /**
      * init dividePlugin.
      *
      * @param canaryDecisionService request partition decision service
      * @param profiles namespace profile policy
      * @param divideCircuitBreaker the gateway's upstream circuit breaker
+     * @param streamRetirement optional stream retirement coordinator
      * @return {@linkplain DividePlugin}
      */
     @Bean
     public ShenyuPlugin dividePlugin(final CanaryDecisionService canaryDecisionService, final DivideProfileRoutes profiles,
-                                     final UpstreamCircuitBreaker divideCircuitBreaker) {
-        return new DividePlugin(canaryDecisionService, profiles, divideCircuitBreaker);
+                                     final UpstreamCircuitBreaker divideCircuitBreaker,
+                                     final ObjectProvider<DivideStreamRetirement> streamRetirement) {
+        return new DividePlugin(canaryDecisionService, profiles, divideCircuitBreaker, streamRetirement.getIfAvailable());
     }
 
     /**
@@ -109,12 +132,14 @@ public class DividePluginConfiguration {
      * @param evidence optional diagnostic store
      * @param profiles namespace profile policy
      * @param divideCircuitBreaker the breaker shared with the Divide plugin
+     * @param streamRetirement optional stream retirement coordinator
      * @return the plugin data handler
      */
     @Bean
     public PluginDataHandler dividePluginDataHandler(final ObjectProvider<DivideEligibilityEvidence> evidence, final DivideProfileRoutes profiles,
-                                                     final UpstreamCircuitBreaker divideCircuitBreaker) {
-        return new DividePluginDataHandler(evidence.getIfAvailable(), profiles, divideCircuitBreaker);
+                                                     final UpstreamCircuitBreaker divideCircuitBreaker,
+                                                     final ObjectProvider<DivideStreamRetirement> streamRetirement) {
+        return new DividePluginDataHandler(evidence.getIfAvailable(), profiles, divideCircuitBreaker, streamRetirement.getIfAvailable());
     }
 
     /**
@@ -134,13 +159,15 @@ public class DividePluginConfiguration {
      * @param evidence optional diagnostic store
      * @param profiles namespace profile policy
      * @param divideCircuitBreaker the breaker shared with the Divide plugin
+     * @param streamRetirement optional stream retirement coordinator
      * @return the discovery upstream data handler
      */
     @Bean
     public DivideUpstreamDataHandler divideUpstreamDataHandler(final ObjectProvider<DivideEligibilityEvidence> evidence,
                                                                final DivideProfileRoutes profiles,
-                                                               final UpstreamCircuitBreaker divideCircuitBreaker) {
-        return new DivideUpstreamDataHandler(evidence.getIfAvailable(), profiles, divideCircuitBreaker);
+                                                               final UpstreamCircuitBreaker divideCircuitBreaker,
+                                                               final ObjectProvider<DivideStreamRetirement> streamRetirement) {
+        return new DivideUpstreamDataHandler(evidence.getIfAvailable(), profiles, divideCircuitBreaker, streamRetirement.getIfAvailable());
     }
 
     /**

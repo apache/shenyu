@@ -21,6 +21,7 @@ import io.prometheus.client.Collector.MetricFamilySamples;
 import io.prometheus.client.CollectorRegistry;
 import org.apache.shenyu.common.metrics.AiStreamRetirementMetrics;
 import org.apache.shenyu.common.metrics.AiStreamRetirementMetrics.Snapshot;
+import org.apache.shenyu.common.metrics.DivideStreamRetirementMetrics;
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics;
 import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics.Outcome;
@@ -118,6 +119,46 @@ public final class GatewayAutoscalingMetricsCollectorTest {
     }
 
     @Test
+    public void testDivideRetirementAggregatesLiveSessionsAndNearestGraceAcrossGateways() {
+        try (DivideStreamRetirementMetrics idle = DivideStreamRetirementMetrics.register(() -> new DivideStreamRetirementMetrics.Snapshot(0, 0));
+             DivideStreamRetirementMetrics first = DivideStreamRetirementMetrics.register(() -> new DivideStreamRetirementMetrics.Snapshot(2, 3500));
+             DivideStreamRetirementMetrics broken = DivideStreamRetirementMetrics.register(() -> {
+                 throw new IllegalStateException("source unavailable");
+             })) {
+            try (DivideStreamRetirementMetrics second = DivideStreamRetirementMetrics.register(() -> new DivideStreamRetirementMetrics.Snapshot(1, 250))) {
+                assertEquals(3.0, registry.getSampleValue(LabelNames.DIVIDE_STREAMS_RETIRING));
+                assertEquals(0.25, registry.getSampleValue(LabelNames.DIVIDE_STREAM_RETIREMENT_GRACE_REMAINING_SECONDS));
+            }
+            assertEquals(2.0, registry.getSampleValue(LabelNames.DIVIDE_STREAMS_RETIRING));
+            assertEquals(3.5, registry.getSampleValue(LabelNames.DIVIDE_STREAM_RETIREMENT_GRACE_REMAINING_SECONDS));
+        }
+        assertEquals(0.0, registry.getSampleValue(LabelNames.DIVIDE_STREAMS_RETIRING));
+        assertEquals(0.0, registry.getSampleValue(LabelNames.DIVIDE_STREAM_RETIREMENT_GRACE_REMAINING_SECONDS));
+    }
+
+    @Test
+    public void testDivideRetirementSourceLimitAndSlotReuse() {
+        List<DivideStreamRetirementMetrics> sources = new ArrayList<>();
+        try {
+            for (int i = 0; i < 16; i++) {
+                sources.add(DivideStreamRetirementMetrics.register(() -> new DivideStreamRetirementMetrics.Snapshot(1, 1000)));
+            }
+            try (DivideStreamRetirementMetrics overflow = DivideStreamRetirementMetrics.register(() -> new DivideStreamRetirementMetrics.Snapshot(2, 100))) {
+                assertEquals(16.0, registry.getSampleValue(LabelNames.DIVIDE_STREAMS_RETIRING));
+                assertEquals(1.0, registry.getSampleValue(LabelNames.DIVIDE_STREAM_RETIREMENT_GRACE_REMAINING_SECONDS));
+            }
+            sources.remove(0).close();
+            try (DivideStreamRetirementMetrics replacement = DivideStreamRetirementMetrics.register(() -> new DivideStreamRetirementMetrics.Snapshot(2, 100))) {
+                assertEquals(17.0, registry.getSampleValue(LabelNames.DIVIDE_STREAMS_RETIRING));
+                assertEquals(0.1, registry.getSampleValue(LabelNames.DIVIDE_STREAM_RETIREMENT_GRACE_REMAINING_SECONDS));
+            }
+        } finally {
+            sources.forEach(DivideStreamRetirementMetrics::close);
+        }
+        assertTrue(DivideStreamRetirementMetrics.snapshots().isEmpty());
+    }
+
+    @Test
     public void testExportsLiveRuntimeAndHttpPoolSamplesWithBoundedLabels() {
         GatewayRuntimeMetrics.incrementInFlightRequests();
         GatewayRuntimeMetrics.incrementSseStreams();
@@ -200,6 +241,8 @@ public final class GatewayAutoscalingMetricsCollectorTest {
                 LabelNames.GATEWAY_STREAMS_ACTIVE,
                 LabelNames.AI_PROXY_STREAMS_RETIRING,
                 LabelNames.AI_PROXY_STREAM_RETIREMENT_GRACE_REMAINING_SECONDS,
+                LabelNames.DIVIDE_STREAMS_RETIRING,
+                LabelNames.DIVIDE_STREAM_RETIREMENT_GRACE_REMAINING_SECONDS,
                 LabelNames.GATEWAY_DRAINING,
                 LabelNames.GATEWAY_THREADPOOL_ACTIVE_THREADS,
                 LabelNames.GATEWAY_THREADPOOL_MAX_THREADS,

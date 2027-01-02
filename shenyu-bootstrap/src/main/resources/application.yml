@@ -379,6 +379,14 @@ shenyu:
 #      headers:
 #        authorization: Bearer example
 #  plugins:
+#    divide:
+#      stream-retirement:
+#        # Set to true to opt in to retiring HTTP/SSE streams on configuration changes. Default: false.
+#        enabled: false
+#        # Time for existing in-flight HTTP/SSE streams to finish after the first replacement. Zero closes them immediately. Default: 30s.
+#        grace: 30s
+#        # Maximum tracked in-flight Divide requests per gateway. Excess requests receive HTTP 503. Default: 1024.
+#        max-sessions: 1024
 #    ai:
 #      proxy:
 #        retry:

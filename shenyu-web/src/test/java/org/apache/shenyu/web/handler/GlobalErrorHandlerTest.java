@@ -19,6 +19,7 @@ package org.apache.shenyu.web.handler;
 
 import org.apache.shenyu.common.config.ShenyuConfig;
 import org.apache.shenyu.common.exception.StreamIdleTimeoutException;
+import org.apache.shenyu.common.exception.StreamRetirementException;
 import org.apache.shenyu.plugin.api.result.DefaultShenyuResult;
 import org.apache.shenyu.plugin.api.result.ShenyuResult;
 import org.apache.shenyu.plugin.api.utils.HttpRouteDeadline;
@@ -183,6 +184,19 @@ public final class GlobalErrorHandlerTest {
         StreamIdleTimeoutException failure = new StreamIdleTimeoutException(100);
         StepVerifier.create(globalErrorHandler.handle(exchange, failure)).expectErrorMatches(error -> error == failure).verify();
         assertEquals(HttpStatus.OK, exchange.getResponse().getStatusCode());
+    }
+
+    @Test
+    public void testCommittedStreamRetirementPropagatesWithoutLogging() {
+        MockServerWebExchange exchange = MockServerWebExchange.from(MockServerHttpRequest.get("/events"));
+        exchange.getResponse().setStatusCode(HttpStatus.OK);
+        exchange.getResponse().setComplete().block();
+        clearInvocations(loggerSpy);
+        StreamRetirementException failure = new StreamRetirementException("Divide stream retired");
+        StepVerifier.create(globalErrorHandler.handle(exchange, failure)).expectErrorMatches(error -> error == failure).verify();
+        assertEquals(HttpStatus.OK, exchange.getResponse().getStatusCode());
+        assertTrue(mockingDetails(loggerSpy).getInvocations().stream()
+                .noneMatch(invocation -> "error".equals(invocation.getMethod().getName())));
     }
 
     @Test

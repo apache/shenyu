@@ -153,6 +153,12 @@ public final class LabelNames {
     /** Shortest remaining grace across all retiring AI Proxy sessions. */
     public static final String AI_PROXY_STREAM_RETIREMENT_GRACE_REMAINING_SECONDS = "shenyu_ai_proxy_stream_retirement_grace_remaining_seconds";
 
+    /** Divide HTTP/SSE requests finishing on superseded configuration. */
+    public static final String DIVIDE_STREAMS_RETIRING = "shenyu_divide_streams_retiring";
+
+    /** Shortest remaining grace across all retiring Divide HTTP/SSE requests. */
+    public static final String DIVIDE_STREAM_RETIREMENT_GRACE_REMAINING_SECONDS = "shenyu_divide_stream_retirement_grace_remaining_seconds";
+
     /** Gateway draining state (0 = serving, 1 = draining). */
     public static final String GATEWAY_DRAINING = "shenyu_gateway_draining";
 

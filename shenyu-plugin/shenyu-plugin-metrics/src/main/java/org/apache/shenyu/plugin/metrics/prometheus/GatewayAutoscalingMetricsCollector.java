@@ -22,6 +22,7 @@ import io.prometheus.client.CounterMetricFamily;
 import io.prometheus.client.GaugeMetricFamily;
 import org.apache.shenyu.common.metrics.AiStreamRetirementMetrics;
 import org.apache.shenyu.common.metrics.AiStreamRetirementMetrics.Snapshot;
+import org.apache.shenyu.common.metrics.DivideStreamRetirementMetrics;
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics.ThreadPoolSnapshot;
 import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics;
@@ -69,6 +70,7 @@ public final class GatewayAutoscalingMetricsCollector extends Collector implemen
         List<MetricFamilySamples> families = new ArrayList<>();
         addCoreSamples(families, includeLiveValues);
         addRetirementSamples(families, includeLiveValues ? AiStreamRetirementMetrics.snapshots() : List.of());
+        addDivideRetirementSamples(families, includeLiveValues ? DivideStreamRetirementMetrics.snapshots() : List.of());
         addThreadPoolSamples(families, threadPools);
         addHttpPoolSamples(families, httpPools);
         return families;
@@ -102,6 +104,17 @@ public final class GatewayAutoscalingMetricsCollector extends Collector implemen
                 "AI Proxy subscriptions retiring after configuration replacement", retiring));
         families.add(new GaugeMetricFamily(LabelNames.AI_PROXY_STREAM_RETIREMENT_GRACE_REMAINING_SECONDS,
                 "Seconds until the first retiring AI Proxy subscription expires, zero when idle", remainingMillis / MILLIS_PER_SECOND));
+    }
+
+    private void addDivideRetirementSamples(final List<MetricFamilySamples> families,
+                                            final List<DivideStreamRetirementMetrics.Snapshot> snapshots) {
+        long retiring = snapshots.stream().mapToLong(DivideStreamRetirementMetrics.Snapshot::retiring).sum();
+        long remainingMillis = snapshots.stream().filter(snapshot -> snapshot.retiring() > 0)
+                .mapToLong(DivideStreamRetirementMetrics.Snapshot::remainingMillis).min().orElse(0L);
+        families.add(new GaugeMetricFamily(LabelNames.DIVIDE_STREAMS_RETIRING,
+                "Divide HTTP/SSE requests retiring after configuration replacement", retiring));
+        families.add(new GaugeMetricFamily(LabelNames.DIVIDE_STREAM_RETIREMENT_GRACE_REMAINING_SECONDS,
+                "Seconds until the first retiring Divide HTTP/SSE request expires, zero when idle", remainingMillis / MILLIS_PER_SECOND));
     }
 
     private void addThreadPoolSamples(final List<MetricFamilySamples> families,
