@@ -60,6 +60,18 @@ public final class GatewayApiRouteOrderTest {
     }
 
     @Test
+    public void testNamespaceSlashNameOrderBreaksTimestampTie() {
+        SelectorData teamApi = selector("team-api", 255, 1022, 0);
+        SelectorData teamADashApi = selector("team-a-api", 255, 1022, 0);
+        GatewayApiRouteOrder.assignDenseSorts(List.of(
+                new GatewayApiRouteOrder.RouteSelectors("team", "api", OLDER, List.of(teamApi)),
+                new GatewayApiRouteOrder.RouteSelectors("team-a", "api", OLDER, List.of(teamADashApi))));
+        Assertions.assertEquals(0, teamADashApi.getSort(),
+                "team-a/api sorts before team/api when compared as {namespace}/{name}");
+        Assertions.assertEquals(1, teamApi.getSort());
+    }
+
+    @Test
     public void testMatchPrecedenceOutranksRouteOrder() {
         SelectorData olderPrefix = selector("older-prefix", 255, 1022, 0);
         SelectorData newerExact = selector("newer-exact", 255, 0, 0);

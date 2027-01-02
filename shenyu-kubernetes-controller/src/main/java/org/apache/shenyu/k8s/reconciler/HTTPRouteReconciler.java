@@ -49,6 +49,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -280,15 +281,61 @@ public class HTTPRouteReconciler implements Reconciler {
 
     private void saveRerankedSelectors(final List<GatewayApiRouteOrder.RouteSelectors> routes,
                                        final String currentNamespace, final String currentName) {
+        GatewayRouteCache cache = GatewayRouteCache.getInstance();
+        List<SelectorData> growing = new ArrayList<>();
+        List<SelectorData> shrinking = new ArrayList<>();
         for (GatewayApiRouteOrder.RouteSelectors route : routes) {
             boolean current = currentNamespace.equals(route.getNamespace()) && currentName.equals(route.getName());
             if (current) {
                 continue;
             }
+            Set<String> publishedIds = publishedSelectorIds(cache, route.getNamespace(), route.getName());
+            if (publishedIds.isEmpty()) {
+                // A route whose own reconcile has not published its selectors yet keeps its
+                // ranks until that reconcile, so no selector is published without its rules.
+                continue;
+            }
             for (SelectorData selector : route.getSelectors()) {
-                shenyuCacheRepository.saveOrUpdateSelectorData(selector);
+                if (!publishedIds.contains(selector.getId())) {
+                    continue;
+                }
+                SelectorData cached = shenyuCacheRepository.findSelectorData(selector.getPluginName(), selector.getId());
+                Integer oldSort = Objects.isNull(cached) ? null : cached.getSort();
+                int newSort = Objects.requireNonNullElse(selector.getSort(), 0);
+                if (Objects.nonNull(oldSort) && oldSort == newSort) {
+                    continue;
+                }
+                if (Objects.nonNull(oldSort) && newSort < oldSort) {
+                    shrinking.add(selector);
+                } else {
+                    growing.add(selector);
+                }
             }
         }
+        // Write growing sorts from the highest to the lowest, then shrinking sorts from the
+        // lowest to the highest, so no intermediate state inverts precedence between other
+        // routes while their selectors are updated one by one.
+        growing.sort(Comparator.comparingInt((SelectorData selector) -> Objects.requireNonNullElse(selector.getSort(), 0))
+                .reversed().thenComparing(SelectorData::getId));
+        shrinking.sort(Comparator.comparingInt((SelectorData selector) -> Objects.requireNonNullElse(selector.getSort(), 0))
+                .thenComparing(SelectorData::getId));
+        for (SelectorData selector : growing) {
+            shenyuCacheRepository.saveOrUpdateSelectorData(selector);
+        }
+        for (SelectorData selector : shrinking) {
+            shenyuCacheRepository.saveOrUpdateSelectorData(selector);
+        }
+    }
+
+    private Set<String> publishedSelectorIds(final GatewayRouteCache cache, final String namespace, final String name) {
+        Set<String> ids = new LinkedHashSet<>();
+        for (String pluginName : GatewayApiConstants.HTTP_ROUTE_PLUGIN_NAMES) {
+            List<String> selectorIds = cache.getRouteSelectors(namespace, name, pluginName);
+            if (Objects.nonNull(selectorIds)) {
+                ids.addAll(selectorIds);
+            }
+        }
+        return ids;
     }
 
     private ShenyuMemoryConfig parseAcceptedConfig(final DynamicKubernetesObject route) {

@@ -273,7 +273,7 @@ public final class HttpRouteParserTest {
     /** Wildcard hostnames are ranked by characters in the matching suffix, not by wildcard label count. */
     @Test
     public void testWildcardHostnamesRankByCharactersBeyondLabelClamp() {
-        HttpRouteParser parser = new HttpRouteParser(mockEndpointsLister(), mockServiceLister(), mockReferenceGrantLister());
+        HttpRouteParser parser = new HttpRouteParser(mockEndpointsLister(), mockEndpointSliceLister(), mockServiceLister(), mockReferenceGrantLister());
         DynamicKubernetesObject httpRoute = buildHTTPRouteWithHostnames(NAMESPACE, "test-route",
                 NAMESPACE, "shenyu-gateway", SERVICE_NAME, SERVICE_PORT,
                 "/**", "PathPrefix", new String[]{"*.a.b.c.d.e.com", "*.x.a.b.c.d.e.com"});
@@ -326,7 +326,7 @@ public final class HttpRouteParserTest {
         secondRule.getAsJsonArray("matches").remove(0);
         httpRoute.getRaw().getAsJsonObject("spec").getAsJsonArray("rules").add(secondRule);
 
-        HttpRouteParser parser = new HttpRouteParser(mockEndpointsLister(), mockServiceLister(), mockReferenceGrantLister());
+        HttpRouteParser parser = new HttpRouteParser(mockEndpointsLister(), mockEndpointSliceLister(), mockServiceLister(), mockReferenceGrantLister());
         ShenyuMemoryConfig config = parser.parse(httpRoute, List.of("example.com"));
         List<SelectorData> selectors = extractSelectors(config);
         Assertions.assertEquals(3, selectors.size());

@@ -28,7 +28,8 @@ import java.util.Objects;
 /**
  * Assigns dense selector sort ranks across all accepted HTTPRoutes. The parser's packed
  * sort carries the per-match precedence and rule order; this ranking applies the Gateway
- * API cross-Route tie-break (oldest creation timestamp, then namespace/name) before the
+ * API cross-Route tie-break (oldest creation timestamp, then namespace/name compared as
+ * one {namespace}/{name} string) before the
  * first matching rule of the selected Route, and keeps every selector's sort inside the
  * existing int sort contract.
  */
@@ -55,8 +56,7 @@ final class GatewayApiRouteOrder {
         }
         ranked.sort(Comparator.comparingLong((RankedSelector entry) -> entry.precedenceRank)
                 .thenComparing(entry -> entry.route.creationTimestamp)
-                .thenComparing(entry -> entry.route.namespace)
-                .thenComparing(entry -> entry.route.name)
+                .thenComparing(entry -> entry.route.namespace + "/" + entry.route.name)
                 .thenComparingInt(entry -> entry.ruleRank)
                 .thenComparing(entry -> entry.selector.getId()));
         for (int index = 0; index < ranked.size(); index++) {
