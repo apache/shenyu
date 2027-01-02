@@ -58,6 +58,7 @@ import java.util.Set;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -160,6 +161,166 @@ public final class HTTPRouteReconcilerTest {
         verify(shenyuCacheRepository).deleteSelectorWithRules("request", requestSelectors.get(0));
         Assertions.assertTrue(cache.getRouteSelectors("mockedNamespace", "test-route", "request").isEmpty());
         Assertions.assertFalse(cache.getRouteSelectors("mockedNamespace", "test-route", "divide").isEmpty());
+    }
+
+    /** When match precedence ties across Routes, the oldest Route wins (cross-Route tie-break from the spec). */
+    @Test
+    public void testCrossRouteTieBreakPrefersOldestRoute() throws Exception {
+        Indexer<V1Endpoints> endpointsIndexer = mock(Indexer.class);
+        V1Endpoints mockedEndpoints = new V1EndpointsBuilder().withKind("Endpoints")
+                .withNewMetadata().withNamespace("mockedNamespace").withName("testService").endMetadata()
+                .withSubsets(new V1EndpointSubsetBuilder().withAddresses(new V1EndpointAddress().ip("127.0.0.1")).build())
+                .build();
+        when(endpointsIndexer.getByKey("mockedNamespace/testService")).thenReturn(mockedEndpoints);
+        final HttpRouteParser httpRouteParser = new HttpRouteParser(new Lister<>(endpointsIndexer),
+                new Lister<>(mock(Indexer.class)), new Lister<>(mock(Indexer.class)), new Lister<>(mock(Indexer.class)));
+
+        SharedIndexInformer<DynamicKubernetesObject> gatewayInformer = mock(SharedIndexInformer.class);
+        Indexer<DynamicKubernetesObject> gatewayIndexer = mock(Indexer.class);
+        when(gatewayIndexer.getByKey("mockedNamespace/shenyu-gateway"))
+                .thenReturn(buildGateway("mockedNamespace", "shenyu-gateway", "shenyu"));
+        when(gatewayInformer.getIndexer()).thenReturn(gatewayIndexer);
+
+        DynamicKubernetesObject olderRoute = buildHTTPRoute("mockedNamespace", "old-route",
+                "mockedNamespace", "shenyu-gateway", "testService", 8189, "/api");
+        olderRoute.getRaw().getAsJsonObject("metadata").addProperty("creationTimestamp", "2026-01-01T00:00:00Z");
+        DynamicKubernetesObject newerRoute = buildHTTPRoute("mockedNamespace", "new-route",
+                "mockedNamespace", "shenyu-gateway", "testService", 8189, "/api");
+        newerRoute.getRaw().getAsJsonObject("metadata").addProperty("creationTimestamp", "2026-01-02T00:00:00Z");
+        SharedIndexInformer<DynamicKubernetesObject> httpRouteInformer = mock(SharedIndexInformer.class);
+        Indexer<DynamicKubernetesObject> httpRouteIndexer = mock(Indexer.class);
+        when(httpRouteIndexer.getByKey("mockedNamespace/old-route")).thenReturn(olderRoute);
+        when(httpRouteIndexer.getByKey("mockedNamespace/new-route")).thenReturn(newerRoute);
+        when(httpRouteIndexer.list()).thenReturn(List.of(newerRoute, olderRoute));
+        when(httpRouteInformer.getIndexer()).thenReturn(httpRouteIndexer);
+
+        ShenyuCacheRepository shenyuCacheRepository = mock(ShenyuCacheRepository.class);
+        HTTPRouteReconciler httpRouteReconciler = new HTTPRouteReconciler(httpRouteInformer, gatewayInformer,
+                mockGatewayClassInformer(), mockNamespaceInformer(), httpRouteParser, shenyuCacheRepository,
+                mockApiClientWithStatusPatch(), 9195, mock(RateLimitingQueue.class));
+        // Reconcile the older Route first so its selectors are already published and cached.
+        Assertions.assertEquals(new Result(false), httpRouteReconciler.reconcile(new Request("mockedNamespace", "old-route")));
+        clearInvocations(shenyuCacheRepository);
+        Result result = httpRouteReconciler.reconcile(new Request("mockedNamespace", "new-route"));
+        Assertions.assertEquals(new Result(false), result);
+
+        ArgumentCaptor<SelectorData> selectorCaptor = ArgumentCaptor.forClass(SelectorData.class);
+        verify(shenyuCacheRepository, atLeast(2)).saveOrUpdateSelectorData(selectorCaptor.capture());
+        SelectorData oldSelector = selectorCaptor.getAllValues().stream()
+                .filter(selector -> selector.getName().startsWith("old-route-")).findFirst().orElseThrow();
+        SelectorData newSelector = selectorCaptor.getAllValues().stream()
+                .filter(selector -> selector.getName().startsWith("new-route-")).findFirst().orElseThrow();
+        Assertions.assertTrue(oldSelector.getSort() < newSelector.getSort(),
+                "the selector of the older Route must win a full precedence tie across Routes");
+    }
+
+    /** Re-ranking other routes writes growing sorts highest first so /pay never falls behind / mid-update. */
+    @Test
+    public void testRerankWritesGrowingSortsHighestFirst() throws Exception {
+        Indexer<V1Endpoints> endpointsIndexer = mock(Indexer.class);
+        V1Endpoints mockedEndpoints = new V1EndpointsBuilder().withKind("Endpoints")
+                .withNewMetadata().withNamespace("mockedNamespace").withName("testService").endMetadata()
+                .withSubsets(new V1EndpointSubsetBuilder().withAddresses(new V1EndpointAddress().ip("127.0.0.1")).build())
+                .build();
+        when(endpointsIndexer.getByKey("mockedNamespace/testService")).thenReturn(mockedEndpoints);
+        final HttpRouteParser httpRouteParser = new HttpRouteParser(new Lister<>(endpointsIndexer),
+                new Lister<>(mock(Indexer.class)), new Lister<>(mock(Indexer.class)), new Lister<>(mock(Indexer.class)));
+
+        SharedIndexInformer<DynamicKubernetesObject> gatewayInformer = mock(SharedIndexInformer.class);
+        Indexer<DynamicKubernetesObject> gatewayIndexer = mock(Indexer.class);
+        when(gatewayIndexer.getByKey("mockedNamespace/shenyu-gateway"))
+                .thenReturn(buildGateway("mockedNamespace", "shenyu-gateway", "shenyu"));
+        when(gatewayInformer.getIndexer()).thenReturn(gatewayIndexer);
+
+        DynamicKubernetesObject shop = buildShopRoute();
+        DynamicKubernetesObject beta = buildBetaRoute();
+        SharedIndexInformer<DynamicKubernetesObject> httpRouteInformer = mock(SharedIndexInformer.class);
+        Indexer<DynamicKubernetesObject> httpRouteIndexer = mock(Indexer.class);
+        when(httpRouteIndexer.getByKey("mockedNamespace/shop")).thenReturn(shop);
+        when(httpRouteIndexer.getByKey("mockedNamespace/beta")).thenReturn(beta);
+        when(httpRouteIndexer.list()).thenReturn(List.of(shop));
+        when(httpRouteInformer.getIndexer()).thenReturn(httpRouteIndexer);
+
+        ShenyuCacheRepository shenyuCacheRepository = mock(ShenyuCacheRepository.class);
+        HTTPRouteReconciler reconciler = new HTTPRouteReconciler(httpRouteInformer, gatewayInformer,
+                mockGatewayClassInformer(), mockNamespaceInformer(), httpRouteParser, shenyuCacheRepository,
+                mockApiClientWithStatusPatch(), 9195, mock(RateLimitingQueue.class));
+
+        Assertions.assertEquals(new Result(false), reconciler.reconcile(new Request("mockedNamespace", "shop")));
+        ArgumentCaptor<SelectorData> initialCaptor = ArgumentCaptor.forClass(SelectorData.class);
+        verify(shenyuCacheRepository, atLeast(2)).saveOrUpdateSelectorData(initialCaptor.capture());
+        for (SelectorData saved : initialCaptor.getAllValues()) {
+            if (saved.getName().startsWith("shop-")) {
+                SelectorData cached = SelectorData.builder().id(saved.getId()).pluginName(saved.getPluginName())
+                        .name(saved.getName()).sort(saved.getSort()).build();
+                when(shenyuCacheRepository.findSelectorData(saved.getPluginName(), saved.getId())).thenReturn(cached);
+            }
+        }
+        Assertions.assertEquals(0, selectorByName(initialCaptor.getAllValues(), "shop-rule-0").getSort());
+        Assertions.assertEquals(1, selectorByName(initialCaptor.getAllValues(), "shop-rule-1").getSort());
+
+        // A new route is added; reconciling it reranks shop's selectors from 0,1 to 3,4.
+        when(httpRouteIndexer.list()).thenReturn(List.of(shop, beta));
+        clearInvocations(shenyuCacheRepository);
+        Assertions.assertEquals(new Result(false), reconciler.reconcile(new Request("mockedNamespace", "beta")));
+
+        ArgumentCaptor<SelectorData> rerankCaptor = ArgumentCaptor.forClass(SelectorData.class);
+        verify(shenyuCacheRepository, atLeast(2)).saveOrUpdateSelectorData(rerankCaptor.capture());
+        List<SelectorData> saved = rerankCaptor.getAllValues();
+        int shopPrefixIndex = indexByName(saved, "shop-rule-1");
+        int shopExactIndex = indexByName(saved, "shop-rule-0");
+        Assertions.assertEquals(3, selectorByName(saved, "shop-rule-0").getSort());
+        Assertions.assertEquals(4, selectorByName(saved, "shop-rule-1").getSort());
+        Assertions.assertTrue(shopPrefixIndex >= 0 && shopExactIndex >= 0, "both shop selectors must be re-saved");
+        Assertions.assertTrue(shopPrefixIndex < shopExactIndex,
+                "growing sorts must be written highest first so /pay stays ahead of / during the update");
+    }
+
+    /** Selectors of a route that has not been reconciled yet are not published without their rules. */
+    @Test
+    public void testUnreconciledRouteSelectorsAreNotPublished() throws Exception {
+        Indexer<V1Endpoints> endpointsIndexer = mock(Indexer.class);
+        V1Endpoints mockedEndpoints = new V1EndpointsBuilder().withKind("Endpoints")
+                .withNewMetadata().withNamespace("mockedNamespace").withName("testService").endMetadata()
+                .withSubsets(new V1EndpointSubsetBuilder().withAddresses(new V1EndpointAddress().ip("127.0.0.1")).build())
+                .build();
+        when(endpointsIndexer.getByKey("mockedNamespace/testService")).thenReturn(mockedEndpoints);
+        final HttpRouteParser httpRouteParser = new HttpRouteParser(new Lister<>(endpointsIndexer),
+                new Lister<>(mock(Indexer.class)), new Lister<>(mock(Indexer.class)), new Lister<>(mock(Indexer.class)));
+
+        SharedIndexInformer<DynamicKubernetesObject> gatewayInformer = mock(SharedIndexInformer.class);
+        Indexer<DynamicKubernetesObject> gatewayIndexer = mock(Indexer.class);
+        when(gatewayIndexer.getByKey("mockedNamespace/shenyu-gateway"))
+                .thenReturn(buildGateway("mockedNamespace", "shenyu-gateway", "shenyu"));
+        when(gatewayInformer.getIndexer()).thenReturn(gatewayIndexer);
+
+        DynamicKubernetesObject shop = buildHTTPRoute("mockedNamespace", "shop",
+                "mockedNamespace", "shenyu-gateway", "testService", 8189, "/");
+        DynamicKubernetesObject beta = buildHTTPRoute("mockedNamespace", "beta",
+                "mockedNamespace", "shenyu-gateway", "testService", 8189, "/beta");
+        beta.getRaw().getAsJsonObject("metadata").addProperty("creationTimestamp", "2026-01-01T00:00:00Z");
+        SharedIndexInformer<DynamicKubernetesObject> httpRouteInformer = mock(SharedIndexInformer.class);
+        Indexer<DynamicKubernetesObject> httpRouteIndexer = mock(Indexer.class);
+        when(httpRouteIndexer.getByKey("mockedNamespace/shop")).thenReturn(shop);
+        when(httpRouteIndexer.getByKey("mockedNamespace/beta")).thenReturn(beta);
+        when(httpRouteIndexer.list()).thenReturn(List.of(shop, beta));
+        when(httpRouteInformer.getIndexer()).thenReturn(httpRouteIndexer);
+
+        ShenyuCacheRepository shenyuCacheRepository = mock(ShenyuCacheRepository.class);
+        HTTPRouteReconciler reconciler = new HTTPRouteReconciler(httpRouteInformer, gatewayInformer,
+                mockGatewayClassInformer(), mockNamespaceInformer(), httpRouteParser, shenyuCacheRepository,
+                mockApiClientWithStatusPatch(), 9195, mock(RateLimitingQueue.class));
+
+        Assertions.assertEquals(new Result(false), reconciler.reconcile(new Request("mockedNamespace", "shop")));
+        clearInvocations(shenyuCacheRepository);
+        Assertions.assertEquals(new Result(false), reconciler.reconcile(new Request("mockedNamespace", "shop")));
+        verify(shenyuCacheRepository, never()).saveOrUpdateSelectorData(argThat(selector -> selector.getName().startsWith("beta-")));
+
+        // beta is deleted before its own reconcile: its selector was never published, so none is left behind.
+        when(httpRouteIndexer.getByKey("mockedNamespace/beta")).thenReturn(null);
+        Assertions.assertEquals(new Result(false), reconciler.reconcile(new Request("mockedNamespace", "beta")));
+        verify(shenyuCacheRepository, never()).saveOrUpdateSelectorData(argThat(selector -> selector.getName().startsWith("beta-")));
+        Assertions.assertNull(GatewayRouteCache.getInstance().getRouteSelectors("mockedNamespace", "beta", "divide"));
     }
 
     /** Regression: when the route status already carries Accepted=True and ResolvedRefs=True (capitalized, per K8s condition convention), the reconciler must skip the status patch. */
@@ -907,6 +1068,50 @@ public final class HTTPRouteReconcilerTest {
         when(indexer.getByKey("other-class")).thenReturn(otherClass);
         when(informer.getIndexer()).thenReturn(indexer);
         return informer;
+    }
+
+    private DynamicKubernetesObject buildShopRoute() {
+        DynamicKubernetesObject shop = buildHTTPRoute("mockedNamespace", "shop",
+                "mockedNamespace", "shenyu-gateway", "testService", 8189, "/pay");
+        shop.getRaw().getAsJsonObject("metadata").addProperty("creationTimestamp", "2026-01-02T00:00:00Z");
+        JsonArray shopRules = shop.getRaw().getAsJsonObject("spec").getAsJsonArray("rules");
+        JsonObject shopRule0 = shopRules.get(0).getAsJsonObject();
+        shopRule0.getAsJsonArray("matches").get(0).getAsJsonObject().getAsJsonObject("path").addProperty("type", "Exact");
+        JsonObject shopRule1 = JsonParser.parseString(shopRule0.toString()).getAsJsonObject();
+        shopRule1.getAsJsonArray("matches").get(0).getAsJsonObject().getAsJsonObject("path").addProperty("type", "PathPrefix");
+        shopRule1.getAsJsonArray("matches").get(0).getAsJsonObject().getAsJsonObject("path").addProperty("value", "/");
+        shopRules.add(shopRule1);
+        return shop;
+    }
+
+    private DynamicKubernetesObject buildBetaRoute() {
+        DynamicKubernetesObject beta = buildHTTPRoute("mockedNamespace", "beta",
+                "mockedNamespace", "shenyu-gateway", "testService", 8189, "/beta0");
+        beta.getRaw().getAsJsonObject("metadata").addProperty("creationTimestamp", "2026-01-01T00:00:00Z");
+        JsonArray betaHostnames = new JsonArray();
+        betaHostnames.add("beta.example.com");
+        beta.getRaw().getAsJsonObject("spec").add("hostnames", betaHostnames);
+        JsonArray betaRules = beta.getRaw().getAsJsonObject("spec").getAsJsonArray("rules");
+        JsonObject betaRule0 = betaRules.get(0).getAsJsonObject();
+        for (int i = 1; i < 3; i++) {
+            JsonObject rule = JsonParser.parseString(betaRule0.toString()).getAsJsonObject();
+            rule.getAsJsonArray("matches").get(0).getAsJsonObject().getAsJsonObject("path").addProperty("value", "/beta" + i);
+            betaRules.add(rule);
+        }
+        return beta;
+    }
+
+    private static SelectorData selectorByName(final List<SelectorData> selectors, final String prefix) {
+        return selectors.stream().filter(selector -> selector.getName().startsWith(prefix)).findFirst().orElseThrow();
+    }
+
+    private static int indexByName(final List<SelectorData> selectors, final String prefix) {
+        for (int i = 0; i < selectors.size(); i++) {
+            if (selectors.get(i).getName().startsWith(prefix)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private DynamicKubernetesObject buildHTTPRoute(final String routeNamespace, final String routeName,
