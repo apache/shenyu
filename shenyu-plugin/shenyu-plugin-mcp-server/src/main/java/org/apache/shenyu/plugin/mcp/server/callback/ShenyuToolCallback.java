@@ -59,7 +59,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -286,9 +285,10 @@ public class ShenyuToolCallback implements ToolCallback {
         } catch (Exception e) {
             LOG.error("Timeout or error waiting for response for session {}: {}", sessionId, e.getMessage(), e);
 
-            if (e instanceof TimeoutException) {
-                disposable.dispose();
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
             }
+            disposable.dispose();
 
             // Ensure cleanup on error for temporary sessions
             if (isTemporarySession) {

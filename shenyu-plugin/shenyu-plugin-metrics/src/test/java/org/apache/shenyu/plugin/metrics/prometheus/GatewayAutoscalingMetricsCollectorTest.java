@@ -24,6 +24,7 @@ import org.apache.shenyu.common.metrics.AiStreamRetirementMetrics.Snapshot;
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics;
 import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics.Outcome;
+import org.apache.shenyu.common.metrics.McpSessionRetirementMetrics;
 import org.apache.shenyu.plugin.metrics.constant.LabelNames;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -118,6 +119,46 @@ public final class GatewayAutoscalingMetricsCollectorTest {
     }
 
     @Test
+    public void testMcpRetirementAggregatesLiveSessionsAndNearestGraceAcrossGateways() {
+        try (McpSessionRetirementMetrics idle = McpSessionRetirementMetrics.register(() -> new McpSessionRetirementMetrics.Snapshot(0, 0));
+             McpSessionRetirementMetrics first = McpSessionRetirementMetrics.register(() -> new McpSessionRetirementMetrics.Snapshot(2, 3500));
+             McpSessionRetirementMetrics broken = McpSessionRetirementMetrics.register(() -> {
+                 throw new IllegalStateException("source unavailable");
+             })) {
+            try (McpSessionRetirementMetrics second = McpSessionRetirementMetrics.register(() -> new McpSessionRetirementMetrics.Snapshot(1, 250))) {
+                assertEquals(3.0, registry.getSampleValue(LabelNames.MCP_SERVER_SESSIONS_RETIRING));
+                assertEquals(0.25, registry.getSampleValue(LabelNames.MCP_SERVER_SESSION_RETIREMENT_GRACE_REMAINING_SECONDS));
+            }
+            assertEquals(2.0, registry.getSampleValue(LabelNames.MCP_SERVER_SESSIONS_RETIRING));
+            assertEquals(3.5, registry.getSampleValue(LabelNames.MCP_SERVER_SESSION_RETIREMENT_GRACE_REMAINING_SECONDS));
+        }
+        assertEquals(0.0, registry.getSampleValue(LabelNames.MCP_SERVER_SESSIONS_RETIRING));
+        assertEquals(0.0, registry.getSampleValue(LabelNames.MCP_SERVER_SESSION_RETIREMENT_GRACE_REMAINING_SECONDS));
+    }
+
+    @Test
+    public void testMcpRetirementSourceLimitAndSlotReuse() {
+        List<McpSessionRetirementMetrics> sources = new ArrayList<>();
+        try {
+            for (int i = 0; i < 16; i++) {
+                sources.add(McpSessionRetirementMetrics.register(() -> new McpSessionRetirementMetrics.Snapshot(1, 1000)));
+            }
+            try (McpSessionRetirementMetrics overflow = McpSessionRetirementMetrics.register(() -> new McpSessionRetirementMetrics.Snapshot(2, 100))) {
+                assertEquals(16.0, registry.getSampleValue(LabelNames.MCP_SERVER_SESSIONS_RETIRING));
+                assertEquals(1.0, registry.getSampleValue(LabelNames.MCP_SERVER_SESSION_RETIREMENT_GRACE_REMAINING_SECONDS));
+            }
+            sources.remove(0).close();
+            try (McpSessionRetirementMetrics replacement = McpSessionRetirementMetrics.register(() -> new McpSessionRetirementMetrics.Snapshot(2, 100))) {
+                assertEquals(17.0, registry.getSampleValue(LabelNames.MCP_SERVER_SESSIONS_RETIRING));
+                assertEquals(0.1, registry.getSampleValue(LabelNames.MCP_SERVER_SESSION_RETIREMENT_GRACE_REMAINING_SECONDS));
+            }
+        } finally {
+            sources.forEach(McpSessionRetirementMetrics::close);
+        }
+        assertTrue(McpSessionRetirementMetrics.snapshots().isEmpty());
+    }
+
+    @Test
     public void testExportsLiveRuntimeAndHttpPoolSamplesWithBoundedLabels() {
         GatewayRuntimeMetrics.incrementInFlightRequests();
         GatewayRuntimeMetrics.incrementSseStreams();
@@ -200,6 +241,8 @@ public final class GatewayAutoscalingMetricsCollectorTest {
                 LabelNames.GATEWAY_STREAMS_ACTIVE,
                 LabelNames.AI_PROXY_STREAMS_RETIRING,
                 LabelNames.AI_PROXY_STREAM_RETIREMENT_GRACE_REMAINING_SECONDS,
+                LabelNames.MCP_SERVER_SESSIONS_RETIRING,
+                LabelNames.MCP_SERVER_SESSION_RETIREMENT_GRACE_REMAINING_SECONDS,
                 LabelNames.GATEWAY_DRAINING,
                 LabelNames.GATEWAY_THREADPOOL_ACTIVE_THREADS,
                 LabelNames.GATEWAY_THREADPOOL_MAX_THREADS,

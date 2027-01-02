@@ -153,6 +153,12 @@ public final class LabelNames {
     /** Shortest remaining grace across all retiring AI Proxy sessions. */
     public static final String AI_PROXY_STREAM_RETIREMENT_GRACE_REMAINING_SECONDS = "shenyu_ai_proxy_stream_retirement_grace_remaining_seconds";
 
+    /** MCP Server sessions and detached servers finishing on superseded configuration. */
+    public static final String MCP_SERVER_SESSIONS_RETIRING = "shenyu_mcp_server_sessions_retiring";
+
+    /** Shortest remaining grace across all retiring MCP Server sessions. */
+    public static final String MCP_SERVER_SESSION_RETIREMENT_GRACE_REMAINING_SECONDS = "shenyu_mcp_server_session_retirement_grace_remaining_seconds";
+
     /** Gateway draining state (0 = serving, 1 = draining). */
     public static final String GATEWAY_DRAINING = "shenyu_gateway_draining";
 

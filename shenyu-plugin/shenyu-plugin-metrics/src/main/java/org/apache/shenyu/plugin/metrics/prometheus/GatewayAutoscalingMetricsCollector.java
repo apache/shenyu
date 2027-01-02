@@ -25,6 +25,7 @@ import org.apache.shenyu.common.metrics.AiStreamRetirementMetrics.Snapshot;
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics;
 import org.apache.shenyu.common.metrics.GatewayRuntimeMetrics.ThreadPoolSnapshot;
 import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics;
+import org.apache.shenyu.common.metrics.McpSessionRetirementMetrics;
 import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics.Outcome;
 import org.apache.shenyu.common.metrics.HttpClientPoolAutoscalingMetrics.PoolSnapshot;
 import org.apache.shenyu.plugin.metrics.constant.LabelNames;
@@ -69,6 +70,7 @@ public final class GatewayAutoscalingMetricsCollector extends Collector implemen
         List<MetricFamilySamples> families = new ArrayList<>();
         addCoreSamples(families, includeLiveValues);
         addRetirementSamples(families, includeLiveValues ? AiStreamRetirementMetrics.snapshots() : List.of());
+        addMcpRetirementSamples(families, includeLiveValues ? McpSessionRetirementMetrics.snapshots() : List.of());
         addThreadPoolSamples(families, threadPools);
         addHttpPoolSamples(families, httpPools);
         return families;
@@ -102,6 +104,17 @@ public final class GatewayAutoscalingMetricsCollector extends Collector implemen
                 "AI Proxy subscriptions retiring after configuration replacement", retiring));
         families.add(new GaugeMetricFamily(LabelNames.AI_PROXY_STREAM_RETIREMENT_GRACE_REMAINING_SECONDS,
                 "Seconds until the first retiring AI Proxy subscription expires, zero when idle", remainingMillis / MILLIS_PER_SECOND));
+    }
+
+    private void addMcpRetirementSamples(final List<MetricFamilySamples> families,
+                                         final List<McpSessionRetirementMetrics.Snapshot> snapshots) {
+        long retiring = snapshots.stream().mapToLong(McpSessionRetirementMetrics.Snapshot::retiring).sum();
+        long remainingMillis = snapshots.stream().filter(snapshot -> snapshot.retiring() > 0)
+                .mapToLong(McpSessionRetirementMetrics.Snapshot::remainingMillis).min().orElse(0L);
+        families.add(new GaugeMetricFamily(LabelNames.MCP_SERVER_SESSIONS_RETIRING,
+                "MCP Server sessions retiring after configuration replacement", retiring));
+        families.add(new GaugeMetricFamily(LabelNames.MCP_SERVER_SESSION_RETIREMENT_GRACE_REMAINING_SECONDS,
+                "Seconds until the first retiring MCP Server session expires, zero when idle", remainingMillis / MILLIS_PER_SECOND));
     }
 
     private void addThreadPoolSamples(final List<MetricFamilySamples> families,

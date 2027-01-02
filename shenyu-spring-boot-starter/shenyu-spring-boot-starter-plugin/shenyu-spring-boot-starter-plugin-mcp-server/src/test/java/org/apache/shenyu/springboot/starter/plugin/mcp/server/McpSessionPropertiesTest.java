@@ -18,13 +18,17 @@
 package org.apache.shenyu.springboot.starter.plugin.mcp.server;
 
 import org.apache.shenyu.common.config.ShenyuConfig;
+import org.apache.shenyu.plugin.mcp.server.handler.McpSessionRetirement;
 import org.apache.shenyu.plugin.mcp.server.manager.ShenyuMcpServerManager;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.http.codec.ServerCodecConfigurer;
 
 import java.time.Duration;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -68,5 +72,43 @@ class McpSessionPropertiesTest {
         }
         runner.withPropertyValues("shenyu.plugins.mcp.server.session.idle-timeout=1s", "shenyu.plugins.mcp.server.session.sweep-interval=2s")
                 .run(context -> assertNotNull(context.getStartupFailure()));
+    }
+
+    @Test
+    void sessionRetirementDisabledByDefault() {
+        runner.run(context -> assertThat(context).doesNotHaveBean(McpSessionRetirement.class));
+    }
+
+    @Test
+    void sessionRetirementEnabledWithCustomPropertiesAlongsideSessionBounds() {
+        runner.withPropertyValues(
+                "shenyu.plugins.mcp.server.session.max-sessions=5",
+                "shenyu.plugins.mcp.server.session.idle-timeout=15s",
+                "shenyu.plugins.mcp.server.session-retirement.enabled=true",
+                "shenyu.plugins.mcp.server.session-retirement.grace=5s",
+                "shenyu.plugins.mcp.server.session-retirement.max-sessions=16"
+        ).run(context -> {
+            assertTrue(context.isRunning());
+            McpSessionRetirement retirement = context.getBean(McpSessionRetirement.class);
+            assertThat(retirement).isNotNull();
+            assertEquals(0, retirement.size());
+            assertEquals(0, retirement.snapshot().retiring());
+        });
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "grace=",
+        "grace=-1s",
+        "grace=invalid",
+        "grace=PT9223372036854776S",
+        "max-sessions=0",
+        "max-sessions=-1"
+    })
+    void invalidSessionRetirementPropertiesFailStartup(final String property) {
+        runner.withPropertyValues(
+                "shenyu.plugins.mcp.server.session-retirement.enabled=true",
+                "shenyu.plugins.mcp.server.session-retirement." + property
+        ).run(context -> assertNotNull(context.getStartupFailure(), property));
     }
 }

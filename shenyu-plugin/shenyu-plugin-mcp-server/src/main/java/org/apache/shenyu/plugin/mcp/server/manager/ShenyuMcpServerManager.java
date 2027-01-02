@@ -349,35 +349,52 @@ public class ShenyuMcpServerManager implements AutoCloseable {
         String normalizedPath = processPath(uri);
         LOG.info("Removing MCP server for URI: {} (normalized: {})", uri, normalizedPath);
 
-        // Close composite transport gracefully
-        CompositeTransportProvider compositeTransport = compositeTransportMap.remove(normalizedPath);
-        if (Objects.nonNull(compositeTransport)) {
-            compositeTransport.closeGracefully()
+        RetiredMcpServer detached = detachMcpServer(normalizedPath);
+        if (Objects.nonNull(detached)) {
+            detached.closeGracefully()
                     .doOnSuccess(aVoid -> LOG.info("Successfully closed composite transport for path: {}", normalizedPath))
                     .doOnError(e -> LOG.error("Error closing composite transport for path: {}", normalizedPath, e))
                     .subscribe();
         }
 
-        // Remove server
-        sharedServerMap.remove(normalizedPath);
-
-        routeOwners.values().removeIf(owners -> owners.remove(normalizedPath) && owners.isEmpty());
-
         LOG.info("Removed MCP server for path: {}", normalizedPath);
+    }
+
+    /**
+     * Detach an active MCP server from request routing without closing its transports yet, so a retirement policy
+     * can bound graceful draining before forcing termination.
+     *
+     * @param uri the server URI or normalized path
+     * @return detached server handle, or null when no server is registered for the path
+     */
+    public synchronized RetiredMcpServer detachMcpServer(final String uri) {
+        String normalizedPath = processPath(uri);
+        CompositeTransportProvider compositeTransport = compositeTransportMap.remove(normalizedPath);
+        sharedServerMap.remove(normalizedPath);
+        routeOwners.values().removeIf(owners -> owners.remove(normalizedPath) && owners.isEmpty());
+        if (Objects.isNull(compositeTransport)) {
+            return null;
+        }
+        return new DetachedCompositeServer(compositeTransport);
+    }
+
+    /**
+     * Detach and immediately force-close an MCP server and all its active transports.
+     *
+     * @param uri the server URI or normalized path
+     */
+    public synchronized void forceRemoveMcpServer(final String uri) {
+        RetiredMcpServer detached = detachMcpServer(uri);
+        if (Objects.nonNull(detached)) {
+            detached.forceClose();
+        }
     }
 
     /** Stop the manager and immediately close the transports it still owns. */
     @Override
     public synchronized void close() {
         closed = true;
-        compositeTransportMap.values().forEach(composite -> {
-            if (Objects.nonNull(composite.getSseTransport())) {
-                composite.getSseTransport().close();
-            }
-            if (Objects.nonNull(composite.getStreamableHttpTransport())) {
-                composite.getStreamableHttpTransport().close();
-            }
-        });
+        compositeTransportMap.values().forEach(CompositeTransportProvider::forceClose);
         compositeTransportMap.clear();
         sharedServerMap.clear();
         routeOwners.clear();
@@ -773,6 +790,56 @@ public class ShenyuMcpServerManager implements AutoCloseable {
                         protocolSessions.clear();
                         LOG.info("Graceful shutdown completed - all transports and sessions cleared");
                     });
+        }
+
+        void forceClose() {
+            ShenyuSseServerTransportProvider sse = getSseTransport();
+            if (Objects.nonNull(sse)) {
+                sse.close();
+            }
+            ShenyuStreamableHttpServerTransportProvider streamable = getStreamableHttpTransport();
+            if (Objects.nonNull(streamable)) {
+                streamable.close();
+            }
+            transports.clear();
+            protocolSessions.clear();
+        }
+    }
+
+    /**
+     * Handle for an MCP server generation detached from active routing during configuration replacement.
+     */
+    public interface RetiredMcpServer {
+
+        /**
+         * Initiate graceful drain of in-flight operations and SDK sessions on the detached server.
+         *
+         * @return completion signal once drained and closed
+         */
+        reactor.core.publisher.Mono<Void> closeGracefully();
+
+        /**
+         * Immediately cancel remaining operations and close all detached transports.
+         */
+        void forceClose();
+    }
+
+    private static final class DetachedCompositeServer implements RetiredMcpServer {
+
+        private final CompositeTransportProvider composite;
+
+        private DetachedCompositeServer(final CompositeTransportProvider composite) {
+            this.composite = composite;
+        }
+
+        @Override
+        public reactor.core.publisher.Mono<Void> closeGracefully() {
+            return composite.closeGracefully();
+        }
+
+        @Override
+        public void forceClose() {
+            composite.forceClose();
         }
     }
 

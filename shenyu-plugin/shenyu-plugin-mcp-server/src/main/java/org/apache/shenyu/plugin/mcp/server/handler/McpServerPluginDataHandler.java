@@ -21,6 +21,7 @@ import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.shenyu.common.constant.Constants;
 import org.apache.shenyu.common.dto.ConditionData;
+import org.apache.shenyu.common.dto.PluginData;
 import org.apache.shenyu.common.dto.RuleData;
 import org.apache.shenyu.common.dto.SelectorData;
 import org.apache.shenyu.common.enums.PluginEnum;
@@ -38,6 +39,7 @@ import org.apache.shenyu.plugin.mcp.server.model.ShenyuMcpServerTool;
 import org.apache.shenyu.plugin.mcp.server.utils.JsonSchemaUtil;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -65,18 +67,86 @@ public class McpServerPluginDataHandler implements PluginDataHandler {
 
     private final ShenyuMcpServerManager shenyuMcpServerManager;
 
+    private final McpSessionRetirement sessionRetirement;
+
     private final ConcurrentMap<String, RuleData> rules = new ConcurrentHashMap<>();
 
     private final ConcurrentMap<String, ToolRegistration> registrations = new ConcurrentHashMap<>();
 
+    private final ConcurrentMap<String, SelectorOwner> selectorOwners = new ConcurrentHashMap<>();
+
     public McpServerPluginDataHandler(
             final ShenyuMcpServerManager shenyuMcpServerManager) {
+        this(shenyuMcpServerManager, null);
+    }
+
+    /**
+     * Create a handler with an optional bounded session retirement coordinator.
+     *
+     * @param shenyuMcpServerManager the MCP server manager
+     * @param sessionRetirement optional session retirement coordinator
+     */
+    public McpServerPluginDataHandler(
+            final ShenyuMcpServerManager shenyuMcpServerManager,
+            final McpSessionRetirement sessionRetirement) {
         this.shenyuMcpServerManager = shenyuMcpServerManager;
+        this.sessionRetirement = sessionRetirement;
+    }
+
+    @Override
+    public synchronized void handlerPlugin(final PluginData pluginData) {
+        if (Objects.isNull(sessionRetirement) || Objects.isNull(pluginData)) {
+            return;
+        }
+        if (Boolean.FALSE.equals(pluginData.getEnabled())) {
+            withdrawNamespace(pluginData.getNamespaceId());
+            return;
+        }
+        sessionRetirement.pluginUpdated(pluginData);
+    }
+
+    @Override
+    public synchronized void removePlugin(final PluginData pluginData) {
+        if (Objects.nonNull(sessionRetirement) && Objects.nonNull(pluginData)) {
+            withdrawNamespace(pluginData.getNamespaceId());
+        }
+    }
+
+    @Override
+    public synchronized void onPluginSnapshotAbsent(final String namespaceId) {
+        if (Objects.nonNull(sessionRetirement)) {
+            withdrawNamespace(namespaceId);
+        }
+    }
+
+    private void withdrawNamespace(final String namespaceId) {
+        List<String> affectedSelectors = selectorOwners.entrySet().stream()
+                .filter(entry -> Objects.equals(namespaceId, entry.getValue().namespaceId()))
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toList());
+        List<SelectorOwner> removedOwners = affectedSelectors.stream()
+                .map(selectorId -> {
+                    CACHED_SERVER.get().removeHandle(selectorId);
+                    return selectorOwners.remove(selectorId);
+                })
+                .filter(Objects::nonNull)
+                .collect(Collectors.toList());
+        // Abort tracked requests before closing transports so uncommitted Streamable HTTP calls return 503.
+        sessionRetirement.pluginWithdrawn(namespaceId);
+        for (SelectorOwner owner : removedOwners) {
+            if (StringUtils.isNotBlank(owner.path())) {
+                shenyuMcpServerManager.forceRemoveMcpServer(owner.path());
+            }
+        }
     }
 
     @Override
     public synchronized void handlerSelector(final SelectorData selectorData) {
         if (Objects.isNull(selectorData) || Objects.isNull(selectorData.getId())) {
+            return;
+        }
+        if (Objects.nonNull(sessionRetirement) && Boolean.FALSE.equals(selectorData.getEnabled())) {
+            withdrawDisabledSelector(selectorData);
             return;
         }
 
@@ -115,11 +185,12 @@ public class McpServerPluginDataHandler implements PluginDataHandler {
         // the previous path: a server that escaped a previous teardown would otherwise
         // keep advertising the stale endpoint (#8044)
         if ((pathMoved || endpointMoved) && StringUtils.isNotBlank(previousServer.getPath())) {
-            shenyuMcpServerManager.removeMcpServer(previousServer.getPath());
+            retirePreviousServer(selectorData, previousServer.getPath());
         }
         CACHED_SERVER.get().cachedHandle(
                 selectorData.getId(),
                 shenyuMcpServer);
+        selectorOwners.put(selectorData.getId(), new SelectorOwner(selectorData.getNamespaceId(), path));
         String messageEndpoint = shenyuMcpServer.getMessageEndpoint();
         final boolean serverCreated = !shenyuMcpServerManager.hasMcpServer(path);
         // Get or create McpServer for this URI
@@ -136,9 +207,46 @@ public class McpServerPluginDataHandler implements PluginDataHandler {
                     .forEach(this::registerTool);
         }
 
+        if (Objects.nonNull(sessionRetirement)) {
+            sessionRetirement.selectorUpdated(selectorData);
+        }
+
         // the update is also need to clean, but there is no way to
         // distinguish between crate and update, so it is always clean
         MetaDataCache.getInstance().clean();
+    }
+
+    private void retirePreviousServer(final SelectorData selectorData, final String previousPath) {
+        if (Objects.isNull(sessionRetirement)) {
+            shenyuMcpServerManager.removeMcpServer(previousPath);
+            return;
+        }
+        ShenyuMcpServerManager.RetiredMcpServer detached = shenyuMcpServerManager.detachMcpServer(previousPath);
+        sessionRetirement.retireServer(selectorData.getNamespaceId(), selectorData.getId(), detached, false);
+    }
+
+    private void withdrawDisabledSelector(final SelectorData selectorData) {
+        ShenyuMcpServer previousServer = CACHED_SERVER.get().obtainHandle(selectorData.getId());
+        SelectorOwner owner = selectorOwners.remove(selectorData.getId());
+        String path = resolveRemovalPath(selectorData, previousServer, owner);
+        CACHED_SERVER.get().removeHandle(selectorData.getId());
+        sessionRetirement.selectorRemoved(selectorData);
+        if (StringUtils.isNotBlank(path)) {
+            shenyuMcpServerManager.forceRemoveMcpServer(path);
+        }
+        MetaDataCache.getInstance().clean();
+    }
+
+    private String resolveRemovalPath(final SelectorData selectorData, final ShenyuMcpServer cachedServer,
+                                      final SelectorOwner owner) {
+        String path = normalizeSelectorPath(extractSelectorUri(selectorData));
+        if (StringUtils.isNotBlank(path)) {
+            return path;
+        }
+        if (Objects.nonNull(cachedServer) && StringUtils.isNotBlank(cachedServer.getPath())) {
+            return cachedServer.getPath();
+        }
+        return Objects.isNull(owner) ? null : owner.path();
     }
 
     @Override
@@ -157,10 +265,19 @@ public class McpServerPluginDataHandler implements PluginDataHandler {
             CACHED_TOOL.get().removeHandle(CacheKeyUtils.INST.getKey(rule));
         });
 
-        String path = normalizeSelectorPath(extractSelectorUri(selectorData));
+        ShenyuMcpServer previousServer = CACHED_SERVER.get().obtainHandle(selectorData.getId());
+        SelectorOwner owner = selectorOwners.remove(selectorData.getId());
+        String path = resolveRemovalPath(selectorData, previousServer, owner);
 
         CACHED_SERVER.get().removeHandle(selectorData.getId());
 
+        if (Objects.nonNull(sessionRetirement)) {
+            sessionRetirement.selectorRemoved(selectorData);
+            if (StringUtils.isNotBlank(path)) {
+                shenyuMcpServerManager.forceRemoveMcpServer(path);
+            }
+            return;
+        }
         if (StringUtils.isNotBlank(path) && shenyuMcpServerManager.hasMcpServer(path)) {
             shenyuMcpServerManager.removeMcpServer(path);
         }
@@ -183,9 +300,17 @@ public class McpServerPluginDataHandler implements PluginDataHandler {
             }
             registerTool(snapshot);
             rules.put(snapshot.getId(), snapshot);
+            notifyRuleRetirement(ruleData);
             return;
         }
         registerTool(ruleData);
+        notifyRuleRetirement(ruleData);
+    }
+
+    private void notifyRuleRetirement(final RuleData ruleData) {
+        if (Objects.nonNull(sessionRetirement)) {
+            sessionRetirement.ruleUpdated(ruleData);
+        }
     }
 
     private boolean isRegistered(final RuleData ruleData) {
@@ -291,6 +416,9 @@ public class McpServerPluginDataHandler implements PluginDataHandler {
             rules.remove(ruleData.getId());
         }
         unregisterTool(ruleData);
+        if (Objects.nonNull(sessionRetirement)) {
+            sessionRetirement.ruleRemoved(ruleData);
+        }
         MetaDataCache.getInstance().clean();
     }
 
@@ -353,6 +481,9 @@ public class McpServerPluginDataHandler implements PluginDataHandler {
         private boolean hasIdentity(final String candidateServerPath, final String candidateToolName) {
             return Objects.equals(serverPath, candidateServerPath) && Objects.equals(toolName, candidateToolName);
         }
+    }
+
+    private record SelectorOwner(String namespaceId, String path) {
     }
 
 }
